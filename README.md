@@ -1,27 +1,70 @@
 # Aster
 
 [![CI](https://github.com/cenkcorapci/Aster/actions/workflows/ci.yml/badge.svg)](https://github.com/cenkcorapci/Aster/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/cenkcorapci/Aster)](https://github.com/cenkcorapci/Aster/releases/latest)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
-**Aster is a CPU-first vector database for embedded, local, and server
-deployments.** It combines an LSM storage engine with per-segment HNSW indexes,
-durable WAL/SSTables, an HTTP API, and a C++ embedding API. The same codebase
-supports memory-constrained targets through multi-node benchmark harnesses.
+**Aster is a CPU-first vector database for local applications and embedded
+systems.** Run it as a single-node HTTP service or embed the C++ engine next
+to your application.
 
-This README is the fast path to running Aster. For architecture and roadmap
-see [design](docs/design.md), [vector encodings](docs/vector-encoding.md),
-[tutorials](docs/tutorials/README.md), and the
-[development plan](docs/development-plan.md).
+- **Durable storage:** a write-ahead log and immutable SSTable segments, with
+  compaction and recovery.
+- **Search:** exact scans and per-segment HNSW; segments remain searchable
+  while their approximate indexes build.
+- **Memory choices:** float32, float16, int8 and binary vector encodings;
+  sealed vectors can be memory-mapped instead of copied onto the heap.
+- **Deployment:** Linux and macOS, with server, edge and tiny build profiles.
 
-## Contents
+**Status:** single-node and embedded use are the current focus. Replication
+and gossip components exist, but a production multi-node cluster and
+published client packages are not yet available. See the
+[development plan](docs/development-plan.md) for milestones.
 
-- [Choose an installation](#choose-an-installation)
-- [Run your first collection](#run-your-first-collection)
-- [Operate a server](#operate-a-server)
-- [Embed Aster in C++](#embed-aster-in-c)
-- [Run benchmarks](#run-benchmarks)
-- [Develop and test](#develop-and-test)
-- [Documentation map](#documentation-map)
+[Get started](#choose-an-installation) · [Benchmark results](#benchmark-results) ·
+[Embed in C++](#embed-aster-in-c) · [Documentation](#documentation-map) ·
+[Blog and charts](https://cenkcorapci.com/post/building-aster-a-practical-vector-database/)
+
+## Benchmark results
+
+The table below is a **single-node exhaustive scan of quantized vectors** in Aster
+[`v1.0.3`](https://github.com/cenkcorapci/Aster/releases/tag/v1.0.3),
+not an ANN, HTTP, or production-capacity benchmark. Each size was a separate
+run on an Apple M4 with 32 GiB RAM and macOS 26.6.2: optimized build,
+synthetic normalized 384-dimensional vectors, L2, `int8_sq`, cold mmap, WAL
+sync disabled, and HNSW background building disabled. Each run performed 30
+sequential top-10 searches after reopen, including the first query.
+
+| Vectors | Search p50 (ms) | Searches/sec | Peak process RSS (MiB) |
+| ---: | ---: | ---: | ---: |
+| 10,000 | 0.744 | 1342.6 | 63.8 |
+| 25,000 | 1.896 | 524.9 | 121.4 |
+| 50,000 | 3.822 | 260.6 | 133.8 |
+| 1,000,000 | 20.823 | 47.6 | 911.7 |
+| 2,000,000 | 45.874 | 22.0 | 1849.5 |
+| 5,000,000 | 115.354 | 8.5 | 3658.6 |
+| 10,000,000 | 218.917 | 4.6 | 5571.8 |
+
+These are rough observations on a shared, non-isolated host; 30 queries are
+too few for reliable tail-latency estimates. Larger scans can use up to four
+workers, trading CPU concurrency for latency. Peak RSS is the whole-process
+high-water mark during loading and search, including resident mapped pages;
+it is not steady-state or anonymous memory. The harness did not measure
+recall. See the [interactive charts and methodology](https://cenkcorapci.com/post/building-aster-a-practical-vector-database/)
+and [RAM efficiency notes](docs/ram-efficiency.md) for more detail.
+
+To reproduce a size, run the benchmark in a **disposable directory**. It
+deletes data under `--root`; large runs require several GiB of RAM and disk.
+
+```bash
+bazel build -c opt //aster/bench:ram_stress_bench
+bench_dir="$(mktemp -d)"
+nice -n 10 bazel-bin/aster/bench/ram_stress_bench \
+  --single-only --single-n 10000000 --dim 384 --encoding int8_sq \
+  --searches 30 --root "$bench_dir/data"
+```
+
+For comparison workloads and additional harnesses, see [Run benchmarks](#run-benchmarks).
 
 ## Choose an installation
 
@@ -44,12 +87,12 @@ export PATH="$HOME/.local/bin:$PATH"
 aster --help
 ```
 
-Set `PREFIX` to select another destination or `ASTER_REF` to build a different
-repository branch:
+Set `PREFIX` to select another installation prefix or `ASTER_REF` to build a
+different repository branch (this example installs to `$HOME/.aster/bin`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cenkcorapci/Aster/main/scripts/install.sh | \
-  PREFIX="$HOME/bin" ASTER_REF=main sh
+  PREFIX="$HOME/.aster" ASTER_REF=main sh
 ```
 
 ### Docker
@@ -57,8 +100,8 @@ curl -fsSL https://raw.githubusercontent.com/cenkcorapci/Aster/main/scripts/inst
 Run the published image with a named volume for durable data:
 
 ```bash
-docker run -d --name aster -p 8080:8080 -v aster-data:/data \
-  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:latest \
+docker run -d --name aster -p 127.0.0.1:8080:8080 -v aster-data:/data \
+  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:1.0.3 \
   serve --host 0.0.0.0 --port 8080
 
 curl http://localhost:8080/health
