@@ -89,6 +89,10 @@ __pycache__/
 # Local bench / compare outputs
 bench-results/
 
+# Agent / local git worktrees (never commit these)
+.worktrees/
+worktrees/
+
 # Arduino / ESP32 firmware sim (PlatformIO + cached QEMU)
 deploy/sim-arduino/.pio/
 deploy/sim-arduino/.venv/
