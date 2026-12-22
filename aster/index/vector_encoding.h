@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <vector>
@@ -40,13 +41,13 @@ Result<size_t> EncodeVector(VectorEncoding enc, VectorView src,
 Status DecodeVector(VectorEncoding enc, uint32_t dim,
                     std::span<const uint8_t> packed, std::span<float> out);
 
-// Distance against packed codes without a full float decode when possible.
-// Higher-is-better score matching Score(metric, …). Falls back to decode for
-// float16 / unknown paths.
+// Scores one packed vector; higher is better, matching Score(metric, …) on the
+// decoded vector. This is the reference definition (int8 and binary sum in
+// double precision). Searches go through PackedQuery (packed_scorer.h).
 float ScorePacked(Metric metric, VectorEncoding enc, uint32_t dim,
                   VectorView query, std::span<const uint8_t> packed);
 
-// Int8 L2 score with a query converted to double once for repeated scans.
+// Same int8 L2 score with a query already converted to double.
 float ScorePackedInt8L2(std::span<const double> query,
                         std::span<const uint8_t> packed);
 
@@ -56,6 +57,11 @@ float ScorePackedInt8L2(std::span<const double> query,
 class CompactVectorStore {
  public:
   CompactVectorStore() = default;
+  // Movable only: a copy would keep pointing at the source's payload.
+  CompactVectorStore(CompactVectorStore&&) = default;
+  CompactVectorStore& operator=(CompactVectorStore&&) = default;
+  CompactVectorStore(const CompactVectorStore&) = delete;
+  CompactVectorStore& operator=(const CompactVectorStore&) = delete;
 
   static Result<CompactVectorStore> Encode(VectorEncoding enc, uint32_t dim,
                                            const float* data, size_t count);
@@ -106,8 +112,21 @@ class CompactVectorStore {
   std::span<const uint8_t> PayloadSpan() const {
     return {payload_ptr_, payload_size_};
   }
+  // Codes of vector i start at data() + i * stride().
+  const uint8_t* data() const { return payload_ptr_; }
+  size_t stride() const { return stride_; }
+
+  // 1 / |v| for every decoded vector (0 for a zero vector), computed on first
+  // use and shared by every index over this store. Cosine search over float
+  // encodings needs it; int8 and binary codes yield their norm while scoring.
+  const std::vector<float>& InverseNorms() const;
 
  private:
+  struct NormCache {
+    std::once_flag once;
+    std::vector<float> inverse;
+  };
+
   VectorEncoding encoding_ = VectorEncoding::kFloat32;
   uint32_t dim_ = 0;
   size_t count_ = 0;
@@ -116,6 +135,7 @@ class CompactVectorStore {
   const uint8_t* payload_ptr_ = nullptr;
   size_t payload_size_ = 0;
   std::shared_ptr<void> keep_alive_;
+  std::shared_ptr<NormCache> norms_ = std::make_shared<NormCache>();
 };
 
 // IEEE-754 binary16 helpers (public for tests).

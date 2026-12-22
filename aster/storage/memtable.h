@@ -10,9 +10,9 @@
 
 namespace aster {
 
-// In-memory write buffer. Rows accumulate here (after WAL append) until the
-// table is flushed into an immutable segment. Single-writer for now; the
-// sharded lock-free memtable is milestone M1 work.
+// Single-threaded write buffer of the embedded (Tiny) engine. Rows accumulate
+// here until the table is flushed into an immutable segment. aster::Db uses
+// ConcurrentMemtable instead.
 //
 // Deletes are recorded as tombstone rows so they propagate through flush,
 // segment search, and compaction (see tla/AsterLsmIndex.tla).

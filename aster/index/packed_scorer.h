@@ -1,0 +1,402 @@
+#pragma once
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include "aster/core/types.h"
+#include "aster/index/code_kernels.h"
+#include "aster/index/distance.h"
+#include "aster/index/vector_encoding.h"
+
+namespace aster {
+namespace packed_internal {
+
+inline float LoadF32(const uint8_t* p) {
+  float v;
+  std::memcpy(&v, p, sizeof(v));
+  return v;
+}
+
+// Query against float32 codes, aligned and little-endian.
+struct Float32Scorer {
+  static constexpr bool kApproximate = false;
+  FloatKernel kernel;
+  const float* query;
+  const uint8_t* base;
+  size_t stride;
+  size_t dim;
+  float sign;            // -1 for L2, 1 for dot
+  const float* inverse;  // cosine: 1/|v| per slot (query is normalized)
+
+  float operator()(uint32_t slot) const {
+    const float raw = kernel(
+        query, reinterpret_cast<const float*>(base + slot * stride), dim);
+    return inverse != nullptr ? raw * inverse[slot] : raw * sign;
+  }
+  void Prefetch(uint32_t slot) const {
+    const uint8_t* p = base + slot * stride;
+    __builtin_prefetch(p);
+    __builtin_prefetch(p + 128);
+  }
+};
+
+struct Float16Scorer {
+  static constexpr bool kApproximate = false;
+  const float* query;
+  const uint8_t* base;
+  size_t stride;
+  size_t dim;
+  Metric metric;
+  const float* inverse;
+
+  float operator()(uint32_t slot) const {
+    const uint8_t* codes = base + slot * stride;
+    if (metric == Metric::kL2) return -Float16L2Squared(query, codes, dim);
+    const float dot = Float16Dot(query, codes, dim);
+    return inverse != nullptr ? dot * inverse[slot] : dot;
+  }
+  void Prefetch(uint32_t slot) const {
+    const uint8_t* p = base + slot * stride;
+    __builtin_prefetch(p);
+    __builtin_prefetch(p + 128);
+  }
+};
+
+// int8 query codes against int8 codes. The stored vector is used exactly; only
+// the query is rounded, so with e = query - quantized(query) the error of
+// query·v is e·v, at most |e||v| (Cauchy-Schwarz). WithSlack() reports that
+// bound, which lets an exact scan skip a vector without rescoring it.
+struct Int8Scorer {
+  static constexpr bool kApproximate = true;
+  const int8_t* query;
+  const uint8_t* base;
+  size_t stride;
+  size_t dim;
+  Metric metric;
+  float query_scale;
+  float query_norm2;
+  float inverse_query_norm;
+  float residual;  // |e|, rounded up
+  float rounding;  // relative float32 error of either score, generously
+
+  float operator()(uint32_t slot) const {
+    const uint8_t* p = base + slot * stride;
+    const float scale = LoadF32(p);
+    const Int8DotResult r =
+        Int8DotNorm(query, reinterpret_cast<const int8_t*>(p + 4), dim);
+    return Combine(r, scale);
+  }
+
+  float WithSlack(uint32_t slot, float* slack) const {
+    const uint8_t* p = base + slot * stride;
+    const float scale = LoadF32(p);
+    const Int8DotResult r =
+        Int8DotNorm(query, reinterpret_cast<const int8_t*>(p + 4), dim);
+    const float norm2 = scale * scale * static_cast<float>(r.norm2);
+    switch (metric) {
+      case Metric::kL2:
+        *slack = 2.0f * residual * std::sqrt(norm2) +
+                 rounding * (query_norm2 + norm2);
+        break;
+      case Metric::kDot:
+        *slack = (residual + rounding * std::sqrt(query_norm2)) *
+                 std::sqrt(norm2);
+        break;
+      case Metric::kCosine:
+        *slack = residual * inverse_query_norm + rounding;
+        break;
+    }
+    return Combine(r, scale);
+  }
+
+  void Prefetch(uint32_t slot) const {
+    const uint8_t* p = base + slot * stride;
+    __builtin_prefetch(p);
+    __builtin_prefetch(p + 128);
+  }
+
+ private:
+  float Combine(const Int8DotResult& r, float scale) const {
+    const float dot = static_cast<float>(r.dot);
+    const float norm2 = static_cast<float>(r.norm2);
+    switch (metric) {
+      case Metric::kL2:
+        return 2.0f * query_scale * scale * dot - query_norm2 -
+               scale * scale * norm2;
+      case Metric::kDot:
+        return query_scale * scale * dot;
+      case Metric::kCosine:
+        return norm2 > 0.0f && scale > 0.0f
+                   ? query_scale * inverse_query_norm * dot / std::sqrt(norm2)
+                   : 0.0f;
+    }
+    return 0.0f;
+  }
+};
+
+// Float query against int8 codes: exact with respect to the query, and the
+// definition of the scores int8 searches return.
+struct Int8FloatScorer {
+  static constexpr bool kApproximate = false;
+  const float* query;
+  const uint8_t* base;
+  size_t stride;
+  size_t dim;
+  Metric metric;
+  float inverse_query_norm;
+
+  float operator()(uint32_t slot) const {
+    const uint8_t* p = base + slot * stride;
+    const float scale = LoadF32(p);
+    const auto* codes = reinterpret_cast<const int8_t*>(p + 4);
+    switch (metric) {
+      case Metric::kL2:
+        return -Int8L2Squared(query, scale, codes, dim);
+      case Metric::kDot:
+        return scale * Int8FloatDot(query, codes, dim);
+      case Metric::kCosine: {
+        const int64_t norm2 = Int8Dot(codes, codes, dim);
+        if (norm2 == 0 || !(scale > 0.0f)) return 0.0f;
+        return Int8FloatDot(query, codes, dim) * inverse_query_norm /
+               std::sqrt(static_cast<float>(norm2));
+      }
+    }
+    return 0.0f;
+  }
+  void Prefetch(uint32_t slot) const {
+    const uint8_t* p = base + slot * stride;
+    __builtin_prefetch(p);
+    __builtin_prefetch(p + 128);
+  }
+};
+
+// Float query against 1-bit codes through a 16-entry table per 4 dimensions.
+struct BinaryScorer {
+  static constexpr bool kApproximate = false;
+  const float* table;  // 32 floats per code byte: low nibble, then high nibble
+  const uint8_t* base;
+  size_t stride;
+  size_t bytes;
+  float dim;
+  Metric metric;
+  float query_norm2;
+  float inverse_query_norm;
+
+  float operator()(uint32_t slot) const {
+    const uint8_t* p = base + slot * stride;
+    const float scale = LoadF32(p);
+    const uint8_t* codes = p + 4;
+    float a = 0.0f, b = 0.0f, c = 0.0f, d = 0.0f;
+    const float* t = table;
+    size_t i = 0;
+    for (; i + 2 <= bytes; i += 2, t += 64) {
+      a += t[codes[i] & 15];
+      b += t[16 + (codes[i] >> 4)];
+      c += t[32 + (codes[i + 1] & 15)];
+      d += t[48 + (codes[i + 1] >> 4)];
+    }
+    if (i < bytes) {
+      a += t[codes[i] & 15];
+      b += t[16 + (codes[i] >> 4)];
+    }
+    const float signs = (a + b) + (c + d);  // query · (±1 pattern)
+    switch (metric) {
+      case Metric::kL2:
+        return 2.0f * scale * signs - query_norm2 - scale * scale * dim;
+      case Metric::kDot:
+        return scale * signs;
+      case Metric::kCosine:
+        return scale > 0.0f ? signs * inverse_query_norm / std::sqrt(dim)
+                            : 0.0f;
+    }
+    return 0.0f;
+  }
+  void Prefetch(uint32_t slot) const {
+    __builtin_prefetch(base + slot * stride);
+  }
+};
+
+// Fallback for payloads the float32 kernels cannot read in place.
+struct DecodeScorer {
+  static constexpr bool kApproximate = false;
+  const CompactVectorStore* store;
+  const float* query;
+  Metric metric;
+
+  float operator()(uint32_t slot) const;
+  void Prefetch(uint32_t) const {}
+};
+
+}  // namespace packed_internal
+
+// One query prepared for scoring many vectors of a CompactVectorStore.
+// Immutable after construction, so threads may share it; the store and the
+// query must outlive it.
+class PackedQuery {
+ public:
+  PackedQuery(Metric metric, const CompactVectorStore& store, VectorView query);
+
+  PackedQuery(const PackedQuery&) = delete;
+  PackedQuery& operator=(const PackedQuery&) = delete;
+
+  // False when the query's dimension differs from the store's; nothing can be
+  // scored then and the other methods must not be called.
+  bool ok() const { return ok_; }
+
+  // Score of one slot without the rounding described at approximate().
+  float Precise(uint32_t slot) const;
+
+  // True when Visit()'s scorer rounds the query to int8, so the caller should
+  // rescore what it returns with Precise(). Queries that would lose too much
+  // to rounding (a few huge components) are scored in float instead.
+  bool approximate() const { return round_query_; }
+
+  // Calls fn(scorer) with the scorer for this encoding; scorer(slot) is the
+  // fast score. Keeps the encoding switch out of hot loops.
+  template <typename Fn>
+  decltype(auto) Visit(Fn&& fn) const {
+    using namespace packed_internal;
+    switch (store_->encoding()) {
+      case VectorEncoding::kFloat32:
+        if (!direct_float32_) break;
+        return fn(Float32Scorer{
+            metric_ == Metric::kL2 ? L2SquaredKernel() : DotKernel(),
+            query_.data(), store_->data(), store_->stride(),
+            store_->dimension(), metric_ == Metric::kL2 ? -1.0f : 1.0f,
+            inverse_});
+      case VectorEncoding::kFloat16:
+        return fn(Float16Scorer{query_.data(), store_->data(),
+                                store_->stride(), store_->dimension(), metric_,
+                                inverse_});
+      case VectorEncoding::kInt8Sq:
+        if (!round_query_) return fn(FloatScorerForInt8());
+        return fn(Int8Scorer{codes_.data(), store_->data(), store_->stride(),
+                             store_->dimension(), metric_, query_scale_,
+                             query_norm2_, inverse_query_norm_, residual_,
+                             1.2e-7f * static_cast<float>(
+                                           store_->dimension() + 8)});
+      case VectorEncoding::kBinaryRabitq:
+        return fn(BinaryScorer{table_.data(), store_->data(),
+                               store_->stride(), store_->stride() - 4,
+                               static_cast<float>(store_->dimension()),
+                               metric_, query_norm2_, inverse_query_norm_});
+    }
+    return fn(DecodeScorer{store_, original_.data(), metric_});
+  }
+
+ private:
+  packed_internal::Int8FloatScorer FloatScorerForInt8() const {
+    return {original_.data(),    store_->data(), store_->stride(),
+            store_->dimension(), metric_,        inverse_query_norm_};
+  }
+
+  Metric metric_;
+  const CompactVectorStore* store_;
+  VectorView original_;
+  VectorView query_;  // original_, or normalized_ for cosine over floats
+  bool ok_ = false;
+  bool direct_float32_ = false;
+  bool round_query_ = false;
+  const float* inverse_ = nullptr;
+  std::vector<float> normalized_;
+  std::vector<int8_t> codes_;
+  std::vector<float> table_;
+  float query_scale_ = 0.0f;
+  float query_norm2_ = 0.0f;
+  float inverse_query_norm_ = 0.0f;
+  float residual_ = 0.0f;
+};
+
+// Scores stored vectors against each other for HNSW construction, as if both
+// were decoded first. int8 and binary codes are compared directly, which is
+// exact and avoids a float32 copy of the segment.
+class PackedPairs {
+ public:
+  PackedPairs(Metric metric, const CompactVectorStore& store);
+  // Row-major float matrix (not owned).
+  PackedPairs(Metric metric, const float* rows, size_t count, uint32_t dim);
+
+  PackedPairs(const PackedPairs&) = delete;
+  PackedPairs& operator=(const PackedPairs&) = delete;
+
+  struct FloatPairs {
+    FloatKernel kernel;
+    const float* rows;
+    size_t dim;
+    float sign;
+    const float* inverse;
+    float operator()(uint32_t a, uint32_t b) const {
+      const float raw = kernel(rows + a * dim, rows + b * dim, dim);
+      return inverse != nullptr ? raw * inverse[a] * inverse[b] : raw * sign;
+    }
+    void Prefetch(uint32_t b) const {
+      const float* p = rows + b * dim;
+      __builtin_prefetch(p);
+      __builtin_prefetch(p + 32);
+    }
+  };
+
+  template <bool kBinary>
+  struct CodePairs {
+    const uint8_t* base;
+    size_t stride;
+    size_t dim;
+    const float* weight;
+    const float* norm2;  // L2 only
+    float operator()(uint32_t a, uint32_t b) const {
+      const uint8_t* x = base + a * stride + 4;
+      const uint8_t* y = base + b * stride + 4;
+      float dot;
+      if constexpr (kBinary) {
+        dot = static_cast<float>(dim) -
+              2.0f * static_cast<float>(HammingDistance(x, y, stride - 4));
+      } else {
+        dot = static_cast<float>(Int8Dot(reinterpret_cast<const int8_t*>(x),
+                                         reinterpret_cast<const int8_t*>(y),
+                                         dim));
+      }
+      dot *= weight[a] * weight[b];
+      return norm2 != nullptr ? 2.0f * dot - norm2[a] - norm2[b] : dot;
+    }
+    void Prefetch(uint32_t b) const {
+      const uint8_t* p = base + b * stride;
+      __builtin_prefetch(p);
+      if constexpr (!kBinary) __builtin_prefetch(p + 128);
+    }
+  };
+
+  template <typename Fn>
+  decltype(auto) Visit(Fn&& fn) const {
+    if (rows_ != nullptr) {
+      return fn(FloatPairs{
+          metric_ == Metric::kL2 ? L2SquaredKernel() : DotKernel(), rows_, dim_,
+          metric_ == Metric::kL2 ? -1.0f : 1.0f,
+          metric_ == Metric::kCosine ? weight_.data() : nullptr});
+    }
+    const float* norm2 = metric_ == Metric::kL2 ? norm2_.data() : nullptr;
+    if (binary_) {
+      return fn(CodePairs<true>{base_, stride_, dim_, weight_.data(), norm2});
+    }
+    return fn(CodePairs<false>{base_, stride_, dim_, weight_.data(), norm2});
+  }
+
+ private:
+  void InitFloat(size_t count);
+
+  Metric metric_;
+  size_t dim_ = 0;
+  const float* rows_ = nullptr;
+  std::vector<float> decoded_;
+  const uint8_t* base_ = nullptr;
+  size_t stride_ = 0;
+  bool binary_ = false;
+  std::vector<float> weight_;  // per vector: code scale, or 1/|v| for cosine
+  std::vector<float> norm2_;   // per vector |v|^2, L2 over codes only
+};
+
+}  // namespace aster

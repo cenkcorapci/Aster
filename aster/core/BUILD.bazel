@@ -7,15 +7,19 @@ cc_library(
     name = "core",
     srcs = [
         "cbor.cc",
+        "crc32.cc",
         "hash.cc",
         "memory.cc",
+        "thread_pool.cc",
     ],
     hdrs = [
         "cbor.h",
+        "crc32.h",
         "features.h",
         "hash.h",
         "memory.h",
         "status.h",
+        "thread_pool.h",
         "types.h",
         "version.h",
     ],
@@ -27,6 +31,7 @@ cc_test(
     srcs = [
         "core_test.cc",
         "memory_test.cc",
+        "primitives_test.cc",
     ],
     deps = [
         ":core",

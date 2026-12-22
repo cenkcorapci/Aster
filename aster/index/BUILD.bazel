@@ -7,24 +7,30 @@ cc_library(
     name = "index",
     srcs = [
         "bloom.cc",
+        "code_kernels.cc",
         "distance.cc",
         "exact_index.cc",
         "hnsw_build.cc",
         "hnsw_graph.cc",
         "hnsw_pin.cc",
         "hnsw_search.cc",
+        "packed_scorer.cc",
         "tags.cc",
         "vector_encoding.cc",
     ],
     hdrs = [
         "bloom.h",
+        "code_kernels.h",
         "distance.h",
         "hnsw_build.h",
         "hnsw_graph.h",
         "hnsw_pin.h",
         "hnsw_search.h",
         "hnsw_search_layer.h",
+        "packed_scorer.h",
+        "row_mask.h",
         "tags.h",
+        "topk_heap.h",
         "vector_encoding.h",
         "vector_index.h",
     ],
@@ -53,6 +59,16 @@ cc_test(
         ":index",
         "//aster/platform:s3",
         "//aster/platform:s3_fake",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "primitives_test",
+    size = "small",
+    srcs = ["primitives_test.cc"],
+    deps = [
+        ":index",
         "@googletest//:gtest_main",
     ],
 )

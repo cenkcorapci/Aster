@@ -16,6 +16,9 @@ class BloomFilter {
   static BloomFilter Build(const std::vector<std::string>& keys,
                            double fpp = 0.01);
 
+  // Empty filter sized for `keys` additions.
+  static BloomFilter ForKeyCount(size_t keys, double fpp = 0.01);
+
   void Add(std::string_view key);
   bool MayContain(std::string_view key) const;
 

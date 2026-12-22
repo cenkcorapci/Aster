@@ -1,0 +1,284 @@
+#include "aster/storage/concurrent_memtable.h"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <limits>
+#include <mutex>
+#include <new>
+#include <utility>
+
+#include "aster/core/features.h"
+#include "aster/core/hash.h"
+#include "aster/core/memory.h"
+#include "aster/core/thread_pool.h"
+#include "aster/index/distance.h"
+#include "aster/index/topk_heap.h"
+
+namespace aster {
+namespace {
+
+constexpr size_t kFirstTable = 128;
+
+uint64_t SlotTag(uint64_t hash) { return hash & 0xFFFFFFFF00000000ull; }
+
+bool HasAllTags(const Row& row, const std::set<std::string>& wanted) {
+  return std::includes(row.tags.begin(), row.tags.end(), wanted.begin(),
+                       wanted.end());
+}
+
+}  // namespace
+
+ConcurrentMemtable::ConcurrentMemtable(Metric metric) : metric_(metric) {
+  tables_.push_back(std::make_unique<Table>(kFirstTable));
+  table_.store(tables_.back().get(), std::memory_order_release);
+}
+
+ConcurrentMemtable::~ConcurrentMemtable() {
+  uint32_t left = size_.load(std::memory_order_acquire);
+  for (auto& slot : chunks_) {
+    Chunk* chunk = slot.load(std::memory_order_acquire);
+    if (chunk == nullptr) break;
+    const uint32_t used = std::min(left, chunk->capacity);
+    std::destroy_n(chunk->rows, used);
+    left -= used;
+    ::operator delete(chunk->rows);
+    ::operator delete(chunk->hot);
+    delete[] chunk->vectors;
+    delete chunk;
+  }
+}
+
+int ConcurrentMemtable::ChunkOf(uint32_t entry, uint32_t* offset) {
+  const int chunk = std::bit_width(entry / kFirstChunk + 1) - 1;
+  *offset = entry - kFirstChunk * ((1u << chunk) - 1);
+  return chunk;
+}
+
+const Row& ConcurrentMemtable::row(uint32_t entry) const {
+  uint32_t offset;
+  const int chunk = ChunkOf(entry, &offset);
+  return chunks_[chunk].load(std::memory_order_acquire)->rows[offset];
+}
+
+const ConcurrentMemtable::Hot& ConcurrentMemtable::hot(uint32_t entry) const {
+  uint32_t offset;
+  const int chunk = ChunkOf(entry, &offset);
+  return chunks_[chunk].load(std::memory_order_acquire)->hot[offset];
+}
+
+VectorView ConcurrentMemtable::vector(uint32_t entry) const {
+  const Hot& h = hot(entry);
+  return {h.vector, h.vector == nullptr ? 0 : h.dimension};
+}
+
+Row ConcurrentMemtable::Materialize(uint32_t entry) const {
+  Row out = row(entry);
+  const VectorView v = vector(entry);
+  out.vector.assign(v.begin(), v.end());
+  return out;
+}
+
+void ConcurrentMemtable::InsertSlot(Table& table, uint64_t hash,
+                                    uint32_t entry) {
+  size_t i = hash & table.mask;
+  while (table.slots[i].load(std::memory_order_relaxed) != 0) {
+    i = (i + 1) & table.mask;
+  }
+  table.slots[i].store(SlotTag(hash) | (entry + 1), std::memory_order_release);
+}
+
+void ConcurrentMemtable::GrowTable() {
+  auto grown = std::make_unique<Table>(tables_.back()->slots.size() * 2);
+  const uint32_t n = size_.load(std::memory_order_relaxed);
+  for (uint32_t e = 0; e < n; ++e) {
+    if (hot(e).replaced_by.load(std::memory_order_relaxed) != kNone) continue;
+    InsertSlot(*grown, Hash64(row(e).id), e);
+  }
+  // Readers may still probe the old table, so it lives as long as this object.
+  tables_.push_back(std::move(grown));
+  table_.store(tables_.back().get(), std::memory_order_release);
+}
+
+bool ConcurrentMemtable::Apply(Row row) {
+  const uint64_t hash = Hash64(row.id);
+  const uint32_t entry = size_.load(std::memory_order_relaxed);
+  const uint32_t previous = Find(row.id, hash, entry);
+  if (previous != kNone && !NewerThan(row, this->row(previous))) return false;
+
+  uint32_t offset;
+  const int chunk_index = ChunkOf(entry, &offset);
+  Chunk* chunk = chunks_[chunk_index].load(std::memory_order_relaxed);
+  if (chunk == nullptr) {
+    auto fresh = std::make_unique<Chunk>();
+    fresh->capacity = kFirstChunk << chunk_index;
+    // Raw memory: entries are constructed one by one, and the untouched rest
+    // of a large chunk costs nothing.
+    fresh->rows =
+        static_cast<Row*>(::operator new(sizeof(Row) * fresh->capacity));
+    fresh->hot =
+        static_cast<Hot*>(::operator new(sizeof(Hot) * fresh->capacity));
+    chunk = fresh.release();
+    chunks_[chunk_index].store(chunk, std::memory_order_release);
+  }
+
+  const size_t bytes = EstimateRowBytes(row);
+  const auto dimension = static_cast<uint32_t>(row.vector.size());
+  Hot& h = *new (&chunk->hot[offset]) Hot{nullptr, dimension, 0.0f, {kNone},
+                                          previous};
+  Row& stored = *new (&chunk->rows[offset]) Row(std::move(row));
+  if (!stored.tombstone && dimension > 0) {
+    if (metric_ == Metric::kCosine) {
+      const float norm = std::sqrt(Dot(stored.vector, stored.vector));
+      h.inverse_norm = norm > 0.0f ? 1.0f / norm : 0.0f;
+    }
+    if (dimension_ == 0) dimension_ = dimension;
+    if (dimension == dimension_) {
+      if (chunk->vectors == nullptr) {
+        chunk->vectors = new float[size_t{dimension} * chunk->capacity];
+      }
+      float* slot = chunk->vectors + size_t{dimension} * offset;
+      std::copy(stored.vector.begin(), stored.vector.end(), slot);
+      stored.vector = {};
+      h.vector = slot;
+    } else {
+      h.vector = stored.vector.data();  // odd one out keeps its own storage
+    }
+  } else {
+    stored.vector = {};
+  }
+
+  bytes_.fetch_add(bytes, std::memory_order_relaxed);
+  if (previous == kNone) {
+    const size_t rows = rows_.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (rows * 2 > tables_.back()->slots.size()) GrowTable();
+    InsertSlot(*tables_.back(), hash, entry);
+  } else {
+    const_cast<Hot&>(hot(previous))
+        .replaced_by.store(entry, std::memory_order_relaxed);
+    Table& table = *tables_.back();
+    size_t i = hash & table.mask;
+    while (table.slots[i].load(std::memory_order_relaxed) !=
+           (SlotTag(hash) | (previous + 1))) {
+      i = (i + 1) & table.mask;
+    }
+    table.slots[i].store(SlotTag(hash) | (entry + 1),
+                         std::memory_order_release);
+  }
+  // Publishes the entry and everything written above.
+  size_.store(entry + 1, std::memory_order_release);
+  return true;
+}
+
+uint32_t ConcurrentMemtable::Find(std::string_view id, uint64_t hash,
+                                  uint32_t snapshot) const {
+  const Table& table = *table_.load(std::memory_order_acquire);
+  for (size_t i = hash & table.mask;; i = (i + 1) & table.mask) {
+    const uint64_t slot = table.slots[i].load(std::memory_order_acquire);
+    if (slot == 0) return kNone;
+    if (SlotTag(slot) != SlotTag(hash)) continue;
+    uint32_t entry = static_cast<uint32_t>(slot) - 1;
+    if (row(entry).id != id) continue;
+    while (entry != kNone && entry >= snapshot) entry = hot(entry).replaces;
+    return entry;
+  }
+}
+
+template <typename ScoreFn>
+void ConcurrentMemtable::Scan(const ScoreFn& score, uint32_t dimension,
+                              const std::set<std::string>& tags,
+                              uint32_t snapshot, uint32_t begin, uint32_t end,
+                              TopKHeap& heap) const {
+  while (begin < end) {
+    uint32_t offset;
+    const int c = ChunkOf(begin, &offset);
+    const Chunk& chunk = *chunks_[c].load(std::memory_order_acquire);
+    const uint32_t count = std::min(end - begin, chunk.capacity - offset);
+    for (uint32_t i = 0; i < count; ++i) {
+      const Hot& h = chunk.hot[offset + i];
+      if (h.vector == nullptr || h.dimension != dimension) continue;
+      const float s = score(h);
+      if (heap.full() && s < heap.threshold()) continue;
+      // A replacement outside the snapshot does not count.
+      if (h.replaced_by.load(std::memory_order_relaxed) < snapshot) continue;
+      if (!tags.empty() && !HasAllTags(chunk.rows[offset + i], tags)) continue;
+      heap.Push(s, begin + i);
+    }
+    begin += count;
+  }
+}
+
+std::vector<RowHit> ConcurrentMemtable::Search(
+    VectorView query, uint32_t top_k, const std::set<std::string>& tags,
+    uint32_t snapshot) const {
+  if (snapshot == 0 || top_k == 0 || query.empty()) return {};
+  const auto dimension = static_cast<uint32_t>(query.size());
+
+  std::vector<float> normalized;
+  if (metric_ == Metric::kCosine) {
+    const float norm = std::sqrt(Dot(query, query));
+    normalized.assign(query.begin(), query.end());
+    for (float& x : normalized) x = norm > 0.0f ? x / norm : 0.0f;
+    query = normalized;
+  }
+  const FloatKernel kernel =
+      metric_ == Metric::kL2 ? L2SquaredKernel() : DotKernel();
+  const auto score = [&](const Hot& h) {
+    const float raw = kernel(query.data(), h.vector, dimension);
+    switch (metric_) {
+      case Metric::kL2:
+        return -raw;
+      case Metric::kDot:
+        return raw;
+      case Metric::kCosine:
+        return raw * h.inverse_norm;
+    }
+    return raw;
+  };
+
+  TopKHeap best(top_k);
+#if defined(ASTER_PROFILE_SERVER) && !defined(ASTER_BAREMETAL)
+  constexpr size_t kBytesPerWorker = size_t{4} << 20;
+  constexpr size_t kChunkBytes = size_t{1} << 20;
+  constexpr size_t kMaxWorkers = 8;
+  const size_t row_bytes = size_t{dimension} * sizeof(float);
+  const size_t bytes = snapshot * row_bytes;
+  if (bytes >= 2 * kBytesPerWorker) {
+    std::mutex mu;
+    ThreadPool::Shared().ParallelFor(
+        snapshot, std::max<size_t>(1, kChunkBytes / row_bytes),
+        [&](size_t begin, size_t end) {
+          TopKHeap heap(top_k);
+          Scan(score, dimension, tags, snapshot, static_cast<uint32_t>(begin),
+               static_cast<uint32_t>(end), heap);
+          std::lock_guard lock(mu);
+          best.Merge(heap);
+        },
+        static_cast<unsigned>(std::min(kMaxWorkers, bytes / kBytesPerWorker)) -
+            1);
+  } else
+#endif
+  {
+    Scan(score, dimension, tags, snapshot, 0, snapshot, best);
+  }
+  std::vector<RowHit> hits;
+  for (const auto& e : best.TakeSorted()) hits.push_back({e.ordinal, e.score});
+  return hits;
+}
+
+std::vector<uint32_t> ConcurrentMemtable::SortedEntries() const {
+  const uint32_t n = snapshot();
+  std::vector<uint32_t> entries;
+  entries.reserve(row_count());
+  for (uint32_t e = 0; e < n; ++e) {
+    if (hot(e).replaced_by.load(std::memory_order_relaxed) >= n) {
+      entries.push_back(e);
+    }
+  }
+  std::sort(entries.begin(), entries.end(), [this](uint32_t a, uint32_t b) {
+    return row(a).id < row(b).id;
+  });
+  return entries;
+}
+
+}  // namespace aster

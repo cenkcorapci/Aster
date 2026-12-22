@@ -25,12 +25,7 @@ __attribute__((target("avx512f,fma"))) inline float HSum512(__m512 v) {
   return _mm512_reduce_add_ps(v);
 }
 
-__attribute__((target("avx512f,fma"))) float L2SquaredAvx512(VectorView a,
-                                                             VectorView b) {
-  assert(a.size() == b.size());
-  const size_t n = a.size();
-  const float* pa = a.data();
-  const float* pb = b.data();
+__attribute__((target("avx512f,fma"))) float L2SquaredAvx512(const float* pa, const float* pb, size_t n) {
 
   __m512 acc = _mm512_setzero_ps();
   __m512 acc1 = _mm512_setzero_ps();
@@ -63,12 +58,7 @@ __attribute__((target("avx512f,fma"))) float L2SquaredAvx512(VectorView a,
   return sum;
 }
 
-__attribute__((target("avx512f,fma"))) float DotAvx512(VectorView a,
-                                                       VectorView b) {
-  assert(a.size() == b.size());
-  const size_t n = a.size();
-  const float* pa = a.data();
-  const float* pb = b.data();
+__attribute__((target("avx512f,fma"))) float DotAvx512(const float* pa, const float* pb, size_t n) {
 
   __m512 acc = _mm512_setzero_ps();
   __m512 acc1 = _mm512_setzero_ps();
@@ -108,12 +98,7 @@ __attribute__((target("avx2,fma"))) inline float HSum256(__m256 v) {
   return _mm_cvtss_f32(sum);
 }
 
-__attribute__((target("avx2,fma"))) float L2SquaredAvx2(VectorView a,
-                                                        VectorView b) {
-  assert(a.size() == b.size());
-  const size_t n = a.size();
-  const float* pa = a.data();
-  const float* pb = b.data();
+__attribute__((target("avx2,fma"))) float L2SquaredAvx2(const float* pa, const float* pb, size_t n) {
 
   __m256 acc = _mm256_setzero_ps();
   __m256 acc1 = _mm256_setzero_ps();
@@ -147,11 +132,7 @@ __attribute__((target("avx2,fma"))) float L2SquaredAvx2(VectorView a,
   return sum;
 }
 
-__attribute__((target("avx2,fma"))) float DotAvx2(VectorView a, VectorView b) {
-  assert(a.size() == b.size());
-  const size_t n = a.size();
-  const float* pa = a.data();
-  const float* pb = b.data();
+__attribute__((target("avx2,fma"))) float DotAvx2(const float* pa, const float* pb, size_t n) {
 
   __m256 acc = _mm256_setzero_ps();
   __m256 acc1 = _mm256_setzero_ps();
@@ -187,11 +168,7 @@ inline float HSum128(float32x4_t v) {
   return vget_lane_f32(vpadd_f32(sum2, sum2), 0);
 }
 
-float L2SquaredNeon(VectorView a, VectorView b) {
-  assert(a.size() == b.size());
-  const size_t n = a.size();
-  const float* pa = a.data();
-  const float* pb = b.data();
+float L2SquaredNeon(const float* pa, const float* pb, size_t n) {
 
   float32x4_t acc = vdupq_n_f32(0.0f);
   float32x4_t acc1 = acc, acc2 = acc, acc3 = acc;
@@ -221,11 +198,7 @@ float L2SquaredNeon(VectorView a, VectorView b) {
   return sum;
 }
 
-float DotNeon(VectorView a, VectorView b) {
-  assert(a.size() == b.size());
-  const size_t n = a.size();
-  const float* pa = a.data();
-  const float* pb = b.data();
+float DotNeon(const float* pa, const float* pb, size_t n) {
 
   float32x4_t acc = vdupq_n_f32(0.0f);
   float32x4_t acc1 = acc, acc2 = acc, acc3 = acc;
@@ -249,9 +222,15 @@ float DotNeon(VectorView a, VectorView b) {
 
 #endif  // ASTER_HAVE_NEON
 
-using BinaryFn = float (*)(VectorView, VectorView);
+float L2SquaredPortable(const float* a, const float* b, size_t n) {
+  return L2SquaredScalar(VectorView(a, n), VectorView(b, n));
+}
 
-BinaryFn SelectL2() {
+float DotPortable(const float* a, const float* b, size_t n) {
+  return DotScalar(VectorView(a, n), VectorView(b, n));
+}
+
+FloatKernel SelectL2() {
 #if defined(ASTER_HAVE_X86)
   if (CpuSupportsAvx512()) return &L2SquaredAvx512;
   if (CpuSupportsAvx2()) return &L2SquaredAvx2;
@@ -259,10 +238,10 @@ BinaryFn SelectL2() {
 #if defined(ASTER_HAVE_NEON)
   if (CpuSupportsNeon()) return &L2SquaredNeon;
 #endif
-  return &L2SquaredScalar;
+  return &L2SquaredPortable;
 }
 
-BinaryFn SelectDot() {
+FloatKernel SelectDot() {
 #if defined(ASTER_HAVE_X86)
   if (CpuSupportsAvx512()) return &DotAvx512;
   if (CpuSupportsAvx2()) return &DotAvx2;
@@ -270,7 +249,7 @@ BinaryFn SelectDot() {
 #if defined(ASTER_HAVE_NEON)
   if (CpuSupportsNeon()) return &DotNeon;
 #endif
-  return &DotScalar;
+  return &DotPortable;
 }
 
 }  // namespace
@@ -328,14 +307,24 @@ float DotScalar(VectorView a, VectorView b) {
   return sum;
 }
 
+FloatKernel L2SquaredKernel() {
+  static const FloatKernel kernel = SelectL2();
+  return kernel;
+}
+
+FloatKernel DotKernel() {
+  static const FloatKernel kernel = SelectDot();
+  return kernel;
+}
+
 float L2Squared(VectorView a, VectorView b) {
-  static const BinaryFn kn = SelectL2();
-  return kn(a, b);
+  assert(a.size() == b.size());
+  return L2SquaredKernel()(a.data(), b.data(), a.size());
 }
 
 float Dot(VectorView a, VectorView b) {
-  static const BinaryFn kn = SelectDot();
-  return kn(a, b);
+  assert(a.size() == b.size());
+  return DotKernel()(a.data(), b.data(), a.size());
 }
 
 float CosineSimilarity(VectorView a, VectorView b) {

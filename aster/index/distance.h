@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+
 #include "aster/core/types.h"
 
 namespace aster {
@@ -20,6 +22,12 @@ bool CpuSupportsAvx512();
 bool CpuSupportsAvx2();
 bool CpuSupportsNeon();
 DistanceBackend ActiveDistanceBackend();
+
+// The dispatched float32 kernels themselves, for loops that score many vectors
+// and do not want to resolve the backend on every call.
+using FloatKernel = float (*)(const float* a, const float* b, size_t n);
+FloatKernel L2SquaredKernel();
+FloatKernel DotKernel();
 
 // Dispatched public API.
 float L2Squared(VectorView a, VectorView b);

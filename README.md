@@ -27,31 +27,39 @@ published client packages are not yet available. See the
 
 ## Benchmark results
 
-The table below is a **single-node exhaustive scan of quantized vectors** in Aster
-[`v1.0.3`](https://github.com/cenkcorapci/Aster/releases/tag/v1.0.3),
-not an ANN, HTTP, or production-capacity benchmark. Each size was a separate
-run on an Apple M4 with 32 GiB RAM and macOS 26.6.2: optimized build,
-synthetic normalized 384-dimensional vectors, L2, `int8_sq`, cold mmap, WAL
-sync disabled, and HNSW background building disabled. Each run performed 30
-sequential top-10 searches after reopen, including the first query.
+The tables below are **single-node exhaustive scans of quantized vectors**,
+not an ANN, HTTP, or production-capacity benchmark. They were measured on an
+Apple M4 with 32 GiB RAM: optimized build, synthetic normalized
+384-dimensional vectors, L2, `int8_sq`, cold mmap, WAL sync disabled, and
+HNSW background building disabled. Each run performed 30 sequential top-10
+searches after reopen, including the first query.
 
-| Vectors | Search p50 (ms) | Searches/sec | Peak process RSS (MiB) |
-| ---: | ---: | ---: | ---: |
-| 10,000 | 0.744 | 1342.6 | 63.8 |
-| 25,000 | 1.896 | 524.9 | 121.4 |
-| 50,000 | 3.822 | 260.6 | 133.8 |
-| 1,000,000 | 20.823 | 47.6 | 911.7 |
-| 2,000,000 | 45.874 | 22.0 | 1849.5 |
-| 5,000,000 | 115.354 | 8.5 | 3658.6 |
-| 10,000,000 | 218.917 | 4.6 | 5571.8 |
+The 1.0.3 comparison used macOS 26.7.3. 1.1.0 was measured against a
+separate optimized build of tag `v1.0.3` on the same host. The 50,000-vector
+pair was also repeated in reverse order.
+
+| Vectors | 1.0.3 p50 (ms) | 1.1.0 p50 (ms) | 1.0.3 searches/sec | 1.1.0 searches/sec |
+| ---: | ---: | ---: | ---: | ---: |
+| 50,000 | 3.838 | 0.222 | 259.1 | 4336.0 |
+| 50,000, reverse order | 3.833 | 0.216 | 259.6 | 4430.1 |
+| 100,000 | 7.749 | 0.413 | 128.8 | 2365.6 |
+| 1,000,000, reverse order | 22.064 | 3.624 | 45.4 | 272.3 |
+
+Peak process RSS on the reverse-order runs was 133.8 MiB versus 121.7 MiB at
+50,000 vectors, and 967.8 MiB versus 676.7 MiB at 1,000,000. The earlier
+[`v1.0.3`](https://github.com/cenkcorapci/Aster/releases/tag/v1.0.3) table,
+including sizes that were not re-run here, is kept in
+[RAM efficiency notes](docs/ram-efficiency.md).
 
 These are rough observations on a shared, non-isolated host; 30 queries are
-too few for reliable tail-latency estimates. Larger scans can use up to four
-workers, trading CPU concurrency for latency. Peak RSS is the whole-process
+too few for reliable tail-latency estimates. On the server profile, an exact
+scan uses up to eight workers once the packed payload is at least 8 MiB,
+trading CPU concurrency for latency. Peak RSS is the whole-process
 high-water mark during loading and search, including resident mapped pages;
 it is not steady-state or anonymous memory. The harness did not measure
-recall. See the [interactive charts and methodology](https://cenkcorapci.com/post/building-aster-a-practical-vector-database/)
-and [RAM efficiency notes](docs/ram-efficiency.md) for more detail.
+recall. HNSW recall and load times against 1.0.3 are in the same notes.
+See the [interactive charts and methodology](https://cenkcorapci.com/post/building-aster-a-practical-vector-database/)
+for the earlier 1.0.3 charts.
 
 To reproduce a size, run the benchmark in a **disposable directory**. It
 deletes data under `--root`; large runs require several GiB of RAM and disk.
@@ -101,7 +109,7 @@ Run the published image with a named volume for durable data:
 
 ```bash
 docker run -d --name aster -p 127.0.0.1:8080:8080 -v aster-data:/data \
-  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:1.0.3 \
+  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:1.1.0 \
   serve --host 0.0.0.0 --port 8080
 
 curl http://localhost:8080/health
@@ -249,7 +257,7 @@ count to fit host and pod memory. Results are saved under `bench-results/`.
 
 - [Comparison harness](deploy/compare-milvus/README.md)
 - [Aster vs Milvus measured results](docs/bench-vs-milvus.md)
-- [Aster vs Qdrant methodology](docs/bench-vs-qdrant.md)
+- [Aster vs Qdrant measured results](docs/bench-vs-qdrant.md)
 - [Multi-tenant benchmark](deploy/bench-multitenant/README.md)
 - [Elastic-scale benchmark](deploy/bench-scale/README.md)
 - [Grafana simulation](deploy/sim-grafana/README.md)

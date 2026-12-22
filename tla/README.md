@@ -60,15 +60,24 @@ end-to-end claims about distributed search in `docs/indexing.md` §8.4.
 | Merkle-tree repair | Per-key `Repair` action adopting the LWW max | Any correct anti-entropy converges replica pairs to LWW max per key; the mechanism is irrelevant to the protocol guarantees |
 | Ring / vnodes | Single replica set (RF = N) | Placement and coverage are deterministic functions tested in `aster/distributed/ring_test.cc`; the replication protocol is identical inside every range |
 
-### M2-T04 ↔ AsterLsmIndex action map
+### Db ↔ AsterLsmIndex action map
+
+Readers hold one published view for the whole search. Flush and compaction
+I/O run outside that view, so each is several steps.
 
 | Code (`SegState` / Db) | TLA+ action | Notes |
 | --- | --- | --- |
-| Flush / compaction result starts `PENDING` | `Flush`, `CompactPartial`, `CompactFull` | Exact search from birth |
+| Freeze the active memtable and rotate its WAL | `Rotate` | Writes continue on a new memtable |
+| Frozen memtable becomes a segment in the read view | `InstallFlush` | Segment starts `PENDING`; exact search from birth |
+| Durable segment list published | `Publish` | Manifest survives a crash |
+| Rotated WAL deleted after publish | `DropOldWal` | Deleting it earlier loses acked writes |
+| Compaction picks inputs and merges off-lock | `StartCompactPartial`, `StartCompactFull` | Immutable inputs; writers keep going |
+| Merged segment replaces its inputs in the read view | `FinishCompact` | Output starts `PENDING` |
 | `TryBeginIndexBuild` | `StartBuild` | `PENDING → BUILDING` |
 | `CompleteIndexBuild` | `FinishBuild` | `BUILDING → READY` (graph optional on Tiny) |
 | `AbortIndexBuild` | `AbortBuild` | `BUILDING → PENDING`; bounded by `MaxAborts` |
 | Open: missing `.hnsw` / crash mid-build | `CrashRecover` | In-flight `BUILDING` resets to `PENDING` |
+| `Search` holds one read view | `BeginRead`, `EndRead` | `SnapshotReadSafe` |
 | `Search` exact until READY, then HNSW | `CandidateRows` / `SearchCompleteness` | Observation ignores SegState |
 
 `AsterReplication` needs no SegState actions: graphs are not replicated;
@@ -82,6 +91,7 @@ search under every SegState.
 | `SearchCompleteness` | LsmIndex | P2: search sees exactly the acked state at all times |
 | `NoResurrection` | LsmIndex | P3: an acked delete never becomes visible again |
 | `WalTruncationSafe` | LsmIndex | P1: WAL + segments alone reconstruct the acked state (crash-safe) |
+| `SnapshotReadSafe` | LsmIndex | a search that holds an old read view still sees every write acked before it began |
 | `EventuallyAllIndexed` | LsmIndex | liveness: every segment's graph build completes |
 | `QuorumReadConsistent` | Replication | P5: `W+R > N` ⇒ quorum reads/searches return the latest acked write |
 | `NoResurrectionQuorum` | Replication | P3 distributed: quorum-acked deletes are invisible to quorum searches |
@@ -112,18 +122,21 @@ Requires Java 11+ (`tla2tools.jar` is downloaded on first run):
 ```bash
 cd tla
 curl -LO https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar
-java -XX:+UseParallelGC -jar tla2tools.jar -workers auto AsterLsmIndex.tla
+java -XX:+UseParallelGC -jar tla2tools.jar -workers auto -config AsterLsmIndex.cfg AsterLsmIndex.tla
+java -XX:+UseParallelGC -jar tla2tools.jar -workers auto -config AsterLsmIndexReads.cfg AsterLsmIndex.tla
+java -XX:+UseParallelGC -jar tla2tools.jar -workers auto -config AsterLsmIndexCrash.cfg AsterLsmIndex.tla
 java -XX:+UseParallelGC -jar tla2tools.jar -workers auto AsterReplication.tla
 ```
 
-Both models check safety **and** liveness and finish in well under a
-minute with the bundled `.cfg` bounds (2 keys / 4 writes / 3 segments /
-2 crashes / 2 aborts, and 3 nodes / 3 writes respectively). The bounds are
-small but sufficient: every interesting interleaving class (write vs. flush
-vs. build vs. abort vs. compaction vs. crash; stale delivery vs. loss vs.
-repair vs. quorum choice) occurs within them. Increase constants in the
-`.cfg` files for more confidence; state count grows roughly exponentially
-in `MaxWrites`.
+`AsterLsmIndex.cfg` checks safety and liveness. The Reads and Crash configs
+use `SafetySpec` so a held read view, or a crash, can be explored without
+the build-liveness obligation. On 2026-12-22 those four checks finished
+with no error: 193104, 199628, 206204, and 37081 distinct states. The
+bounds are small but sufficient: every interesting interleaving class
+(write vs. flush vs. build vs. abort vs. compaction vs. crash vs. a held
+read view; stale delivery vs. loss vs. repair vs. quorum choice) occurs
+within them. Increase constants in the `.cfg` files for more confidence;
+state count grows roughly exponentially in `MaxWrites`.
 
 ## Keeping specs and code in sync
 

@@ -129,6 +129,24 @@ std::vector<std::string> SplitPath(const std::string& path) {
   return parts;
 }
 
+// accept() on a listening socket is not woken by shutdown() on Darwin.
+// A short self-connect unblocks it without closing the descriptor out from
+// under Serve(), which would race a concurrent accept().
+void WakeListenSocket(const std::string& host, uint16_t port) {
+  if (port == 0) return;
+  std::string dest = host;
+  if (dest.empty() || dest == "0.0.0.0") dest = "127.0.0.1";
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return;
+  sockaddr_in addr {};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(port);
+  if (::inet_pton(AF_INET, dest.c_str(), &addr.sin_addr) == 1) {
+    ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+  }
+  ::close(fd);
+}
+
 }  // namespace
 
 ApiHandler::ApiHandler(Catalog* catalog, std::string expected_api_key)
@@ -504,6 +522,14 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
 HttpServer::HttpServer(Options options, ApiHandler handler)
     : options_(std::move(options)), handler_(std::move(handler)) {}
 
+HttpServer::~HttpServer() {
+  Stop();
+  if (listen_fd_ >= 0) {
+    ::close(listen_fd_);
+    listen_fd_ = -1;
+  }
+}
+
 Status HttpServer::Listen() {
   // A client disconnecting mid-response must not kill the process.
   std::signal(SIGPIPE, SIG_IGN);
@@ -544,11 +570,10 @@ Status HttpServer::Listen() {
 
 void HttpServer::Stop() {
   stop_.store(true);
-  if (listen_fd_ >= 0) {
-    ::shutdown(listen_fd_, SHUT_RDWR);
-    ::close(listen_fd_);
-    listen_fd_ = -1;
-  }
+  // Serve() snapshots listen_fd_ and may still be blocked in accept().
+  // The self-connect wakes it; the descriptor stays open until the destructor,
+  // after the caller has joined the serve thread.
+  WakeListenSocket(options_.host, bound_port_);
 }
 
 void HttpServer::HandleClient(int fd) {
@@ -680,11 +705,16 @@ void HttpServer::HandleClient(int fd) {
 }
 
 void HttpServer::Serve() {
-  while (!stop_.load() && listen_fd_ >= 0) {
-    const int fd = ::accept(listen_fd_, nullptr, nullptr);
+  const int listen_fd = listen_fd_;
+  while (!stop_.load() && listen_fd >= 0) {
+    const int fd = ::accept(listen_fd, nullptr, nullptr);
     if (fd < 0) {
       if (stop_.load()) break;
       continue;
+    }
+    if (stop_.load()) {
+      ::close(fd);
+      break;
     }
     HandleClient(fd);
   }

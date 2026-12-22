@@ -1,18 +1,22 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
-#include <mutex>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "aster/core/status.h"
 #include "aster/core/types.h"
+#include "aster/index/row_mask.h"
 #include "aster/index/tags.h"
 #include "aster/index/vector_encoding.h"
 #include "aster/index/vector_index.h"
+#include "aster/storage/id_filter.h"
 
 namespace aster {
 
@@ -29,8 +33,9 @@ enum class SegState : uint8_t {
 // replication repair. Produced by a memtable flush or by compacting other
 // segments; row data is never mutated afterwards (lock-free reads of rows).
 //
-// Index build state (PENDING→BUILDING→READY) and the optional HNSW graph are
-// updated under the caller's synchronization (Db::mu_). Rows and the exact
+// Searches may run while the HNSW graph is built and installed: whoever moves
+// the state PENDING→BUILDING owns the build, and the graph becomes visible
+// with the final step to READY, which is never left again. Rows and the exact
 // index share one vector copy (shared_ptr) so search stays cache-friendly
 // without doubling RAM.
 //
@@ -65,8 +70,13 @@ class Segment {
       VectorEncoding encoding);
 
   uint64_t id() const { return id_; }
-  size_t row_count() const { return rows_ ? rows_->size() : 0; }
+  size_t row_count() const { return rows_->size(); }
+  // Rows that are not tombstones.
+  size_t live_row_count() const { return live_rows_; }
   const std::vector<Row>& rows() const { return *rows_; }
+  std::shared_ptr<const std::vector<Row>> ShareRows() const { return rows_; }
+  // Dimension of the first live vector; 0 without any.
+  uint32_t dimension() const { return dimension_; }
   const TagIndex& tag_index() const { return tag_index_; }
   VectorEncoding vector_encoding() const { return vector_encoding_; }
   const CompactVectorStore* packed_vectors() const {
@@ -87,23 +97,28 @@ class Segment {
   // Rows with float32 vectors materialized (for compaction / HNSW build).
   std::vector<Row> MaterializedRows() const;
 
-  // Current index build state. Callers that mutate state must serialize
-  // transitions (Db holds mu_ across TryBegin/Complete/Abort).
-  SegState index_state() const { return index_state_; }
+  SegState index_state() const {
+    return index_state_.load(std::memory_order_acquire);
+  }
+
+  // Installed HNSW index; null while not READY and when there is none.
+  const VectorIndex* hnsw_index() const {
+    return index_state() == SegState::kReady ? hnsw_index_.get() : nullptr;
+  }
 
   // True when Search uses the HNSW graph (READY with a installed graph).
-  bool search_uses_hnsw() const {
-    return index_state_ == SegState::kReady && hnsw_index_ != nullptr;
-  }
+  bool search_uses_hnsw() const { return hnsw_index() != nullptr; }
 
   // Number of vectors/nodes currently inside the installed HNSW index.
   // Returns 0 when the segment has no installed HNSW graph (PENDING/BUILDING
   // or Tiny / HNSW disabled builds).
   size_t hnsw_index_size() const {
-    return hnsw_index_ ? hnsw_index_->size() : 0u;
+    const VectorIndex* index = hnsw_index();
+    return index != nullptr ? index->size() : 0u;
   }
 
-  // PENDING → BUILDING. Returns false if not PENDING.
+  // PENDING → BUILDING. Returns false if not PENDING; true makes the caller
+  // the owner of the build, who must end it with Complete or Abort.
   bool TryBeginIndexBuild() const;
   // BUILDING → READY after installing `hnsw` (may be null on Tiny / empty).
   // No-op if not BUILDING.
@@ -118,6 +133,20 @@ class Segment {
   // Point lookup by binary search over the sorted id index.
   std::optional<Row> Get(const RowId& row_id) const;
 
+  // Position in rows() of the row with this id, or kNoRow. `hash` is
+  // Hash64(id); passing it saves rehashing when probing several segments.
+  static constexpr uint32_t kNoRow = 0xFFFFFFFFu;
+  uint32_t Find(std::string_view id, uint64_t hash) const;
+  uint32_t Find(std::string_view id) const;
+
+  // Copy of rows()[ordinal] with its vector filled in.
+  Row MaterializeRow(uint32_t ordinal) const;
+
+  // Appends the codes of a live row's vector in `encoding`; a plain copy when
+  // that is how the segment stores it.
+  Status AppendCodes(uint32_t ordinal, VectorEncoding encoding,
+                     std::string* out) const;
+
   // ANN search over non-tombstoned rows of this segment.
   // When `tags` is non-empty, only ordinals matching the tag bitmap AND are
   // scored (post-filter / bitmap-driven exact scan — docs/indexing.md §7).
@@ -126,27 +155,29 @@ class Segment {
       VectorView query, uint32_t top_k, uint32_t ef_search,
       const std::set<std::string>& tags = {}) const;
 
+  // Same search returning positions in rows(). Rows in `hidden` are neither
+  // returned nor counted.
+  std::vector<RowHit> SearchRows(VectorView query, uint32_t top_k,
+                                 uint32_t ef_search,
+                                 const std::set<std::string>& tags = {},
+                                 const RowMask* hidden = nullptr) const;
+
  private:
   Segment(uint64_t id, Metric metric,
           std::shared_ptr<const std::vector<Row>> rows,
           std::unique_ptr<VectorIndex> index, TagIndex tag_index,
           VectorEncoding encoding,
           std::shared_ptr<const CompactVectorStore> packed,
-          std::shared_ptr<const std::vector<uint32_t>> live_slots)
-      : id_(id),
-        metric_(metric),
-        rows_(std::move(rows)),
-        index_(std::move(index)),
-        tag_index_(std::move(tag_index)),
-        vector_encoding_(encoding),
-        packed_(std::move(packed)),
-        live_slots_(std::move(live_slots)) {}
+          std::shared_ptr<const std::vector<uint32_t>> live_slots);
 
   Status DecodeRowVector(size_t ordinal, std::vector<float>* out) const;
 
   uint64_t id_;
   Metric metric_;
-  std::shared_ptr<const std::vector<Row>> rows_;
+  std::shared_ptr<const std::vector<Row>> rows_;  // never null
+  size_t live_rows_ = 0;
+  uint32_t dimension_ = 0;
+  IdFilter id_filter_;
   std::unique_ptr<VectorIndex> index_;  // exact; always present
   TagIndex tag_index_;
   VectorEncoding vector_encoding_ = VectorEncoding::kFloat32;
@@ -154,8 +185,9 @@ class Segment {
   // Parallel to rows_: packed slot for live rows, else UINT32_MAX.
   std::shared_ptr<const std::vector<uint32_t>> live_slots_;
 
-  // Build state machine + optional HNSW (mutable under Db::mu_).
-  mutable SegState index_state_ = SegState::kPending;
+  // hnsw_index_ is written only by the owner of a BUILDING state and read only
+  // after observing READY.
+  mutable std::atomic<SegState> index_state_{SegState::kPending};
   mutable std::unique_ptr<VectorIndex> hnsw_index_;
 
   mutable std::once_flag centroid_once_;
@@ -168,9 +200,12 @@ class Segment {
 // non-participating segment would resurrect. This is exactly the invariant
 // checked by tla/AsterLsmIndex.tla's Compact action (NoResurrection).
 //
-// When HNSW is enabled, rebuilds one fresh graph over live rows (docs/
-// indexing.md §6.2 Rebuild) and leaves the segment READY — input graphs are
-// never merged. Tiny / no-HNSW builds stay PENDING with exact search only.
+// When HNSW is enabled the output is READY. Its graph is built from scratch
+// over the live rows or, with `enable_insert_into_largest`, continues from the
+// largest READY input graph unless more than
+// `insert_largest_staleness_debt_threshold` of that graph's nodes are gone
+// (docs/indexing.md §6.2). Tiny / no-HNSW builds stay PENDING with exact
+// search only.
 std::shared_ptr<const Segment> CompactSegments(
     uint64_t new_id, Metric metric,
     const std::vector<std::shared_ptr<const Segment>>& inputs,

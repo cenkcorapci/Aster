@@ -3,7 +3,47 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
-## [Unreleased]
+## [1.1.0] - 2026-12-22
+
+### Performance
+- Score exact scans from a packed query and, on the server profile, split a
+  large unfiltered scan across up to eight workers once the packed payload is
+  at least 8 MiB. On an Apple M4, median int8 L2 latency at 1,000,000 × 384
+  fell from 22.064 ms on 1.0.3 to 3.624 ms; see
+  [RAM efficiency](docs/ram-efficiency.md). The kind HTTP comparison against
+  Milvus was re-run at 2,000 vectors; both engines were slower than the
+  2026-09-03 smoke, and Milvus still had the lower query latency. A Qdrant
+  smoke on the same day also had lower query latency on Qdrant. See
+  [Aster vs Milvus](docs/bench-vs-milvus.md) and
+  [Aster vs Qdrant](docs/bench-vs-qdrant.md).
+- Build HNSW graphs with more than one thread when `index_build_threads` is
+  set. The default uses all cores on the server profile and one thread
+  elsewhere. SIFT1M load fell from 1152 s on 1.0.3 to 151 s with one upsert
+  per row.
+- Group concurrent writes into one WAL append, and rotate a frozen memtable
+  onto `WAL.<n>` so a flush can proceed while new writes continue.
+- Use the ARM CRC32 instructions for WAL, SSTable, and HNSW checksums when
+  the host provides them.
+
+### Added
+- `Db::UpsertBatch` writes many rows with one WAL record group and at most
+  one fsync.
+- `Db::Options::max_segment_bytes` splits a compaction that would exceed the
+  cap into segments with disjoint id ranges.
+- `Db::Options::index_build_threads` selects the HNSW build thread count.
+- Concurrent `Get` and `Search` read an immutable snapshot and do not wait
+  for writes, flush, compaction, or index builds.
+- Model, concurrency, and crash-recovery tests, plus `ann_raw_bench` for
+  in-memory HNSW load and recall.
+
+### Fixed
+- Wake a blocked `accept()` on macOS when the HTTP server stops, and keep the
+  listen descriptor open until the serve thread has left `accept()`.
+- Adopt a kept Milvus PVC under Helm field ownership before the comparison
+  harness reinstalls the chart, so a chart or app-version label change does
+  not fail the install.
+- Load the pinned Qdrant image into kind before the comparison harness
+  deploys Qdrant.
 
 ## [1.0.3] - 2026-11-20
 

@@ -1,0 +1,88 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "aster/core/features.h"
+#include "aster/core/status.h"
+#include "aster/core/types.h"
+#include "aster/index/row_mask.h"
+#include "aster/index/vector_encoding.h"
+#include "aster/storage/segment.h"
+
+#if ASTER_ENABLE_HNSW
+#include "aster/index/hnsw_build.h"
+#endif
+
+namespace aster {
+
+// Last-write-wins merge of immutable segments (docs/indexing.md §6). Decides
+// which rows survive, in id order, and hands out their contents piece by piece
+// so that a compaction never holds a second copy of the vectors in memory.
+class SegmentMerge {
+ public:
+  using Inputs = std::vector<std::shared_ptr<const Segment>>;
+
+  // hidden[i] lists rows of inputs[i] to leave out because a newer version
+  // exists elsewhere; it may be null, and `hidden` may be empty.
+  // drop_tombstone decides, per surviving tombstone, whether it is purged;
+  // that is only safe when no older version of the row can exist outside
+  // `inputs` (tla/AsterLsmIndex.tla NoResurrection).
+  SegmentMerge(Inputs inputs, std::vector<const RowMask*> hidden,
+               const std::function<bool(const Row&)>& drop_tombstone);
+
+  size_t row_count() const { return rows_.size(); }
+  // Whether all surviving vectors have dimension().
+  bool uniform_dimension() const { return uniform_dimension_; }
+  uint32_t dimension() const { return dimension_; }
+
+  // Surviving rows [begin, end).
+  struct Range {
+    size_t begin = 0;
+    size_t end = 0;
+  };
+
+  // Splits the output into ranges of at most about `max_bytes` each when
+  // stored with `encoding`.
+  std::vector<Range> Split(uint64_t max_bytes, VectorEncoding encoding) const;
+
+  // The rows of a range without their vectors.
+  std::vector<Row> CopyRows(Range range) const;
+  // Per row of the range its position among the live rows, or UINT32_MAX.
+  std::vector<uint32_t> LiveSlots(Range range) const;
+  // Vector of a surviving live row.
+  std::vector<float> VectorOf(size_t row) const;
+  Status AppendCodes(size_t row, VectorEncoding encoding,
+                     std::string* out) const;
+  // Codes of the range's live rows in one heap store.
+  Result<std::shared_ptr<const CompactVectorStore>> Pack(
+      Range range, VectorEncoding encoding) const;
+
+#if ASTER_ENABLE_HNSW
+  // Graph for `output`, the packed segment made from `range`. Continues from
+  // the input graph that covers most of it when at most `max_removed` of that
+  // graph's nodes did not survive (negative: always starts from scratch).
+  Result<HnswGraph> BuildGraph(Range range, const Segment& output,
+                               HnswBuilder& builder, double max_removed) const;
+#endif
+
+ private:
+  struct Source {
+    uint32_t input;
+    uint32_t ordinal;
+  };
+  const Row& RowAt(size_t row) const {
+    return inputs_[rows_[row].input]->rows()[rows_[row].ordinal];
+  }
+
+  Inputs inputs_;
+  std::vector<Source> rows_;
+  uint32_t dimension_ = 0;
+  bool uniform_dimension_ = true;
+};
+
+}  // namespace aster

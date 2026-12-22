@@ -8,14 +8,19 @@ cc_library(
     name = "memory",
     srcs = [
         "compaction.cc",
+        "concurrent_memtable.cc",
         "memtable.cc",
         "segment.cc",
+        "segment_merge.cc",
     ],
     hdrs = [
         "compaction.h",
+        "concurrent_memtable.h",
+        "id_filter.h",
         "memtable.h",
         "page_cache.h",
         "segment.h",
+        "segment_merge.h",
         "storage_policy.h",
     ],
     deps = [
@@ -30,11 +35,13 @@ cc_library(
 cc_library(
     name = "disk",
     srcs = [
+        "atomic_file.cc",
         "manifest.cc",
         "sstable.cc",
         "wal.cc",
     ],
     hdrs = [
+        "atomic_file.h",
         "manifest.h",
         "sstable.h",
         "wal.h",
@@ -64,7 +71,10 @@ cc_library(
 cc_test(
     name = "storage_test",
     size = "small",
-    srcs = ["storage_test.cc"],
+    srcs = [
+        "primitives_test.cc",
+        "storage_test.cc",
+    ],
     target_compatible_with = select({
         "//platforms:is_baremetal": ["@platforms//:incompatible"],
         "//conditions:default": [],

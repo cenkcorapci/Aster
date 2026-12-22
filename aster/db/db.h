@@ -19,24 +19,22 @@
 //
 // Thread safety
 // -------------
-// A single Db instance is safe for concurrent use from multiple threads:
-// Upsert, Delete, Get, Search, Flush, Compact, and the size inspectors
-// serialize on an internal mutex. Open() / construction must complete on
-// one thread before other threads call methods. Destroying a Db while
-// other threads still use it is undefined. Distinct Db instances do not
-// share locks (do not open the same data_dir from two live Db objects).
+// A single Db instance is safe for concurrent use from multiple threads.
+// Get and Search work on an immutable snapshot: they run in parallel and never
+// wait for writes, Flush, Compact or index builds. A search sees every write
+// acknowledged before it began. Writes are applied one group at a time; they
+// wait for flushing only when two full memtables are already queued for it.
+// Open() / construction must complete on one thread before other threads call
+// methods. Destroying a Db while other threads still use it is undefined.
+// Distinct Db instances do not share locks (do not open the same data_dir from
+// two live Db objects).
 //
 // Tutorial: docs/tutorials/database-management.md
 
-#include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
-#include <thread>
-#include <unordered_map>
 #include <vector>
 
 #include "aster/core/features.h"
@@ -66,9 +64,10 @@ class S3Storage;
 // Upsert/Delete append to a WAL so Open() can recover after a crash
 // (tla/AsterLsmIndex.tla WalTruncationSafe / SearchCompleteness).
 //
-// A background thread flushes the memtable when size (memtable_flush_bytes)
-// and/or time (memtable_flush_ms) triggers are hit. After flush, size-tiered
-// compaction may merge similar-sized segments (compaction_tier_threshold).
+// Background threads flush the memtable when size (memtable_flush_bytes)
+// and/or time (memtable_flush_ms) triggers are hit, merge similar-sized
+// segments (size-tiered compaction, compaction_tier_threshold) and build HNSW
+// graphs. Everything stays searchable meanwhile.
 class Db {
  public:
   // Construction / open options. Fix dimension and metric for the life of
@@ -104,9 +103,12 @@ class Db {
     // Optional hard cap: full-compact when total segment count reaches this.
     // 0 disables the cap. Kept as a safety net beside size-tiered policy.
     size_t max_segments_before_compact = 8;
-    // Hard cap on write-path memory (memtable + write arena). 0 = unlimited.
-    // Upsert/Delete that would exceed the budget return ResourceExhausted
-    // after attempting a flush to reclaim the memtable.
+    // Largest segment file a compaction writes; a bigger merge is split into
+    // several segments with disjoint id ranges. 0 = the format's limit (4 GiB).
+    uint64_t max_segment_bytes = 0;
+    // Hard cap on write-path memory: the memtable plus those being flushed.
+    // 0 = unlimited. A write that would exceed it first waits for a flush to
+    // reclaim memory; one that can never fit returns ResourceExhausted.
     // Also mirrored in resource_limits.memory_budget_bytes when set via
     // SetResourceLimits / CollectionConfig.
     size_t memory_budget_bytes = 0;
@@ -126,14 +128,18 @@ class Db {
     bool background_index_build = true;
     HnswParams hnsw_params{};
     uint64_t hnsw_rng_seed = 1;
+    // Threads per index build. 0 = all cores on the Server profile, one
+    // elsewhere. Builds run at background priority and give the same graph
+    // whatever the number.
+    unsigned index_build_threads = 0;
     // Optional accuracy preset that deterministically maps onto HNSW params
     // (M8-T04). When set, it overrides `hnsw_params` for newly built READY
     // graphs. (Already-built durable graphs still use their persisted params.)
     std::optional<AccuracyProfile> accuracy_profile = std::nullopt;
-    // Optional graph-merge optimization (docs/indexing.md §6.2).
-    // When enabled, some compactions try to reuse the largest input graph
-    // and insert the other inputs' live rows into it. If too many deleted
-    // ids become "ghost" traversal nodes, we fall back to rebuild-from-rows.
+    // Compactions continue from the largest input graph (docs/indexing.md
+    // §6.2): rows that are gone are unlinked and only the other inputs' rows
+    // inserted. When more than this fraction of that graph's nodes are gone,
+    // or with the option off, the graph is built from scratch.
     bool hnsw_compaction_insert_into_largest = false;
     double hnsw_compaction_staleness_debt_threshold = 0.3;
 #endif
@@ -156,6 +162,13 @@ class Db {
   // dimension != 0. Durable mode appends to the WAL before applying.
   Status Upsert(Row row);
 
+  // Upserts (or, for tombstone rows, deletes) many rows with one WAL write and
+  // at most one fsync: much cheaper than single calls when durable. Rejected
+  // as a whole if any vector has the wrong size. With a memory budget or quota
+  // configured, rows are admitted one by one and the first one refused stops
+  // the batch; earlier rows stay applied.
+  Status UpsertBatch(std::vector<Row> rows);
+
   // Tombstone delete; needs a timestamp newer than the live row to win LWW.
   Status Delete(const RowId& id, Timestamp timestamp);
 
@@ -168,8 +181,9 @@ class Db {
   // deletes win over stale live replicas.
   Row GetRaw(const RowId& id) const;
 
-  // Exact (brute-force) top-k over memtable + segments; higher score is
-  // always better. request.tags is an AND post-filter when non-empty.
+  // Top-k over memtable + segments; higher score is always better. Exact
+  // except in segments whose HNSW graph is READY. A non-empty request.tags
+  // keeps only rows with all of these tags and is always answered exactly.
   // Enforces max_qps when configured; returns ResourceExhausted on exceed.
   // Prefer this overload when callers need Status (Catalog / RPC).
   Result<std::vector<SearchHit>> TrySearch(const SearchRequest& request) const;
@@ -179,8 +193,8 @@ class Db {
   std::vector<SearchHit> Search(const SearchRequest& request) const;
 
   // Seals the memtable into a new immutable segment. When durable, also
-  // writes an SSTable, publishes the manifest, and truncates the WAL.
-  // May trigger auto-compaction per Options.
+  // writes an SSTable, publishes the manifest, and drops the WAL behind it.
+  // Then runs whatever compaction Options call for before returning.
   Status Flush();
 
   // Full compaction: merges all segments, LWW, purges tombstones.
@@ -192,7 +206,8 @@ class Db {
   size_t memtable_rows() const;
   // Memtable + all segment rows (includes tombstones until compacted).
   size_t approximate_row_count() const;
-  // Memtable approximate_bytes + write-arena usage (write-path footprint).
+  // Estimated bytes of the memtable and of those being flushed, replaced row
+  // versions included (write-path footprint).
   size_t approximate_write_memory_bytes() const;
 
   // Per-segment index build states (oldest first). Empty when no segments.
@@ -222,86 +237,14 @@ class Db {
   // online). Also syncs Options::memory_budget_bytes from the limits struct.
   Status SetResourceLimits(ResourceLimits limits);
 
-  // Immutable after construction; safe to read without calling other methods.
-  const std::string& data_dir() const { return options_.data_dir; }
+  // Immutable after construction.
+  const std::string& data_dir() const;
 
  private:
-  struct DeferFlushThread {};
-  Db(Options options, DeferFlushThread);
+  class Impl;  // db_impl.h
+  explicit Db(std::unique_ptr<Impl> impl);
 
-  void StartFlushThread();
-  void StopFlushThread();
-  void BackgroundFlushLoop();
-  void StartIndexThread();
-  void StopIndexThread();
-  void BackgroundIndexLoop();
-  void RequestIndexBuildLocked();
-  bool ShouldFlushLocked() const;
-  void RequestFlushLocked();
-  Status FlushLocked();
-  Status CompactLocked();
-  size_t ApproximateWriteMemoryLocked() const;
-  // Projected memtable bytes if `row` were applied (LWW-aware).
-  size_t ProjectedMemtableBytesLocked(const Row& row) const;
-  // Enforces Options::memory_budget_bytes; may FlushLocked to reclaim.
-  Status EnsureWriteMemoryLocked(const Row& row);
-  // Enforces max_vectors / storage_quota_bytes for new live ids.
-  Status EnsureResourceLimitsLocked(const Row& row);
-  // Rolling 1s QPS admission (max_qps).
-  Status AdmitSearchLocked() const;
-  size_t LiveRowCountLocked() const;
-  uint64_t EstimatedStorageBytesLocked() const;
-  // Core search body (caller holds mu_ and has already admitted QPS).
-  std::vector<SearchHit> SearchLocked(const SearchRequest& request) const;
-  // Merges the segments at `indices` (into segments_). Full-overlap merges
-  // (all live segments) purge tombstones; partial merges keep them.
-  Status CompactSelectedLocked(const std::vector<size_t>& indices);
-
-  // Builds HNSW for `segment` outside mu_. On success installs READY under
-  // mu_ if the segment is still live and BUILDING. Persists .hnsw when
-  // durable. Returns false if the segment was dropped or aborted.
-  bool BuildOneSegmentIndex(std::shared_ptr<const Segment> segment);
-
-  Row Reconcile(const RowId& id) const;
-  Status AppendWal(const Row& row);
-  Status PublishManifest();
-  Status MaybeCompact();
-  // Deletes seg_*.ast / *.tmp / orphan .hnsw files not in the live set.
-  void GarbageCollectOrphans();
-  std::string SegmentPath(uint64_t id) const;
-  std::string HnswPath(uint64_t id) const;
-  std::string HnswRelativePath(uint64_t id) const;
-  std::string ManifestPath() const;
-  std::string WalPath() const;
-  // Mirror a local durable object into Options::object_store (WARM/COLD).
-  Status MirrorObjectLocked(const std::string& relative_key,
-                            const std::string& absolute_path);
-  // Pin HNSW upper-layer ranges for a READY segment into the object store.
-  Status PinHnswUpperLayersLocked(uint64_t segment_id);
-  // Apply WARM/COLD side effects for every live durable segment.
-  Status ApplyObjectStorePolicyLocked();
-
-  Options options_;
-  Memtable memtable_;
-  Arena write_arena_;  // WAL encode scratch; reset after append / flush
-  std::vector<std::shared_ptr<const Segment>> segments_;  // oldest first
-  uint64_t next_segment_id_ = 1;
-  uint64_t manifest_generation_ = 0;
-  std::optional<WalWriter> wal_;
-
-  mutable std::mutex mu_;
-  std::condition_variable flush_cv_;
-  std::thread flush_thread_;
-  bool stop_flush_thread_ = false;
-  bool flush_requested_ = false;
-  std::condition_variable index_cv_;
-  std::thread index_thread_;
-  bool stop_index_thread_ = false;
-  bool index_build_requested_ = false;
-  std::chrono::steady_clock::time_point memtable_live_since_{};
-  // Rolling 1-second QPS window (Search admission). Mutable: Search is const.
-  mutable std::chrono::steady_clock::time_point qps_window_start_{};
-  mutable uint32_t qps_window_count_ = 0;
+  std::unique_ptr<Impl> impl_;
 };
 
 }  // namespace aster

@@ -1,0 +1,270 @@
+#pragma once
+
+// Private implementation of aster::Db. Not part of the embedded API.
+//
+// Concurrency follows tla/AsterLsmIndex.tla. Readers copy one pointer to an
+// immutable View and never wait for a writer, flush, compaction or index
+// build. Every change installs a new View in a single step:
+//
+//   write       append to WAL, then to the active memtable     (write_mu_)
+//   Rotate      freeze the memtable together with its WAL      (write_mu_)
+//   flush       oldest frozen memtable -> segment              (flush_mu_)
+//   compaction  several segments -> their merge                (compaction_mu_)
+//   manifest    write the durable segment list, then delete
+//               the files it made redundant                    (manifest_mu_)
+//
+// Locks are taken in this order: compaction_mu_, flush_mu_, install_mu_,
+// manifest_mu_, write_mu_, wal_sync_mu_, background_mu_, view_mu_. The others
+// are only ever held on their own.
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "aster/db/db.h"
+#include "aster/index/row_mask.h"
+#include "aster/storage/concurrent_memtable.h"
+#include "aster/storage/segment_merge.h"
+
+namespace aster {
+
+class Db::Impl {
+ public:
+  explicit Impl(Options options);
+  // Stops background work. A durable Db first writes out frozen memtables so
+  // that a clean shutdown leaves a single WAL file.
+  ~Impl();
+
+  // Loads options.data_dir. Call before StartThreads() and any other method.
+  Status Recover();
+  void StartThreads();
+
+  Status Write(std::span<Row> rows);
+  Row GetRaw(const RowId& id) const;
+  Result<std::vector<SearchHit>> Search(const SearchRequest& request) const;
+  Status Flush();
+  Status Compact();
+  Status BuildPendingIndexes();
+
+  size_t segment_count() const;
+  size_t memtable_rows() const;
+  size_t approximate_row_count() const;
+  size_t approximate_write_memory_bytes() const;
+  std::vector<std::shared_ptr<const Segment>> segments() const;
+
+  StorageMode storage_mode() const { return storage_mode_.load(); }
+  Status SetStorageMode(StorageMode mode);
+  ResourceLimits resource_limits() const;
+  Status SetResourceLimits(const ResourceLimits& limits);
+  const std::string& data_dir() const { return options_.data_dir; }
+
+ private:
+  // A memtable and the rotated WAL files that can rebuild it.
+  struct Stage {
+    explicit Stage(Metric metric) : rows(metric) {}
+    ConcurrentMemtable rows;
+    std::vector<std::string> wal_files;
+    // steady_clock ticks of the first write; 0 while empty.
+    std::atomic<int64_t> first_write{0};
+  };
+
+  // A segment as readers see it. No two rows of a View's segments with the
+  // same id are both visible: all but the newest are in `hidden`.
+  struct LiveSegment {
+    std::shared_ptr<const Segment> segment;
+    std::shared_ptr<const RowMask> hidden;  // null: nothing hidden
+    size_t live_rows = 0;                   // visible, not a tombstone
+  };
+
+  struct View {
+    std::shared_ptr<Stage> active;
+    std::vector<std::shared_ptr<Stage>> frozen;  // oldest first
+    std::vector<LiveSegment> segments;           // oldest first
+  };
+
+  struct PendingWrite;
+
+  std::shared_ptr<const View> CurrentView() const;
+  // Replaces the view by a copy changed by `change`.
+  void UpdateView(const std::function<void(View&)>& change);
+
+  // --- Writing (db_write.cc) ---
+  // Appends and applies a group of writes as one unit and sets their status.
+  void Commit(std::span<PendingWrite* const> group);
+  // Commit() for SyncPolicy::kAlways: writes that arrive during an fsync share
+  // the next one.
+  void CommitGrouped(PendingWrite& write);
+  // One row under a memory budget or quota.
+  Status WriteWithLimits(PendingWrite& write);
+  Status CheckQuotaLocked(const Row& row, int* live_change);
+  Status AppendLocked(std::span<PendingWrite* const> group);
+  void ApplyLocked(PendingWrite& write);
+  // Returns once the active memtable may grow; releases the lock to wait.
+  Status WaitForRoomLocked(std::unique_lock<std::mutex>& write_lock);
+  // Freezes the active memtable unless it is empty.
+  Status RotateLocked();
+  Status RotateWalLocked();
+  // Freezes the active memtable when it reached its size limit.
+  void RotateIfFullLocked();
+  size_t memtable_limit() const;
+  size_t CountLiveRowsLocked() const;
+  void SyncLoop();
+
+  // --- Reading (db_read.cc) ---
+  // Newest version of a row: in a memtable or in a segment.
+  struct Located {
+    const Row* row = nullptr;  // null: no version anywhere; vector not set
+    const ConcurrentMemtable* memtable = nullptr;
+    const Segment* segment = nullptr;
+    uint32_t position = 0;
+  };
+  static Located FindInSegments(const View& view, const RowId& id,
+                                uint64_t hash);
+  static Located FindNewest(const View& view, const RowId& id);
+  Status AdmitSearch() const;
+  std::vector<SearchHit> SearchView(const View& view,
+                                    const SearchRequest& request) const;
+  std::vector<bool> FarSegments(const View& view, VectorView query) const;
+
+  // --- Flush, compaction, index builds (db_maintenance.cc) ---
+  // Both need flush_mu_. FlushFrozen turns every frozen memtable into a
+  // segment, oldest first; RotateAndFlush freezes the active one before.
+  Status FlushFrozen();
+  Status RotateAndFlush();
+  Status FlushStage(const std::shared_ptr<Stage>& stage);
+  // The next three need compaction_mu_.
+  // Merges segments until neither compaction trigger applies.
+  Status RunCompactions();
+  std::vector<size_t> PickCompaction(const View& view) const;
+  // Replaces the segments at the given positions of `view`, which must be the
+  // current one, by their merge.
+  Status CompactInputs(const View& view, const std::vector<size_t>& inputs);
+  // After a flush outside Flush(): leaves compaction to its thread, but waits
+  // when that one has fallen far behind.
+  void CompactLater();
+  // Writes rows into a new segment. `append_codes` as in SstableVectors.
+  Result<std::shared_ptr<const Segment>> MakeSegment(
+      uint64_t id, std::vector<Row> rows, uint32_t dimension,
+      const std::function<Status(size_t, std::string*)>& append_codes);
+  // Hides, in either segment, the rows for which the other has a newer
+  // version. On equal versions `older` wins.
+  static void HideReplaced(LiveSegment& older, LiveSegment& newer);
+
+  // Builds and installs the graph of a segment whose build the caller began.
+  Status BuildIndex(const std::shared_ptr<const Segment>& segment);
+#if ASTER_ENABLE_HNSW
+  HnswBuilder NewBuilder() const;
+  Status InstallIndex(const Segment& segment, Result<HnswGraph> graph);
+#endif
+
+  // Starts a background thread on its first use: an idle Db, one of many in a
+  // multi-tenant server, should not cost more than it must. Needs
+  // background_mu_.
+  void StartOnce(std::thread& thread, void (Impl::*loop)());
+  void FlushLoop();
+  void CompactionLoop();
+  void IndexLoop();
+  void RequestFlush();
+  void RequestCompaction();
+  void RequestIndexBuild();
+
+  // --- Files (db_files.cc) ---
+  Result<std::shared_ptr<const Segment>> LoadSegment(
+      uint64_t id, const std::string& path) const;
+  Status RecoverSegments();
+  Status RecoverWal();
+  void RemoveOrphans() const;
+  // `paths` are redundant given the current view; the next manifest that gets
+  // written deletes them.
+  void DeleteAfterPublish(const std::vector<std::string>& paths);
+  Status PublishManifest();
+  Status MirrorObject(const std::string& name) const;
+  Status PinHnswUpperLayers(uint64_t segment_id) const;
+  Status ApplyObjectStorePolicy() const;
+
+  bool durable() const { return !options_.data_dir.empty(); }
+  // Whether files must survive a power failure.
+  bool sync_files() const { return options_.wal_sync != SyncPolicy::kNever; }
+  uint64_t max_segment_bytes() const;
+  std::string PathTo(const std::string& name) const;
+  static std::string SegmentName(uint64_t id);
+  static std::string HnswName(uint64_t id);
+  std::string WalPath() const { return PathTo("WAL"); }
+
+  Options options_;  // storage_mode and limits live in the members below
+  std::atomic<StorageMode> storage_mode_;
+
+  mutable std::mutex view_mu_;
+  std::shared_ptr<const View> view_;
+
+  std::mutex compaction_mu_;
+  std::mutex flush_mu_;
+  std::mutex install_mu_;
+  std::atomic<uint64_t> next_segment_id_{1};
+
+  std::mutex manifest_mu_;
+  uint64_t manifest_generation_ = 0;
+  std::atomic<bool> manifest_stale_{false};  // the last write of it failed
+  std::mutex obsolete_mu_;
+  std::vector<std::string> obsolete_files_;
+
+  // Writers.
+  mutable std::mutex write_mu_;
+  std::condition_variable room_cv_;  // a frozen memtable was flushed
+  std::shared_ptr<Stage> active_;    // same as view_->active
+  std::optional<WalWriter> wal_;
+  uint64_t wal_sequence_ = 0;  // of the last rotated WAL file
+  Status flush_error_;         // of the last flush attempt
+  ResourceLimits limits_;
+  // Live rows, maintained only while a quota needs it.
+  std::optional<size_t> live_rows_;
+  std::atomic<bool> limits_writes_{false};
+
+  // Group commit under SyncPolicy::kAlways.
+  std::mutex queue_mu_;
+  std::vector<PendingWrite*> write_queue_;
+  bool has_leader_ = false;
+
+  // Periodic fsync under SyncPolicy::kEveryMs.
+  std::mutex wal_sync_mu_;  // held while syncing or replacing wal_
+  std::condition_variable wal_sync_cv_;
+  std::atomic<bool> wal_sync_idle_{true};
+  std::atomic<bool> wal_sync_failed_{false};
+  bool stop_sync_ = false;
+
+  mutable std::mutex qps_mu_;
+  mutable std::chrono::steady_clock::time_point qps_window_start_{};
+  mutable uint32_t qps_window_count_ = 0;
+  std::atomic<uint32_t> max_qps_{0};
+  mutable std::atomic<unsigned> active_searches_{0};
+
+  // Background threads.
+  std::mutex background_mu_;
+  std::condition_variable flush_cv_;
+  std::condition_variable compaction_cv_;
+  std::condition_variable index_cv_;
+  std::condition_variable index_done_cv_;
+  bool flush_requested_ = false;
+  bool compaction_requested_ = false;
+  bool index_requested_ = false;
+  bool stopping_ = false;
+  std::atomic<bool> cancel_builds_{false};
+  // Segments being merged; building their own graphs would be wasted work.
+  std::vector<uint64_t> compacting_;
+
+  std::thread flush_thread_;
+  std::thread compaction_thread_;
+  std::thread index_thread_;
+  std::thread sync_thread_;
+};
+
+}  // namespace aster

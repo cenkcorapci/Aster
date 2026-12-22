@@ -216,6 +216,17 @@ for img in "$MC_IMG" "$MINIO_IMG"; do
   kind load docker-image "$img" --name "$CLUSTER" >/dev/null
 done
 
+# Kind nodes do not see host images. Load the pinned Qdrant image so a new
+# cluster does not depend on a pull from inside the node.
+if [[ "$BACKEND" == "qdrant" ]]; then
+  QDRANT_IMG=qdrant/qdrant:v1.12.6
+  if ! docker image inspect "$QDRANT_IMG" >/dev/null 2>&1; then
+    log "Pulling ${QDRANT_IMG}"
+    docker pull "$QDRANT_IMG"
+  fi
+  kind load docker-image "$QDRANT_IMG" --name "$CLUSTER" >/dev/null
+fi
+
 # ---- Namespace + MinIO + Aster ---------------------------------------------
 log "Applying namespace + MinIO"
 kubectl apply -f "${HERE}/namespace.yaml"

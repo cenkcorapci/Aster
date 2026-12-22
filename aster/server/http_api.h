@@ -48,6 +48,10 @@ class HttpServer {
   };
 
   HttpServer(Options options, ApiHandler handler);
+  ~HttpServer();
+
+  HttpServer(const HttpServer&) = delete;
+  HttpServer& operator=(const HttpServer&) = delete;
 
   Status Listen();
   void Serve();

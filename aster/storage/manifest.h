@@ -24,7 +24,9 @@ struct Manifest {
   std::vector<ManifestEntry> segments;
 };
 
-Status WriteManifest(const std::string& path, const Manifest& manifest);
+// With `sync`, the new generation is on stable storage when this returns.
+Status WriteManifest(const std::string& path, const Manifest& manifest,
+                     bool sync = false);
 Result<Manifest> ReadManifest(const std::string& path);
 
 }  // namespace aster

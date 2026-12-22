@@ -53,24 +53,24 @@ class HnswUpperLayerPin {
   static Result<HnswUpperLayerPin> FromSerialized(std::string_view bytes);
   static Result<HnswGraphLayout> ComputeLayout(std::string_view bytes);
 
-  const HnswParams& params() const { return params_; }
+  const HnswParams& params() const { return upper_.params(); }
   const HnswGraphLayout& layout() const { return layout_; }
-  uint64_t segment_id() const { return segment_id_; }
-  uint32_t entry_point() const { return entry_point_; }
-  uint16_t max_level() const { return max_level_; }
-  uint32_t node_count() const { return static_cast<uint32_t>(levels_.size()); }
+  uint64_t segment_id() const { return upper_.segment_id(); }
+  uint32_t entry_point() const { return upper_.entry_point(); }
+  uint16_t max_level() const { return upper_.max_level(); }
+  uint32_t node_count() const { return upper_.node_count(); }
 
-  uint8_t NodeLevel(uint32_t node) const;
-  uint32_t RowOrdinal(uint32_t node) const;
+  uint8_t NodeLevel(uint32_t node) const { return upper_.NodeLevel(node); }
+  uint32_t RowOrdinal(uint32_t node) const { return upper_.RowOrdinal(node); }
 
   // Layers ≥ 1 only. Layer 0 always returns an empty list (not pinned).
-  const std::vector<uint32_t>& Neighbors(uint32_t node, uint16_t layer) const;
+  NeighborList Neighbors(uint32_t node, uint16_t layer) const;
 
   // Byte ranges to pin in an object-store cache (non-evictable).
   std::vector<HnswPinRange> PinRanges() const;
 
-  // RAM footprint of the pinned adjacency + node table (excludes layout
-  // offset vector overhead beyond the vectors themselves).
+  // Size of the pinned data: node table plus the neighbor lists of layers ≥ 1.
+  // Offsets and unused list slots are not counted.
   size_t pinned_bytes() const;
 
   // True when layers ≥ 1 are held locally (always true for a successful pin
@@ -78,15 +78,8 @@ class HnswUpperLayerPin {
   bool upper_layers_local() const { return true; }
 
  private:
-  HnswParams params_;
   HnswGraphLayout layout_;
-  uint64_t segment_id_ = 0;
-  uint32_t entry_point_ = HnswGraph::kNoEntry;
-  uint16_t max_level_ = 0;
-  std::vector<uint8_t> levels_;
-  std::vector<uint32_t> row_ordinals_;
-  // neighbors_[layer_index][node] for layer_index = layer - 1 (layers ≥ 1).
-  std::vector<std::vector<std::vector<uint32_t>>> upper_neighbors_;
+  HnswGraph upper_;  // layer 0 released
 };
 
 // Fetch one node's layer-0 neighbor list from a serialized `.hnsw` view

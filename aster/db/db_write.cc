@@ -1,0 +1,369 @@
+// Write path of aster::Db: WAL, active memtable, rotation, quotas.
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <utility>
+
+#include "aster/core/hash.h"
+#include "aster/core/memory.h"
+#include "aster/db/db_impl.h"
+#include "aster/db/row_codec.h"
+#include "aster/storage/atomic_file.h"
+
+namespace aster {
+namespace {
+
+// Memtables waiting for the flush thread before writers have to wait too.
+constexpr size_t kMaxFrozen = 2;
+// A memtable becomes one SSTable, which cannot exceed 4 GiB.
+constexpr size_t kMaxMemtableBytes = size_t{3} << 30;
+// Stop adding writes to a commit group beyond this many WAL bytes.
+constexpr size_t kMaxGroupBytes = size_t{4} << 20;
+// Larger batches are committed in parts, or one could outgrow a memtable.
+constexpr size_t kMaxCommitBytes = size_t{64} << 20;
+
+int64_t NowTicks() {
+  return std::chrono::steady_clock::now().time_since_epoch().count();
+}
+
+}  // namespace
+
+// A write waiting to be committed. `log` is encoded before any lock is taken.
+struct Db::Impl::PendingWrite {
+  explicit PendingWrite(std::span<Row> rows) : rows(rows) {}
+
+  Status Encode() {
+    for (const Row& row : rows) {
+      EncodeRow(row, &log.BeginRecord());
+      if (auto st = log.FinishRecord(); !st.ok()) return st;
+    }
+    return Status::Ok();
+  }
+
+  std::span<Row> rows;
+  WalBatch log;
+  Status status;
+  // Grouped commits only, guarded by queue_mu_.
+  bool done = false;
+  bool lead = false;
+  std::condition_variable cv;
+};
+
+Status Db::Impl::Write(std::span<Row> rows) {
+  for (const Row& row : rows) {
+    if (options_.dimension != 0 && !row.tombstone &&
+        row.vector.size() != options_.dimension) {
+      return Status::InvalidArgument("vector dimension mismatch");
+    }
+  }
+  if (rows.empty()) return Status::Ok();
+
+  if (limits_writes_.load(std::memory_order_acquire)) {
+    for (Row& row : rows) {
+      PendingWrite write({&row, 1});
+      if (durable()) {
+        if (auto st = write.Encode(); !st.ok()) return st;
+      }
+      if (auto st = WriteWithLimits(write); !st.ok()) return st;
+    }
+    return Status::Ok();
+  }
+
+  while (!rows.empty()) {
+    size_t count = 0;
+    for (size_t bytes = 0; count < rows.size() && bytes < kMaxCommitBytes;) {
+      bytes += EstimateRowBytes(rows[count++]);
+    }
+    PendingWrite write(rows.first(count));
+    rows = rows.subspan(count);
+    if (durable()) {
+      if (auto st = write.Encode(); !st.ok()) return st;
+    }
+    if (durable() && options_.wal_sync == SyncPolicy::kAlways) {
+      CommitGrouped(write);
+    } else {
+      PendingWrite* const group[] = {&write};
+      Commit(group);
+    }
+    if (!write.status.ok()) return write.status;
+  }
+  return Status::Ok();
+}
+
+void Db::Impl::CommitGrouped(PendingWrite& write) {
+  std::vector<PendingWrite*> group;
+  {
+    std::unique_lock lock(queue_mu_);
+    write_queue_.push_back(&write);
+    if (has_leader_) {
+      write.cv.wait(lock, [&] { return write.done || write.lead; });
+      if (write.done) return;
+    }
+    has_leader_ = true;
+    // The leader is at the front of the queue.
+    size_t bytes = 0;
+    size_t count = 0;
+    while (count < write_queue_.size() && bytes <= kMaxGroupBytes) {
+      bytes += write_queue_[count++]->log.bytes().size();
+    }
+    group.assign(write_queue_.begin(), write_queue_.begin() + count);
+    write_queue_.erase(write_queue_.begin(), write_queue_.begin() + count);
+  }
+  Commit(group);
+  std::lock_guard lock(queue_mu_);
+  for (PendingWrite* member : group) {
+    if (member == &write) continue;
+    member->done = true;
+    // Under the lock: the member may be gone right after it is released.
+    member->cv.notify_one();
+  }
+  if (write_queue_.empty()) {
+    has_leader_ = false;
+  } else {
+    write_queue_.front()->lead = true;
+    write_queue_.front()->cv.notify_one();
+  }
+}
+
+void Db::Impl::Commit(std::span<PendingWrite* const> group) {
+  std::unique_lock lock(write_mu_);
+  Status st = WaitForRoomLocked(lock);
+  if (st.ok()) st = AppendLocked(group);
+  for (PendingWrite* write : group) {
+    write->status = st;
+    if (st.ok()) ApplyLocked(*write);
+  }
+  // Quotas were switched on after these writes were let through.
+  live_rows_.reset();
+  RotateIfFullLocked();
+}
+
+Status Db::Impl::AppendLocked(std::span<PendingWrite* const> group) {
+  if (!wal_.has_value()) return Status::Ok();
+  if (wal_sync_failed_.load(std::memory_order_acquire)) {
+    return Status::IoError("wal fsync failed");
+  }
+  std::vector<const WalBatch*> batches;
+  batches.reserve(group.size());
+  for (const PendingWrite* write : group) batches.push_back(&write->log);
+  if (auto st = wal_->Append(batches); !st.ok()) return st;
+  if (options_.wal_sync == SyncPolicy::kEveryMs) {
+    // Pairs with the fence in SyncLoop(): either this load sees the thread
+    // idle, or the thread sees the unsynced data.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (wal_sync_idle_.load(std::memory_order_relaxed)) {
+      { std::lock_guard sync_lock(wal_sync_mu_); }
+      wal_sync_cv_.notify_one();
+    }
+  }
+  return Status::Ok();
+}
+
+void Db::Impl::ApplyLocked(PendingWrite& write) {
+  if (active_->first_write.load(std::memory_order_relaxed) == 0) {
+    active_->first_write.store(NowTicks(), std::memory_order_relaxed);
+  }
+  for (Row& row : write.rows) active_->rows.Apply(std::move(row));
+}
+
+size_t Db::Impl::memtable_limit() const {
+  return std::min(options_.memtable_flush_bytes, kMaxMemtableBytes);
+}
+
+void Db::Impl::RotateIfFullLocked() {
+  if (active_->rows.empty() ||
+      active_->rows.approximate_bytes() < memtable_limit()) {
+    return;
+  }
+  // On failure the memtable stays active and the next write reports it.
+  if (CurrentView()->frozen.size() < kMaxFrozen) (void)RotateLocked();
+  RequestFlush();
+}
+
+Status Db::Impl::WaitForRoomLocked(std::unique_lock<std::mutex>& write_lock) {
+  while (!active_->rows.empty() &&
+         active_->rows.approximate_bytes() >= memtable_limit()) {
+    if (CurrentView()->frozen.size() < kMaxFrozen) return RotateLocked();
+    // Wait for the outcome of a new attempt, not for that of an earlier one.
+    flush_error_ = Status::Ok();
+    RequestFlush();
+    room_cv_.wait(write_lock, [&] {
+      return !flush_error_.ok() || CurrentView()->frozen.size() < kMaxFrozen;
+    });
+    if (!flush_error_.ok()) return flush_error_;
+  }
+  return Status::Ok();
+}
+
+Status Db::Impl::RotateLocked() {
+  if (active_->rows.empty()) return Status::Ok();
+  if (wal_.has_value()) {
+    if (auto st = RotateWalLocked(); !st.ok()) return st;
+  }
+  auto fresh = std::make_shared<Stage>(options_.metric);
+  active_ = fresh;
+  UpdateView([&](View& view) {
+    view.frozen.push_back(std::move(view.active));
+    view.active = std::move(fresh);
+  });
+  return Status::Ok();
+}
+
+Status Db::Impl::RotateWalLocked() {
+  if (options_.wal_sync == SyncPolicy::kEveryMs) {
+    if (auto st = wal_->Sync(); !st.ok()) return st;
+  }
+  const std::string sealed =
+      WalPath() + "." + std::to_string(wal_sequence_ + 1);
+  if (std::rename(WalPath().c_str(), sealed.c_str()) != 0) {
+    return Status::IoError("wal rename failed: " + sealed);
+  }
+  auto next = WalWriter::Open(WalPath(), options_.wal_sync);
+  Status st = next.ok() ? Status::Ok() : next.status();
+  // Without its directory entry the new log would vanish in a power failure,
+  // and acknowledged writes with it.
+  if (st.ok() && sync_files()) st = SyncParentDirectory(WalPath());
+  if (!st.ok()) {
+    std::remove(WalPath().c_str());
+    std::rename(sealed.c_str(), WalPath().c_str());
+    return st;
+  }
+  if (options_.wal_sync == SyncPolicy::kEveryMs) {
+    next.value().DeferPeriodicSync();
+  }
+  {
+    std::lock_guard sync_lock(wal_sync_mu_);
+    wal_ = std::move(next).value();
+  }
+  ++wal_sequence_;
+  active_->wal_files.push_back(sealed);
+  return Status::Ok();
+}
+
+void Db::Impl::SyncLoop() {
+  std::unique_lock lock(wal_sync_mu_);
+  while (!stop_sync_) {
+    wal_sync_idle_.store(true, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    wal_sync_cv_.wait(
+        lock, [&] { return stop_sync_ || wal_->has_unsynced_data(); });
+    wal_sync_idle_.store(false, std::memory_order_relaxed);
+    // Let more writes gather, but no longer than the promised bound.
+    wal_sync_cv_.wait_for(lock,
+                          std::chrono::milliseconds(WalWriter::kGroupCommitMs),
+                          [&] { return stop_sync_; });
+    if (wal_->has_unsynced_data()) {
+      wal_sync_failed_.store(!wal_->Sync().ok(), std::memory_order_release);
+    }
+  }
+}
+
+Status Db::Impl::WriteWithLimits(PendingWrite& write) {
+  const Row& row = write.rows[0];
+  const size_t bytes = EstimateRowBytes(row);
+  for (;;) {
+    {
+      std::unique_lock lock(write_mu_);
+      if (auto st = WaitForRoomLocked(lock); !st.ok()) return st;
+      int live_change = 0;
+      if (auto st = CheckQuotaLocked(row, &live_change); !st.ok()) return st;
+      const size_t budget = limits_.memory_budget_bytes;
+      if (budget > 0 && bytes > budget) {
+        return Status::ResourceExhausted("memory budget exceeded");
+      }
+      if (budget == 0 || approximate_write_memory_bytes() + bytes <= budget) {
+        PendingWrite* const group[] = {&write};
+        if (auto st = AppendLocked(group); !st.ok()) return st;
+        ApplyLocked(write);
+        if (live_rows_.has_value()) *live_rows_ += live_change;
+        RotateIfFullLocked();
+        return Status::Ok();
+      }
+    }
+    // Write the memtables out to make room.
+    {
+      std::lock_guard flush_lock(flush_mu_);
+      if (auto st = RotateAndFlush(); !st.ok()) return st;
+    }
+    CompactLater();
+  }
+}
+
+Status Db::Impl::CheckQuotaLocked(const Row& row, int* live_change) {
+  if (limits_.max_vectors == 0 && limits_.storage_quota_bytes == 0) {
+    return Status::Ok();
+  }
+  if (!live_rows_.has_value()) live_rows_ = CountLiveRowsLocked();
+
+  const std::shared_ptr<const View> view = CurrentView();  // owns `existing`
+  const Located existing = FindNewest(*view, row.id);
+  const bool was_live = existing.row != nullptr && !existing.row->tombstone;
+  const bool wins = existing.row == nullptr || NewerThan(row, *existing.row);
+  const bool is_live = wins ? !row.tombstone : was_live;
+  *live_change = int{is_live} - int{was_live};
+
+  // Only a row that adds to the live set needs quota.
+  if (row.tombstone || was_live) return Status::Ok();
+  if (limits_.max_vectors > 0 && *live_rows_ >= limits_.max_vectors) {
+    return Status::ResourceExhausted("max vectors exceeded");
+  }
+  if (limits_.storage_quota_bytes > 0) {
+    const uint64_t row_bytes = uint64_t{row.vector.size()} * sizeof(float);
+    const uint64_t used =
+        uint64_t{*live_rows_} * options_.dimension * sizeof(float);
+    if (used + row_bytes > limits_.storage_quota_bytes) {
+      return Status::ResourceExhausted("storage quota exceeded");
+    }
+  }
+  return Status::Ok();
+}
+
+size_t Db::Impl::CountLiveRowsLocked() const {
+  const std::shared_ptr<const View> view = CurrentView();
+  size_t live = 0;
+  for (const LiveSegment& s : view->segments) live += s.live_rows;
+
+  // A row in a memtable changes the count if it differs from the segments'.
+  std::vector<const Stage*> stages;
+  for (const auto& stage : view->frozen) stages.push_back(stage.get());
+  stages.push_back(view->active.get());
+  for (const Stage* stage : stages) {
+    for (uint32_t entry : stage->rows.SortedEntries()) {
+      const Row& row = stage->rows.row(entry);
+      const Located newest = FindNewest(*view, row.id);
+      // Count each row once, where its newest version is.
+      if (newest.row != &row) continue;
+      const Located sealed =
+          FindInSegments(*view, row.id, Hash64(row.id));
+      if (sealed.row != nullptr && !sealed.row->tombstone) --live;
+      if (!row.tombstone) ++live;
+    }
+  }
+  return live;
+}
+
+ResourceLimits Db::Impl::resource_limits() const {
+  std::lock_guard lock(write_mu_);
+  return limits_;
+}
+
+Status Db::Impl::SetResourceLimits(const ResourceLimits& limits) {
+  {
+    std::lock_guard lock(write_mu_);
+    limits_ = limits;
+    live_rows_.reset();
+    limits_writes_.store(limits.memory_budget_bytes > 0 ||
+                             limits.max_vectors > 0 ||
+                             limits.storage_quota_bytes > 0,
+                         std::memory_order_release);
+  }
+  // Restart the QPS window so a changed cap takes effect cleanly.
+  std::lock_guard lock(qps_mu_);
+  max_qps_.store(limits.max_qps, std::memory_order_release);
+  qps_window_start_ = std::chrono::steady_clock::now();
+  qps_window_count_ = 0;
+  return Status::Ok();
+}
+
+}  // namespace aster

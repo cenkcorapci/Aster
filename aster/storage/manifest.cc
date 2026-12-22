@@ -3,6 +3,8 @@
 #include <fstream>
 #include <sstream>
 
+#include "aster/storage/atomic_file.h"
+
 namespace aster {
 namespace {
 
@@ -15,26 +17,19 @@ constexpr const char* kMagic = "ASTMANIFEST1";
 
 }  // namespace
 
-Status WriteManifest(const std::string& path, const Manifest& manifest) {
-  const std::string tmp = path + ".tmp";
-  {
-    std::ofstream out(tmp, std::ios::trunc);
-    if (!out) return Status::IoError("open failed: " + tmp);
-    out << kMagic << "\n";
-    out << "generation=" << manifest.generation << "\n";
-    for (const auto& e : manifest.segments) {
-      out << "segment=" << e.segment_id << "\t" << e.path;
-      if (!e.hnsw_path.empty()) {
-        out << "\t" << e.hnsw_path;
-      }
-      out << "\n";
+Status WriteManifest(const std::string& path, const Manifest& manifest,
+                     bool sync) {
+  std::ostringstream out;
+  out << kMagic << "\n";
+  out << "generation=" << manifest.generation << "\n";
+  for (const auto& e : manifest.segments) {
+    out << "segment=" << e.segment_id << "\t" << e.path;
+    if (!e.hnsw_path.empty()) {
+      out << "\t" << e.hnsw_path;
     }
-    if (!out) return Status::IoError("write failed: " + tmp);
+    out << "\n";
   }
-  if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-    return Status::IoError("rename failed: " + path);
-  }
-  return Status::Ok();
+  return WriteFileAtomic(path, out.str(), sync);
 }
 
 Result<Manifest> ReadManifest(const std::string& path) {

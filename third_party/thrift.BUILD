@@ -103,6 +103,9 @@ cc_library(
         "@platforms//os:windows": [],
         "@platforms//os:macos": [
             "-lpthread",
+            # Match the vendored 3.x headers (MODULE.bazel) before falling back
+            # to the unversioned Homebrew prefix, which may hold OpenSSL 4.x.
+            "-L/opt/homebrew/opt/openssl@3/lib",
             "-L/opt/homebrew/lib",
             "-lssl",
             "-lcrypto",

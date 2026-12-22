@@ -1,0 +1,240 @@
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <random>
+#include <type_traits>
+#include <vector>
+
+#include "aster/index/code_kernels.h"
+#include "aster/index/distance.h"
+#include "aster/index/packed_scorer.h"
+#include "aster/index/row_mask.h"
+#include "aster/index/topk_heap.h"
+#include "aster/index/vector_encoding.h"
+
+namespace aster {
+namespace {
+
+std::vector<int8_t> RandomInt8(size_t n, std::mt19937& rng) {
+  std::uniform_int_distribution<int> dist(-127, 127);
+  std::vector<int8_t> v(n);
+  for (int8_t& x : v) x = static_cast<int8_t>(dist(rng));
+  return v;
+}
+
+std::vector<float> RandomFloat(size_t n, std::mt19937& rng) {
+  std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+  std::vector<float> v(n);
+  for (float& x : v) x = dist(rng);
+  return v;
+}
+
+TEST(CodeKernels, Int8MatchesScalarAcrossLengths) {
+  std::mt19937 rng(7);
+  for (size_t n : {0u, 1u, 7u, 8u, 15u, 16u, 31u, 32u, 63u, 64u, 127u, 128u,
+                   255u, 384u}) {
+    const auto a = RandomInt8(n, rng);
+    const auto b = RandomInt8(n, rng);
+    const Int8DotResult scalar = Int8DotNormScalar(a.data(), b.data(), n);
+    const Int8DotResult simd = Int8DotNorm(a.data(), b.data(), n);
+    EXPECT_EQ(simd.dot, scalar.dot) << n;
+    EXPECT_EQ(simd.norm2, scalar.norm2) << n;
+    EXPECT_EQ(Int8Dot(a.data(), b.data(), n), scalar.dot) << n;
+  }
+}
+
+TEST(CodeKernels, FloatKernelsMatchDecodedReference) {
+  std::mt19937 rng(11);
+  constexpr size_t kN = 48;
+  const auto query = RandomFloat(kN, rng);
+  const auto codes_i8 = RandomInt8(kN, rng);
+  float scale = 0.25f;
+  float l2 = 0.0f;
+  float dot = 0.0f;
+  for (size_t i = 0; i < kN; ++i) {
+    const float decoded = scale * static_cast<float>(codes_i8[i]);
+    const float d = query[i] - decoded;
+    l2 += d * d;
+    dot += query[i] * static_cast<float>(codes_i8[i]);
+  }
+  // Kernels accumulate in float; large int8 magnitudes make the absolute
+  // gap bigger than a tight absolute epsilon even when the result matches.
+  EXPECT_NEAR(Int8L2Squared(query.data(), scale, codes_i8.data(), kN), l2,
+              1e-4f * std::max(1.0f, std::fabs(l2)));
+  EXPECT_NEAR(Int8FloatDot(query.data(), codes_i8.data(), kN), dot,
+              1e-4f * std::max(1.0f, std::fabs(dot)));
+
+  std::vector<uint8_t> half(kN * 2);
+  // IEEE binary16 of 1.0 is 0x3c00; store a few exact values and zeros.
+  for (size_t i = 0; i < kN; ++i) {
+    half[2 * i] = 0;
+    half[2 * i + 1] = 0;
+  }
+  half[0] = 0x00;
+  half[1] = 0x3c;  // 1.0 little-endian
+  float expect_l2 = 0.0f;
+  float expect_dot = 0.0f;
+  for (size_t i = 0; i < kN; ++i) {
+    const float v = (i == 0) ? 1.0f : 0.0f;
+    const float d = query[i] - v;
+    expect_l2 += d * d;
+    expect_dot += query[i] * v;
+  }
+  EXPECT_NEAR(Float16L2Squared(query.data(), half.data(), kN), expect_l2,
+              1e-4f * std::max(1.0f, std::fabs(expect_l2)));
+  EXPECT_NEAR(Float16Dot(query.data(), half.data(), kN), expect_dot,
+              1e-4f * std::max(1.0f, std::fabs(expect_dot)));
+}
+
+TEST(CodeKernels, HammingDistanceCountsBits) {
+  const uint8_t a[] = {0x00, 0xFF, 0x0F};
+  const uint8_t b[] = {0xFF, 0xFF, 0xF0};
+  EXPECT_EQ(HammingDistance(a, b, 3), 8u + 0u + 8u);
+  EXPECT_STREQ(Int8KernelName()[0] == '\0' ? "" : Int8KernelName(),
+               Int8KernelName());
+}
+
+TEST(TopKHeap, KeepsBestAndPrefersLowerOrdinalOnTies) {
+  TopKHeap heap(3);
+  heap.Push(1.0f, 4);
+  heap.Push(3.0f, 2);
+  heap.Push(2.0f, 1);
+  heap.Push(3.0f, 1);  // ties the current best, lower ordinal wins in
+  heap.Push(0.5f, 0);
+  heap.Push(std::numeric_limits<float>::quiet_NaN(), 9);
+  ASSERT_TRUE(heap.full());
+  const auto got = heap.TakeSorted();
+  ASSERT_EQ(got.size(), 3u);
+  EXPECT_EQ(got[0].ordinal, 1u);
+  EXPECT_EQ(got[0].score, 3.0f);
+  EXPECT_EQ(got[1].ordinal, 2u);
+  EXPECT_EQ(got[2].ordinal, 1u);
+  EXPECT_EQ(got[2].score, 2.0f);
+}
+
+TEST(TopKHeap, MergeMatchesASingleScan) {
+  TopKHeap all(4);
+  TopKHeap left(4);
+  TopKHeap right(4);
+  for (uint32_t i = 0; i < 20; ++i) {
+    const float score = static_cast<float>((i * 7) % 11);
+    all.Push(score, i);
+    (i < 10 ? left : right).Push(score, i);
+  }
+  left.Merge(right);
+  const auto a = all.TakeSorted();
+  const auto b = left.TakeSorted();
+  ASSERT_EQ(a.size(), b.size());
+  for (size_t i = 0; i < a.size(); ++i) {
+    EXPECT_EQ(a[i].ordinal, b[i].ordinal);
+    EXPECT_EQ(a[i].score, b[i].score);
+  }
+}
+
+TEST(RowMask, InsertAndContains) {
+  RowMask mask(130);
+  EXPECT_FALSE(mask.Contains(0));
+  EXPECT_TRUE(mask.Insert(0));
+  EXPECT_FALSE(mask.Insert(0));
+  EXPECT_TRUE(mask.Insert(64));
+  EXPECT_TRUE(mask.Insert(129));
+  EXPECT_TRUE(mask.Contains(0));
+  EXPECT_TRUE(mask.Contains(64));
+  EXPECT_TRUE(mask.Contains(129));
+  EXPECT_FALSE(mask.Contains(1));
+  EXPECT_EQ(mask.count(), 3u);
+}
+
+float ReferenceScore(Metric metric, VectorEncoding enc, uint32_t dim,
+                     const std::vector<float>& query,
+                     const CompactVectorStore& store, uint32_t slot) {
+  return ScorePacked(metric, enc, dim, query, store.PackedAt(slot));
+}
+
+TEST(PackedQuery, PreciseMatchesScorePacked) {
+  constexpr uint32_t kDim = 16;
+  std::mt19937 rng(3);
+  std::vector<float> rows(4 * kDim);
+  for (float& x : rows) x = std::uniform_real_distribution<float>(-1, 1)(rng);
+  const auto query = RandomFloat(kDim, rng);
+
+  for (VectorEncoding enc :
+       {VectorEncoding::kFloat32, VectorEncoding::kFloat16,
+        VectorEncoding::kInt8Sq, VectorEncoding::kBinaryRabitq}) {
+    auto store = CompactVectorStore::Encode(enc, kDim, rows.data(), 4);
+    ASSERT_TRUE(store.ok()) << store.status().message();
+    for (Metric metric : {Metric::kL2, Metric::kDot, Metric::kCosine}) {
+      PackedQuery packed(metric, store.value(), query);
+      ASSERT_TRUE(packed.ok());
+      for (uint32_t slot = 0; slot < 4; ++slot) {
+        const float got = packed.Precise(slot);
+        const float want =
+            ReferenceScore(metric, enc, kDim, query, store.value(), slot);
+        EXPECT_NEAR(got, want, 2e-3f) << static_cast<int>(enc) << " "
+                                      << static_cast<int>(metric) << " " << slot;
+      }
+    }
+  }
+}
+
+TEST(PackedQuery, Int8SlackCoversQuantizationError) {
+  constexpr uint32_t kDim = 32;
+  std::mt19937 rng(5);
+  std::vector<float> rows(8 * kDim);
+  for (float& x : rows) x = std::uniform_real_distribution<float>(-1, 1)(rng);
+  auto store =
+      CompactVectorStore::Encode(VectorEncoding::kInt8Sq, kDim, rows.data(), 8);
+  ASSERT_TRUE(store.ok());
+  const auto query = RandomFloat(kDim, rng);
+  for (Metric metric : {Metric::kL2, Metric::kDot, Metric::kCosine}) {
+    PackedQuery packed(metric, store.value(), query);
+    ASSERT_TRUE(packed.ok());
+    if (!packed.approximate()) continue;
+    packed.Visit([&](const auto& scorer) {
+      using S = std::decay_t<decltype(scorer)>;
+      if constexpr (std::is_same_v<S, packed_internal::Int8Scorer>) {
+        for (uint32_t slot = 0; slot < 8; ++slot) {
+          float slack = 0.0f;
+          const float approx = scorer.WithSlack(slot, &slack);
+          const float precise = packed.Precise(slot);
+          EXPECT_LE(std::fabs(approx - precise), slack + 1e-4f)
+              << static_cast<int>(metric) << " " << slot;
+        }
+      }
+    });
+  }
+}
+
+TEST(PackedQuery, RejectsWrongDimension) {
+  std::vector<float> row = {1.0f, 0.0f};
+  auto store =
+      CompactVectorStore::Encode(VectorEncoding::kFloat32, 2, row.data(), 1);
+  ASSERT_TRUE(store.ok());
+  const std::vector<float> query = {1.0f};
+  PackedQuery packed(Metric::kL2, store.value(), query);
+  EXPECT_FALSE(packed.ok());
+}
+
+TEST(PackedPairs, Int8PairScoreMatchesDecodedVectors) {
+  constexpr uint32_t kDim = 8;
+  std::vector<float> rows = {1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0};
+  auto store =
+      CompactVectorStore::Encode(VectorEncoding::kInt8Sq, kDim, rows.data(), 2);
+  ASSERT_TRUE(store.ok());
+  auto decoded = store.value().DecodeAll();
+  ASSERT_TRUE(decoded.ok());
+  PackedPairs pairs(Metric::kL2, store.value());
+  pairs.Visit([&](const auto& scorer) {
+    const float got = scorer(0, 1);
+    const float want =
+        Score(Metric::kL2, VectorView(decoded.value().data(), kDim),
+              VectorView(decoded.value().data() + kDim, kDim));
+    EXPECT_NEAR(got, want, 1e-4f);
+  });
+}
+
+}  // namespace
+}  // namespace aster

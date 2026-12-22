@@ -7,231 +7,260 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <queue>
+#include <cstring>
+#include <limits>
 #include <vector>
 
 #include "aster/index/distance.h"
 #include "aster/index/hnsw_graph.h"
-#include "aster/index/vector_encoding.h"
 
+// Building blocks shared by HNSW search (hnsw_search.cc), construction
+// (hnsw_build.cc) and the S3-pinned search (hnsw_pin.cc). A "scorer" is any
+// type with `float operator()(uint32_t node)` (higher is better) and
+// `void Prefetch(uint32_t node)`; a neighbor function returns an iterable list
+// of node ids.
 namespace aster {
 namespace hnsw_internal {
-
-// Bitmap visited set — O(1) test/set, no hash allocations on the hot path.
-class VisitBitmap {
- public:
-  explicit VisitBitmap(uint32_t node_count)
-      : words_((static_cast<size_t>(node_count) + 63) / 64, 0) {}
-
-  [[nodiscard]] bool TestAndSet(uint32_t id) noexcept {
-    const size_t word = static_cast<size_t>(id >> 6);
-    if (word >= words_.size()) return false;
-    const uint64_t mask = 1ull << (id & 63);
-    uint64_t& w = words_[word];
-    if (w & mask) return false;
-    w |= mask;
-    return true;
-  }
-
- private:
-  std::vector<uint64_t> words_;
-};
 
 struct ScoredNode {
   float score = 0.0f;  // higher is better
   uint32_t id = 0;
 };
 
-struct BetterFirst {
-  bool operator()(const ScoredNode& a, const ScoredNode& b) const noexcept {
-    if (a.score != b.score) return a.score < b.score;
-    return a.id > b.id;
-  }
-};
-
-struct WorseFirst {
-  bool operator()(const ScoredNode& a, const ScoredNode& b) const noexcept {
-    if (a.score != b.score) return a.score > b.score;
-    return a.id < b.id;
-  }
-};
-
-struct VectorStore {
-  const std::vector<std::vector<float>>* vectors = nullptr;
-  // Optional packed path (lowest RAM): score via CompactVectorStore.
-  const CompactVectorStore* packed = nullptr;
-  // Parallel to graph nodes: packed slot for node id (required when packed).
-  const std::vector<uint32_t>* node_slots = nullptr;
-  const std::vector<float>* norms = nullptr;  // parallel to nodes when cosine
-  Metric metric = Metric::kCosine;
-  uint32_t node_count = 0;
-};
-
-inline float QueryNorm(Metric metric, VectorView query) noexcept {
-  if (metric != Metric::kCosine) return 0.0f;
-  float n2 = 0.0f;
-  for (float x : query) n2 += x * x;
-  return std::sqrt(n2);
+// Total order used everywhere: higher score first, then lower id.
+inline bool Better(const ScoredNode& a, const ScoredNode& b) noexcept {
+  return a.score != b.score ? a.score > b.score : a.id < b.id;
 }
 
-inline uint32_t StoreSize(const VectorStore& store) noexcept {
-  if (store.node_count > 0) return store.node_count;
-  if (store.vectors != nullptr) {
-    return static_cast<uint32_t>(store.vectors->size());
+// Nodes already scored by the current search, one bit each. Reset() clears
+// only the words the last search touched, so its cost follows the nodes
+// visited and not the size of the graph.
+class VisitedSet {
+ public:
+  void Reset(uint32_t node_count) {
+    for (uint32_t w : touched_) words_[w] = 0;
+    touched_.clear();
+    const size_t words = (static_cast<size_t>(node_count) + 63) / 64;
+    if (words_.size() < words) words_.resize(words);
   }
-  if (store.packed != nullptr) {
-    return static_cast<uint32_t>(store.packed->size());
+
+  // False when `id` was inserted before.
+  [[nodiscard]] bool Insert(uint32_t id) {
+    uint64_t& word = words_[id >> 6];
+    const uint64_t mask = 1ull << (id & 63);
+    if (word & mask) return false;
+    if (word == 0) touched_.push_back(id >> 6);
+    word |= mask;
+    return true;
   }
-  return 0;
-}
 
-inline bool HasNormCache(const VectorStore& store) noexcept {
-  return store.metric == Metric::kCosine && store.norms != nullptr &&
-         store.norms->size() == StoreSize(store);
-}
+ private:
+  std::vector<uint64_t> words_;
+  std::vector<uint32_t> touched_;
+};
 
-inline float NodeScore(const VectorStore& store, VectorView query,
-                       float qnorm, uint32_t id) noexcept {
-  if (store.packed != nullptr && store.node_slots != nullptr &&
-      id < store.node_slots->size()) {
-    const uint32_t slot = (*store.node_slots)[id];
-    const auto codes = store.packed->PackedAt(slot);
-    if (store.metric == Metric::kCosine && HasNormCache(store)) {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-      if (store.packed->encoding() == VectorEncoding::kFloat32 &&
-          reinterpret_cast<uintptr_t>(codes.data()) % alignof(float) == 0) {
-        const VectorView direct(reinterpret_cast<const float*>(codes.data()),
-                                store.packed->dimension());
-        return CosineSimilarityPreNorm(query, qnorm, direct,
-                                       (*store.norms)[id]);
+// The best `capacity` nodes scored so far, best first, each flagged once its
+// neighbors have been explored. One sorted array serves as both the result
+// list and the queue of nodes left to explore: nearly every scored node is
+// dismissed by comparing it with the last entry.
+class CandidatePool {
+ public:
+  void Reset(uint32_t capacity) {
+    if (entries_.size() < capacity) entries_.resize(capacity);
+    capacity_ = capacity;
+    size_ = 0;
+    next_ = 0;
+  }
+
+  size_t size() const { return size_; }
+
+  void Insert(float score, uint32_t id) {
+    if (score != score) score = -std::numeric_limits<float>::infinity();
+    const ScoredNode node{score, id};
+    if (size_ == capacity_ && !Precedes(node, entries_[size_ - 1])) return;
+    size_t lo = 0;
+    size_t hi = size_;
+    while (lo < hi) {
+      const size_t mid = (lo + hi) / 2;
+      if (Precedes(node, entries_[mid])) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
       }
-#endif
-      thread_local std::vector<float> scratch;
-      scratch.resize(store.packed->dimension());
-      if (!store.packed->Decode(slot, scratch).ok()) return 0.0f;
-      return CosineSimilarityPreNorm(query, qnorm, scratch,
-                                     store.norms->at(id));
     }
-    return ScorePacked(store.metric, store.packed->encoding(),
-                       store.packed->dimension(), query, codes);
+    if (size_ < capacity_) ++size_;
+    std::memmove(entries_.data() + lo + 1, entries_.data() + lo,
+                 (size_ - 1 - lo) * sizeof(ScoredNode));
+    entries_[lo] = node;
+    if (lo < next_) next_ = lo;
   }
-  const VectorView vec{store.vectors->at(id)};
-  if (HasNormCache(store)) {
-    return CosineSimilarityPreNorm(query, qnorm, vec, store.norms->at(id));
+
+  // Marks the best unexplored node explored and returns it; kNone when every
+  // entry has been explored.
+  static constexpr uint32_t kNone = 0xFFFFFFFFu;
+  uint32_t TakeNext() {
+    for (; next_ < size_; ++next_) {
+      const uint32_t id = entries_[next_].id;
+      if ((id & kExplored) == 0) {
+        entries_[next_++].id = id | kExplored;
+        return id;
+      }
+    }
+    return kNone;
   }
-  return Score(store.metric, query, vec);
+
+  ScoredNode operator[](size_t i) const {
+    return {entries_[i].score, entries_[i].id & ~kExplored};
+  }
+
+ private:
+  // HnswGraph caps node ids far below this bit.
+  static constexpr uint32_t kExplored = 0x80000000u;
+
+  static bool Precedes(const ScoredNode& node, const ScoredNode& entry) {
+    return node.score != entry.score ? node.score > entry.score
+                                     : node.id < (entry.id & ~kExplored);
+  }
+
+  std::vector<ScoredNode> entries_;
+  size_t capacity_ = 0;
+  size_t size_ = 0;
+  size_t next_ = 0;  // everything before it is explored
+};
+
+// Buffers one search needs. Reused across searches of a thread.
+struct SearchScratch {
+  VisitedSet visited;
+  CandidatePool pool;
+  std::vector<uint32_t> fresh;
+};
+
+inline SearchScratch& ThreadScratch() {
+  thread_local SearchScratch scratch;
+  return scratch;
+}
+
+// Moves to the best neighbor until none is better than the current node.
+template <typename Scorer, typename NeighborFn>
+ScoredNode GreedyDescent(const Scorer& scorer, const NeighborFn& neighbors,
+                         ScoredNode current) {
+  for (;;) {
+    ScoredNode best = current;
+    for (uint32_t id : neighbors(current.id)) {
+      const ScoredNode node{scorer(id), id};
+      if (Better(node, best)) best = node;
+    }
+    if (best.id == current.id) return current;
+    current = best;
+  }
+}
+
+// Best-first search of one layer from `entry`, leaving the best `ef` nodes
+// found in scratch.pool.
+template <typename Scorer, typename NeighborFn>
+void SearchLayer(const Scorer& scorer, const NeighborFn& neighbors,
+                 uint32_t node_count, ScoredNode entry, uint32_t ef,
+                 SearchScratch& scratch) {
+  constexpr size_t kPrefetchAhead = 4;
+  scratch.visited.Reset(node_count);
+  scratch.pool.Reset(ef);
+  (void)scratch.visited.Insert(entry.id);
+  scratch.pool.Insert(entry.score, entry.id);
+
+  std::vector<uint32_t>& fresh = scratch.fresh;
+  for (uint32_t node = scratch.pool.TakeNext(); node != CandidatePool::kNone;
+       node = scratch.pool.TakeNext()) {
+    fresh.clear();
+    for (uint32_t id : neighbors(node)) {
+      if (!scratch.visited.Insert(id)) continue;
+      if (fresh.size() < kPrefetchAhead) scorer.Prefetch(id);
+      fresh.push_back(id);
+    }
+    for (size_t i = 0; i < fresh.size(); ++i) {
+      if (i + kPrefetchAhead < fresh.size()) {
+        scorer.Prefetch(fresh[i + kPrefetchAhead]);
+      }
+      scratch.pool.Insert(scorer(fresh[i]), fresh[i]);
+    }
+  }
+}
+
+// Full search: greedy through the upper layers, then `ef` wide on layer 0.
+// neighbors(node, layer). Results are left in scratch.pool.
+template <typename Scorer, typename NeighborFn>
+void SearchLayers(const Scorer& scorer, const NeighborFn& neighbors,
+                  uint32_t node_count, uint32_t entry_point, uint16_t max_level,
+                  uint32_t ef, SearchScratch& scratch) {
+  ScoredNode entry{scorer(entry_point), entry_point};
+  for (uint16_t layer = max_level; layer > 0; --layer) {
+    entry = GreedyDescent(
+        scorer, [&](uint32_t node) { return neighbors(node, layer); }, entry);
+  }
+  SearchLayer(
+      scorer, [&](uint32_t node) { return neighbors(node, uint16_t{0}); },
+      node_count, entry, ef, scratch);
+}
+
+// Neighbor diversity heuristic (HNSW paper, algorithm 4): walks `candidates`
+// best first and keeps one only if it is closer to the base node than to every
+// node kept so far. Writes at most `max_keep` ids to `out`; returns how many.
+template <typename PairScore>
+uint32_t SelectDiverse(const ScoredNode* candidates, size_t count,
+                       uint32_t max_keep, const PairScore& pair_score,
+                       uint32_t* out) {
+  uint32_t kept = 0;
+  for (size_t i = 0; i < count && kept < max_keep; ++i) {
+    const ScoredNode& c = candidates[i];
+    bool diverse = true;
+    for (uint32_t j = 0; j < kept; ++j) {
+      if (pair_score(c.id, out[j]) > c.score) {
+        diverse = false;
+        break;
+      }
+    }
+    if (diverse) out[kept++] = c.id;
+  }
+  return kept;
+}
+
+// Graphs up to this size are scanned: cheaper than walking the graph, exact.
+inline constexpr uint32_t kBruteForceThreshold = 128;
+
+inline float QueryNorm(Metric metric, VectorView query) {
+  return metric == Metric::kCosine ? std::sqrt(Dot(query, query)) : 0.0f;
 }
 
 inline std::vector<float> BuildNormCache(
     Metric metric, const std::vector<std::vector<float>>& vectors) {
-  if (metric != Metric::kCosine) return {};
   std::vector<float> norms;
+  if (metric != Metric::kCosine) return norms;
   norms.reserve(vectors.size());
-  for (const auto& v : vectors) {
-    float n2 = 0.0f;
-    for (float x : v) n2 += x * x;
-    norms.push_back(std::sqrt(n2));
-  }
+  for (const auto& v : vectors) norms.push_back(std::sqrt(Dot(v, v)));
   return norms;
 }
 
-// Brute-force top-k when the graph is tiny (cheaper than HNSW overhead).
-inline constexpr uint32_t kBruteForceThreshold = 128;
+// Scorer over one heap vector per node.
+struct RowVectorScorer {
+  Metric metric;
+  const std::vector<std::vector<float>>& vectors;
+  const std::vector<float>& norms;  // parallel to vectors for cosine
+  VectorView query;
+  float query_norm;
 
-inline std::vector<ScoredNode> BruteForceTopK(
-    const VectorStore& store, VectorView query, float qnorm, uint32_t top_k) {
-  const uint32_t n = StoreSize(store);
-  if (top_k == 0 || n == 0) {
-    return {};
-  }
-  using Node = std::pair<float, uint32_t>;
-  auto worse = [](const Node& a, const Node& b) noexcept {
-    if (a.first != b.first) return a.first > b.first;
-    return a.second < b.second;  // tie-break: keep lower id (matches SearchLayer)
-  };
-  std::priority_queue<Node, std::vector<Node>, decltype(worse)> heap(worse);
-
-  for (uint32_t id = 0; id < n; ++id) {
-    const float s = NodeScore(store, query, qnorm, id);
-    if (heap.size() < top_k) {
-      heap.emplace(s, id);
-    } else if (s > heap.top().first) {
-      heap.pop();
-      heap.emplace(s, id);
+  float operator()(uint32_t node) const {
+    const VectorView vec{vectors[node]};
+    if (vec.size() != query.size()) {
+      return -std::numeric_limits<float>::infinity();
     }
-  }
-
-  std::vector<ScoredNode> out(heap.size());
-  for (size_t i = out.size(); i > 0; --i) {
-    const auto [score, id] = heap.top();
-    heap.pop();
-    out[i - 1] = {score, id};
-  }
-  return out;
-}
-
-template <typename NeighborFn>
-std::vector<ScoredNode> SearchLayer(
-    const VectorStore& store, VectorView query, float qnorm, NeighborFn neighbors,
-    const std::vector<uint32_t>& entry_points, uint32_t ef, uint16_t layer) {
-  if (entry_points.empty() || ef == 0) return {};
-
-  VisitBitmap visited(StoreSize(store));
-
-  std::priority_queue<ScoredNode, std::vector<ScoredNode>, BetterFirst>
-      candidates;
-  std::priority_queue<ScoredNode, std::vector<ScoredNode>, WorseFirst> w;
-
-  for (uint32_t ep : entry_points) {
-    if (!visited.TestAndSet(ep)) continue;
-    const float s = NodeScore(store, query, qnorm, ep);
-    candidates.push({s, ep});
-    w.push({s, ep});
-  }
-  if (w.empty()) return {};
-
-  while (w.size() > ef) w.pop();
-
-  std::vector<uint32_t> pending;
-  pending.reserve(32);
-
-  while (!candidates.empty()) {
-    const ScoredNode c = candidates.top();
-    candidates.pop();
-    if (c.score < w.top().score) break;
-
-    pending.clear();
-    for (uint32_t e : neighbors(c.id, layer)) {
-      if (!visited.TestAndSet(e)) continue;
-      pending.push_back(e);
+    if (metric == Metric::kCosine) {
+      return CosineSimilarityPreNorm(query, query_norm, vec, norms[node]);
     }
-    for (size_t pi = 0; pi < pending.size(); ++pi) {
-      const uint32_t e = pending[pi];
-      if (store.vectors != nullptr && pi + 1 < pending.size()) {
-        __builtin_prefetch(store.vectors->at(pending[pi + 1]).data(), 0, 1);
-      }
-      const float s = NodeScore(store, query, qnorm, e);
-      if (w.size() < ef || s > w.top().score) {
-        candidates.push({s, e});
-        w.push({s, e});
-        if (w.size() > ef) w.pop();
-      }
-    }
+    return Score(metric, query, vec);
   }
-
-  std::vector<ScoredNode> result;
-  result.reserve(w.size());
-  while (!w.empty()) {
-    result.push_back(w.top());
-    w.pop();
+  void Prefetch(uint32_t node) const {
+    __builtin_prefetch(vectors[node].data());
   }
-  std::sort(result.begin(), result.end(),
-            [](const ScoredNode& a, const ScoredNode& b) noexcept {
-              if (a.score != b.score) return a.score > b.score;
-              return a.id < b.id;
-            });
-  return result;
-}
+};
 
 }  // namespace hnsw_internal
 }  // namespace aster

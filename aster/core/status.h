@@ -65,8 +65,10 @@ class Result {
   Result(Status status) : value_(std::move(status)) {}   // NOLINT
 
   bool ok() const { return std::holds_alternative<T>(value_); }
-  const T& value() const { return std::get<T>(value_); }
-  T& value() { return std::get<T>(value_); }
+  const T& value() const& { return std::get<T>(value_); }
+  T& value() & { return std::get<T>(value_); }
+  // Lets `std::move(result).value()` and `Make().value()` move the value out.
+  T&& value() && { return std::get<T>(std::move(value_)); }
   const Status& status() const { return std::get<Status>(value_); }
 
  private:

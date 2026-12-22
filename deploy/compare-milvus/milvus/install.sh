@@ -48,24 +48,29 @@ kubectl -n "$NS" delete sts,deploy,svc,job,pvc \
 # Give the API a moment after mass deletes on a small kind cluster.
 sleep 3
 
-# PVC must be owned by Helm. A kubectl-created orphan causes SSA conflicts
-# on reinstall; a missing PVC (after a bad purge) leaves standalone Pending.
+# PVC must be owned by Helm. A kept claim from an older chart (or a prior
+# kubectl server-side apply) owns app.kubernetes.io/version and
+# helm.sh/chart; Helm then refuses the install when those labels change.
+# A missing PVC leaves standalone Pending.
+render_milvus_pvc() {
+  helm template "$RELEASE" milvus/milvus "${HELM_COMMON[@]}" \
+    | awk 'BEGIN{p=0} /^---$/{if(p) exit} /^kind: PersistentVolumeClaim$/{p=1; print "---"; print prev; print; next} {if(p) print; else prev=$0}'
+}
+
 ensure_milvus_pvc() {
-  if ! kubectl -n "$NS" get pvc milvus >/dev/null 2>&1; then
-    echo "==> creating milvus PVC for Helm"
-    helm template "$RELEASE" milvus/milvus "${HELM_COMMON[@]}" \
-      | awk 'BEGIN{p=0} /^---$/{if(p) exit} /^kind: PersistentVolumeClaim$/{p=1; print "---"; print prev; print; next} {if(p) print; else prev=$0}' \
-      | kubectl -n "$NS" apply --server-side --force-conflicts -f -
+  local rendered
+  rendered="$(render_milvus_pvc)"
+  if ! printf '%s\n' "$rendered" | grep -q '^kind: PersistentVolumeClaim$'; then
+    echo "failed to render milvus PVC from chart" >&2
+    exit 1
   fi
+  echo "==> adopting milvus PVC for Helm"
+  printf '%s\n' "$rendered" | kubectl -n "$NS" apply \
+    --server-side --force-conflicts --field-manager=helm -f -
   kubectl -n "$NS" annotate pvc milvus \
     meta.helm.sh/release-name="$RELEASE" \
     meta.helm.sh/release-namespace="$NS" \
     helm.sh/resource-policy=keep \
-    --overwrite >/dev/null
-  kubectl -n "$NS" label pvc milvus \
-    app.kubernetes.io/managed-by=Helm \
-    app.kubernetes.io/instance="$RELEASE" \
-    app.kubernetes.io/name=milvus \
     --overwrite >/dev/null
 }
 
@@ -100,39 +105,46 @@ helm upgrade --install "$RELEASE" milvus/milvus \
   --wait=false
 ensure_milvus_pvc
 
-echo "==> waiting for milvus standalone"
-for i in $(seq 1 90); do
-  ready="$(kubectl -n "$NS" get pods -l app.kubernetes.io/instance="${RELEASE}" \
-    --field-selector=status.phase=Running --no-headers 2>/dev/null | wc -l | tr -d ' ')"
-  echo "    running pods: ${ready} (attempt ${i})"
-  if kubectl -n "$NS" wait --for=condition=Ready pod \
-      -l "app.kubernetes.io/instance=${RELEASE},component=standalone" \
-      --timeout=15s 2>/dev/null; then
-    echo "OK milvus standalone ready"
-    exit 0
-  fi
-  if kubectl -n "$NS" wait --for=condition=Ready pod \
-      -l "app.kubernetes.io/instance=${RELEASE},component=proxy" \
-      --timeout=5s 2>/dev/null; then
-    echo "OK milvus proxy ready"
-    exit 0
-  fi
-  if kubectl -n "$NS" get pods -o json 2>/dev/null | python3 -c '
+# A pod left Ready while terminating still matches kubectl wait. Count only
+# live Ready pods, and treat a Ready standalone or proxy as serving.
+milvus_live_ready() {
+  kubectl -n "$NS" get pods -l "app.kubernetes.io/instance=${RELEASE}" -o json 2>/dev/null \
+    | python3 -c '
 import json,sys
+want_standalone = sys.argv[1] == "standalone"
 d=json.load(sys.stdin)
+ready=0
+serving=False
 for p in d.get("items",[]):
-  if p.get("status",{}).get("phase")!="Running":
+  meta=p.get("metadata") or {}
+  if meta.get("deletionTimestamp"):
     continue
-  conds=p.get("status",{}).get("conditions") or []
+  status=p.get("status") or {}
+  if status.get("phase")!="Running":
+    continue
+  conds=status.get("conditions") or []
   if not any(c.get("type")=="Ready" and c.get("status")=="True" for c in conds):
     continue
-  for c in p.get("spec",{}).get("containers") or []:
+  ready += 1
+  labels=meta.get("labels") or {}
+  if labels.get("component") in ("standalone", "proxy"):
+    serving=True
+  for c in (p.get("spec") or {}).get("containers") or []:
     for port in c.get("ports") or []:
       if port.get("containerPort")==19530:
-        sys.exit(0)
-sys.exit(1)
-' 2>/dev/null; then
-    echo "OK milvus serving on 19530"
+        serving=True
+if want_standalone:
+  sys.exit(0 if serving else 1)
+print(ready)
+' "$1"
+}
+
+echo "==> waiting for milvus standalone"
+for i in $(seq 1 90); do
+  ready="$(milvus_live_ready count || echo 0)"
+  echo "    running pods: ${ready} (attempt ${i})"
+  if milvus_live_ready standalone; then
+    echo "OK milvus standalone ready"
     exit 0
   fi
   sleep 10

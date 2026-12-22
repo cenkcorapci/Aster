@@ -3,23 +3,13 @@
 #if ASTER_ENABLE_HNSW
 
 #include <algorithm>
-#include <queue>
 #include <utility>
 #include <vector>
 
-#include "aster/index/distance.h"
 #include "aster/index/hnsw_search_layer.h"
 
 namespace aster {
 namespace {
-
-constexpr uint32_t kMaxNodes = 50'000'000u;
-
-using hnsw_internal::BuildNormCache;
-using hnsw_internal::QueryNorm;
-using hnsw_internal::ScoredNode;
-using hnsw_internal::SearchLayer;
-using hnsw_internal::VectorStore;
 
 uint8_t ReadU8(std::string_view b, size_t& off) {
   return static_cast<uint8_t>(b[off++]);
@@ -99,7 +89,7 @@ Result<HnswGraphLayout> HnswUpperLayerPin::ComputeLayout(
   if (params.max_layers == 0 || params.max_layers > 255) {
     return Status::Corruption("hnsw pin: invalid max_layers");
   }
-  if (node_count > kMaxNodes) {
+  if (node_count > HnswGraph::kMaxNodes) {
     return Status::Corruption("hnsw pin: node_count too large");
   }
   if (max_level >= params.max_layers) {
@@ -184,50 +174,17 @@ Result<HnswUpperLayerPin> HnswUpperLayerPin::FromSerialized(
 
   auto loaded = HnswGraph::Load(bytes);
   if (!loaded.ok()) return loaded.status();
-  const HnswGraph& g = loaded.value();
 
   HnswUpperLayerPin pin;
-  pin.params_ = g.params();
   pin.layout_ = std::move(layout_r).value();
-  pin.segment_id_ = g.segment_id();
-  pin.entry_point_ = g.entry_point();
-  pin.max_level_ = g.max_level();
-  pin.levels_.resize(g.node_count());
-  pin.row_ordinals_.resize(g.node_count());
-  for (uint32_t i = 0; i < g.node_count(); ++i) {
-    pin.levels_[i] = g.NodeLevel(i);
-    pin.row_ordinals_[i] = g.RowOrdinal(i);
-  }
-
-  if (g.max_level() >= 1 && g.node_count() > 0) {
-    pin.upper_neighbors_.assign(static_cast<size_t>(g.max_level()),
-                                std::vector<std::vector<uint32_t>>(
-                                    g.node_count()));
-    for (uint16_t layer = 1; layer <= g.max_level(); ++layer) {
-      auto& layer_vec = pin.upper_neighbors_[layer - 1];
-      for (uint32_t node = 0; node < g.node_count(); ++node) {
-        if (g.NodeLevel(node) < layer) continue;
-        layer_vec[node] = g.Neighbors(node, layer);
-      }
-    }
-  }
+  pin.upper_ = std::move(loaded).value();
+  pin.upper_.ReleaseLayer0();
   return pin;
 }
 
-uint8_t HnswUpperLayerPin::NodeLevel(uint32_t node) const {
-  return levels_.at(node);
-}
-
-uint32_t HnswUpperLayerPin::RowOrdinal(uint32_t node) const {
-  return row_ordinals_.at(node);
-}
-
-const std::vector<uint32_t>& HnswUpperLayerPin::Neighbors(
-    uint32_t node, uint16_t layer) const {
-  static const std::vector<uint32_t> kEmpty;
-  if (layer == 0 || layer > max_level_ || node >= node_count()) return kEmpty;
-  if (levels_[node] < layer) return kEmpty;
-  return upper_neighbors_[layer - 1][node];
+NeighborList HnswUpperLayerPin::Neighbors(uint32_t node, uint16_t layer) const {
+  if (layer == 0 || node >= node_count() || layer > NodeLevel(node)) return {};
+  return upper_.Neighbors(node, layer);
 }
 
 std::vector<HnswPinRange> HnswUpperLayerPin::PinRanges() const {
@@ -243,13 +200,15 @@ std::vector<HnswPinRange> HnswUpperLayerPin::PinRanges() const {
 }
 
 size_t HnswUpperLayerPin::pinned_bytes() const {
-  size_t n = levels_.size() + row_ordinals_.size() * sizeof(uint32_t);
-  for (const auto& layer : upper_neighbors_) {
-    for (const auto& nbs : layer) {
-      n += nbs.size() * sizeof(uint32_t) + sizeof(uint16_t);
+  size_t bytes = 0;
+  for (uint32_t node = 0; node < node_count(); ++node) {
+    bytes += sizeof(uint8_t) + sizeof(uint32_t);  // level, row ordinal
+    for (uint16_t layer = 1; layer <= NodeLevel(node); ++layer) {
+      bytes += sizeof(uint16_t) +
+               Neighbors(node, layer).size() * sizeof(uint32_t);
     }
   }
-  return n;
+  return bytes;
 }
 
 Result<std::vector<uint32_t>> HnswReadLayer0Neighbors(
@@ -280,49 +239,33 @@ std::vector<std::pair<uint32_t, float>> HnswSearchPinned(
   if (!layer0) return {};
 
   std::vector<float> owned_norms;
-  const std::vector<float>* norms_ptr = nullptr;
-  if (metric == Metric::kCosine) {
-    if (precomputed_norms != nullptr &&
-        precomputed_norms->size() == vectors.size()) {
-      norms_ptr = precomputed_norms;
-    } else {
-      owned_norms = BuildNormCache(metric, vectors);
-      norms_ptr = &owned_norms;
-    }
+  if (precomputed_norms == nullptr ||
+      precomputed_norms->size() != vectors.size()) {
+    owned_norms = hnsw_internal::BuildNormCache(metric, vectors);
+    precomputed_norms = &owned_norms;
   }
-  VectorStore store{&vectors, nullptr, nullptr, norms_ptr, metric,
-                    static_cast<uint32_t>(vectors.size())};
-  const float qnorm = QueryNorm(metric, query);
-
-  const auto neighbors_fn = [&pin, layer0](uint32_t node, uint16_t layer) {
-    if (layer == 0) {
-      auto got = layer0(node);
-      if (!got.ok()) return std::vector<uint32_t>{};
-      return std::move(got).value();
-    }
-    return pin.Neighbors(node, layer);
+  const hnsw_internal::RowVectorScorer scorer{
+      metric, vectors, *precomputed_norms, query,
+      hnsw_internal::QueryNorm(metric, query)};
+  const auto neighbors = [&](uint32_t node,
+                             uint16_t layer) -> std::vector<uint32_t> {
+    if (layer > 0) return pin.Neighbors(node, layer);
+    auto got = layer0(node);
+    return got.ok() ? std::move(got).value() : std::vector<uint32_t>{};
   };
 
-  uint32_t ef = ef_search;
-  if (ef == 0) ef = pin.params().ef_search_default;
-  if (ef < top_k) ef = top_k;
-
-  uint32_t ep = pin.entry_point();
-  const uint16_t top = pin.max_level();
-  for (uint16_t lc = top; lc > 0; --lc) {
-    auto nearest =
-        SearchLayer(store, query, qnorm, neighbors_fn, {ep}, /*ef=*/1, lc);
-    if (!nearest.empty()) ep = nearest.front().id;
-  }
-
-  auto found =
-      SearchLayer(store, query, qnorm, neighbors_fn, {ep}, ef, /*layer=*/0);
-  if (found.size() > top_k) found.resize(top_k);
+  top_k = std::min(top_k, pin.node_count());
+  const uint32_t ef = std::min(
+      std::max(ef_search == 0 ? pin.params().ef_search_default : ef_search,
+               top_k),
+      pin.node_count());
+  hnsw_internal::SearchScratch& scratch = hnsw_internal::ThreadScratch();
+  hnsw_internal::SearchLayers(scorer, neighbors, pin.node_count(),
+                              pin.entry_point(), pin.max_level(), ef, scratch);
 
   std::vector<std::pair<uint32_t, float>> out;
-  out.reserve(found.size());
-  for (const ScoredNode& sn : found) {
-    out.emplace_back(sn.id, sn.score);
+  for (size_t i = 0; i < scratch.pool.size() && i < top_k; ++i) {
+    out.emplace_back(scratch.pool[i].id, scratch.pool[i].score);
   }
   return out;
 }

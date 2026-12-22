@@ -9,7 +9,7 @@ Monorepo layout:
 
 module(
     name = "aster",
-    version = "1.0.3",
+    version = "1.1.0",
     compatibility_level = 1,
 )
 
@@ -205,7 +205,11 @@ if not srcs:
   raise SystemExit(
       'OpenSSL headers not found (tried Homebrew, /usr/include, pkg-config). '
       'Install openssl@3 (macOS) or libssl-dev (Debian/Ubuntu).')
-src = sorted(srcs)[-1]
+# Thrift 0.24 targets the OpenSSL 3.x API. Homebrew's unversioned `openssl`
+# formula now points at 4.x (const X509 accessors), so prefer 3.x whenever it
+# is installed and only fall back to whatever else was found.
+v3 = [p for p in srcs if 'openssl@3' in p or 'openssl@3' in str(Path(p).resolve())]
+src = sorted(v3 or srcs)[-1]
 
 dst = Path('openssl/include/openssl')
 dst.parent.mkdir(parents=True, exist_ok=True)

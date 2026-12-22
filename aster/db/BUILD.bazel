@@ -5,7 +5,16 @@ package(default_visibility = ["//visibility:public"])
 
 cc_library(
     name = "db",
-    srcs = ["db.cc"],
+    srcs = [
+        "db.cc",
+        "db_files.cc",
+        "db_impl.h",
+        "db_maintenance.cc",
+        "db_read.cc",
+        "db_write.cc",
+        "row_codec.cc",
+        "row_codec.h",
+    ],
     hdrs = [
         "db.h",
         "resource_limits.h",
@@ -28,6 +37,42 @@ cc_test(
     name = "db_test",
     size = "small",
     srcs = ["db_test.cc"],
+    target_compatible_with = select({
+        "//platforms:is_baremetal": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":db",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "db_model_test",
+    size = "small",
+    srcs = [
+        "db_model_test.cc",
+        "db_test_util.h",
+    ],
+    shard_count = 3,
+    target_compatible_with = select({
+        "//platforms:is_baremetal": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":db",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "db_concurrency_test",
+    size = "small",
+    srcs = [
+        "db_concurrency_test.cc",
+        "db_test_util.h",
+    ],
+    shard_count = 4,
     target_compatible_with = select({
         "//platforms:is_baremetal": ["@platforms//:incompatible"],
         "//conditions:default": [],

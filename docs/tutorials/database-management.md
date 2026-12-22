@@ -39,7 +39,10 @@ Deletes are tombstones. They disappear only after a full compaction that
 covers every segment that might still hold an older version.
 
 `Db` is safe for concurrent calls from multiple threads on one instance
-(see the thread-safety note in `db.h`).
+(see the thread-safety note in `db.h`). `Get` and `Search` read an immutable
+snapshot, so they run in parallel with writes, `Flush`, `Compact`, and index
+builds. A search sees every write acknowledged before that search began.
+Writers are applied one group at a time.
 
 ## Open a database
 
@@ -92,6 +95,10 @@ row.tags = {"electronics", "sale"};
 row.metadata = /* opaque bytes for now */;
 
 if (!db->Upsert(std::move(row)).ok()) { /* … */ }
+
+// One WAL write and at most one fsync for the whole batch. The batch is
+// rejected as a whole if any vector has the wrong dimension.
+// if (!db->UpsertBatch(std::move(rows)).ok()) { /* … */ }
 
 auto got = db->Get("doc-1");          // nullopt if missing or tombstoned
 

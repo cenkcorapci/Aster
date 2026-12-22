@@ -1,0 +1,34 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace aster {
+
+// Set of row ordinals a search has to skip: rows of a segment replaced by a
+// newer version stored elsewhere.
+class RowMask {
+ public:
+  explicit RowMask(size_t rows) : words_((rows + 63) / 64) {}
+
+  bool Contains(size_t row) const {
+    return (words_[row / 64] >> (row % 64) & 1) != 0;
+  }
+  // False when the row was already in the set.
+  bool Insert(size_t row) {
+    uint64_t& word = words_[row / 64];
+    const uint64_t bit = uint64_t{1} << (row % 64);
+    if (word & bit) return false;
+    word |= bit;
+    ++count_;
+    return true;
+  }
+  size_t count() const { return count_; }
+
+ private:
+  std::vector<uint64_t> words_;
+  size_t count_ = 0;
+};
+
+}  // namespace aster

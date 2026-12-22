@@ -2,38 +2,15 @@
 
 #if ASTER_ENABLE_HNSW
 
-#include <array>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <utility>
+
+#include "aster/core/crc32.h"
 
 namespace aster {
 namespace {
-
-constexpr uint32_t kMaxNodes = 50'000'000u;
-
-std::array<uint32_t, 256> MakeCrcTable() {
-  std::array<uint32_t, 256> table{};
-  for (uint32_t i = 0; i < 256; ++i) {
-    uint32_t c = i;
-    for (int k = 0; k < 8; ++k) {
-      c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : (c >> 1);
-    }
-    table[i] = c;
-  }
-  return table;
-}
-
-// IEEE CRC-32 (same poly as aster::Crc32 in storage/wal.cc).
-uint32_t Crc32Local(const void* data, size_t size) {
-  static const std::array<uint32_t, 256> kTable = MakeCrcTable();
-  uint32_t c = 0xFFFFFFFFu;
-  const auto* p = static_cast<const unsigned char*>(data);
-  for (size_t i = 0; i < size; ++i) {
-    c = kTable[(c ^ p[i]) & 0xFF] ^ (c >> 8);
-  }
-  return c ^ 0xFFFFFFFFu;
-}
 
 void AppendU8(std::string& b, uint8_t v) { b.push_back(static_cast<char>(v)); }
 void AppendU16(std::string& b, uint16_t v) {
@@ -93,9 +70,28 @@ uint32_t HnswGraph::RowOrdinal(uint32_t node) const {
   return row_ordinals_[node];
 }
 
-const std::vector<uint32_t>& HnswGraph::Neighbors(uint32_t node,
-                                                  uint16_t layer) const {
-  return neighbors_[layer][node];
+size_t HnswGraph::MemoryUsage() const {
+  return levels_.capacity() +
+         (row_ordinals_.capacity() + links_.capacity() + layer0_.capacity() +
+          upper_links_.capacity() + upper_.capacity()) *
+             sizeof(uint32_t);
+}
+
+void HnswGraph::MakeMutable() {
+  if (!compact_) return;
+  const size_t stride = static_cast<size_t>(HnswLayer0MaxDegree(params_)) + 1;
+  std::vector<uint32_t> spread(static_cast<size_t>(node_count()) * stride);
+  for (uint32_t i = 0; i < node_count(); ++i) {
+    const NeighborList list = Neighbors(i, 0);
+    uint32_t* record = spread.data() + i * stride;
+    record[0] = static_cast<uint32_t>(list.size());
+    std::copy(list.begin(), list.end(), record + 1);
+  }
+  for (uint32_t i = 0; i < node_count(); ++i) {
+    layer0_[i] = static_cast<uint32_t>(i * stride);
+  }
+  links_ = std::move(spread);
+  compact_ = false;
 }
 
 Result<uint32_t> HnswGraph::AddNode(uint32_t row_ordinal, uint8_t level) {
@@ -112,24 +108,21 @@ Result<uint32_t> HnswGraph::AddNode(uint32_t row_ordinal, uint8_t level) {
     return Status(StatusCode::kResourceExhausted, "hnsw: node count limit");
   }
 
+  const size_t stride = static_cast<size_t>(HnswLayer0MaxDegree(params_)) + 1;
+  // Record offsets are 32-bit.
+  if ((static_cast<size_t>(node_count()) + 1) * stride >
+      std::numeric_limits<uint32_t>::max()) {
+    return Status(StatusCode::kResourceExhausted, "hnsw: adjacency too large");
+  }
+  MakeMutable();
+
   const uint32_t id = node_count();
   levels_.push_back(level);
   row_ordinals_.push_back(row_ordinal);
-
-  if (level > max_level_) {
-    const uint16_t old = max_level_;
-    max_level_ = level;
-    neighbors_.resize(static_cast<size_t>(max_level_) + 1);
-    for (uint16_t L = static_cast<uint16_t>(old + 1); L <= max_level_; ++L) {
-      neighbors_[L].resize(id);  // prior nodes absent at new layers
-    }
-  }
-  if (neighbors_.empty()) {
-    neighbors_.resize(1);
-  }
-  for (uint16_t L = 0; L <= max_level_; ++L) {
-    neighbors_[L].resize(id + 1);
-  }
+  max_level_ = std::max<uint16_t>(max_level_, level);
+  BeginNode(level);
+  layer0_.push_back(static_cast<uint32_t>(links_.size()));
+  links_.resize(links_.size() + stride);
 
   if (entry_point_ == kNoEntry || level > NodeLevel(entry_point_)) {
     entry_point_ = id;
@@ -159,7 +152,11 @@ Status HnswGraph::SetNeighbors(uint32_t node, uint16_t layer,
       return Status::InvalidArgument("hnsw: neighbor missing on layer");
     }
   }
-  neighbors_[layer][node] = std::move(neighbors);
+  MakeMutable();
+  uint32_t* record =
+      layer == 0 ? links_.data() + layer0_[node] : UpperRecord(node, layer);
+  record[0] = static_cast<uint32_t>(neighbors.size());
+  std::copy(neighbors.begin(), neighbors.end(), record + 1);
   return Status::Ok();
 }
 
@@ -179,20 +176,29 @@ Status HnswGraph::set_entry_point(uint32_t node) {
 }
 
 bool HnswGraph::operator==(const HnswGraph& other) const {
-  return params_.m == other.params_.m &&
-         params_.ef_construction == other.params_.ef_construction &&
-         params_.ef_search_default == other.params_.ef_search_default &&
-         params_.max_layers == other.params_.max_layers &&
-         segment_id_ == other.segment_id_ &&
-         entry_point_ == other.entry_point_ &&
-         max_level_ == other.max_level_ && levels_ == other.levels_ &&
-         row_ordinals_ == other.row_ordinals_ &&
-         neighbors_ == other.neighbors_;
+  if (!(params_.m == other.params_.m &&
+        params_.ef_construction == other.params_.ef_construction &&
+        params_.ef_search_default == other.params_.ef_search_default &&
+        params_.max_layers == other.params_.max_layers &&
+        segment_id_ == other.segment_id_ &&
+        entry_point_ == other.entry_point_ &&
+        max_level_ == other.max_level_ && levels_ == other.levels_ &&
+        row_ordinals_ == other.row_ordinals_)) {
+    return false;
+  }
+  // Compare lists, not storage: one graph may be compact and the other not.
+  for (uint32_t i = 0; i < node_count(); ++i) {
+    for (uint16_t layer = 0; layer <= levels_[i]; ++layer) {
+      if (!(Neighbors(i, layer) == other.Neighbors(i, layer))) return false;
+    }
+  }
+  return true;
 }
 
 std::string HnswGraph::Serialize() const {
   std::string body;
-  body.reserve(static_cast<size_t>(node_count()) * 16u);
+  body.reserve(static_cast<size_t>(node_count()) * 10u +
+               (links_.size() + upper_links_.size()) * 4u);
 
   for (uint32_t i = 0; i < node_count(); ++i) {
     AppendU32(body, row_ordinals_[i]);
@@ -205,7 +211,7 @@ std::string HnswGraph::Serialize() const {
   for (uint16_t layer = 0; layer <= max_level_; ++layer) {
     for (uint32_t node = 0; node < node_count(); ++node) {
       if (levels_[node] < layer) continue;
-      const auto& nbs = neighbors_[layer][node];
+      const NeighborList nbs = Neighbors(node, layer);
       AppendU16(body, static_cast<uint16_t>(nbs.size()));
       for (uint32_t nb : nbs) AppendU32(body, nb);
     }
@@ -231,14 +237,14 @@ std::string HnswGraph::Serialize() const {
   AppendU32(header, 0);  // reserved1
   while (header.size() < 60) AppendU8(header, 0);
   header.resize(60);
-  AppendU32(header, Crc32Local(header.data(), 60));
+  AppendU32(header, Crc32(header.data(), 60));
 
   std::string out;
   out.reserve(header.size() + body.size() + kFooterBytes);
   out.append(header);
   out.append(body);
-  AppendU32(out, body.empty() ? Crc32Local("", 0)
-                               : Crc32Local(body.data(), body.size()));
+  AppendU32(out, body.empty() ? Crc32("", 0)
+                               : Crc32(body.data(), body.size()));
   AppendU32(out, kFooterMagic);
   AppendU16(out, kFormatVersion);
   AppendU16(out, 0);  // reserved
@@ -290,7 +296,7 @@ Result<HnswGraph> HnswGraph::Load(std::string_view bytes) {
   if (off != kHeaderBytes) {
     return Status::Corruption("hnsw: header size mismatch");
   }
-  if (Crc32Local(bytes.data(), 60) != header_crc) {
+  if (Crc32(bytes.data(), 60) != header_crc) {
     return Status::Corruption("hnsw: header crc mismatch");
   }
   if (params.m == 0 || m0 != HnswLayer0MaxDegree(params)) {
@@ -329,7 +335,7 @@ Result<HnswGraph> HnswGraph::Load(std::string_view bytes) {
   if (footer_magic != kFooterMagic || footer_ver != kFormatVersion) {
     return Status::Corruption("hnsw: bad footer");
   }
-  if (Crc32Local(body.data(), body.size()) != body_crc) {
+  if (Crc32(body.data(), body.size()) != body_crc) {
     return Status::Corruption("hnsw: body crc mismatch");
   }
 
@@ -337,12 +343,16 @@ Result<HnswGraph> HnswGraph::Load(std::string_view bytes) {
   g.segment_id_ = segment_id;
   g.entry_point_ = entry;
   g.max_level_ = node_count == 0 ? 0 : max_level;
+  // Every node takes at least 8 body bytes; check before sizing arrays by an
+  // untrusted count.
+  if (static_cast<size_t>(node_count) * 8 > body.size()) {
+    return Status::Corruption("hnsw: truncated file");
+  }
+  g.compact_ = true;
   g.levels_.resize(node_count);
   g.row_ordinals_.resize(node_count);
-  if (node_count > 0) {
-    g.neighbors_.assign(static_cast<size_t>(g.max_level_) + 1,
-                        std::vector<std::vector<uint32_t>>(node_count));
-  }
+  g.layer0_.resize(node_count);
+  g.upper_.reserve(node_count);
 
   size_t bo = 0;
   for (uint32_t i = 0; i < node_count; ++i) {
@@ -357,6 +367,12 @@ Result<HnswGraph> HnswGraph::Load(std::string_view bytes) {
     }
   }
 
+  for (uint32_t node = 0; node < node_count; ++node) {
+    g.BeginNode(g.levels_[node]);
+  }
+  // Layer-0 records hold a 32-bit degree where the file has 16 bits.
+  g.links_.reserve((body.size() - bo) / 4 + node_count);
+
   for (uint16_t layer = 0; layer <= g.max_level_; ++layer) {
     for (uint32_t node = 0; node < node_count; ++node) {
       if (g.levels_[node] < layer) continue;
@@ -368,8 +384,15 @@ Result<HnswGraph> HnswGraph::Load(std::string_view bytes) {
       if (auto st = Need(body, bo, static_cast<size_t>(degree) * 4); !st.ok()) {
         return st;
       }
-      auto& nbs = g.neighbors_[layer][node];
-      nbs.resize(degree);
+      uint32_t* record;
+      if (layer == 0) {
+        g.layer0_[node] = static_cast<uint32_t>(g.links_.size());
+        g.links_.resize(g.links_.size() + degree + 1);
+        record = g.links_.data() + g.layer0_[node];
+      } else {
+        record = g.UpperRecord(node, layer);
+      }
+      record[0] = degree;
       for (uint16_t d = 0; d < degree; ++d) {
         const uint32_t nb = ReadU32(body, bo);
         if (nb >= node_count || nb == node) {
@@ -378,7 +401,7 @@ Result<HnswGraph> HnswGraph::Load(std::string_view bytes) {
         if (g.levels_[nb] < layer) {
           return Status::Corruption("hnsw: neighbor missing on layer");
         }
-        nbs[d] = nb;
+        record[d + 1] = nb;
       }
     }
   }
@@ -386,6 +409,7 @@ Result<HnswGraph> HnswGraph::Load(std::string_view bytes) {
   if (bo != body.size()) {
     return Status::Corruption("hnsw: trailing body bytes");
   }
+  g.links_.shrink_to_fit();
 
   // Entry should sit on the top layer when the graph is non-empty.
   if (node_count > 0 && g.NodeLevel(entry) != g.max_level_) {

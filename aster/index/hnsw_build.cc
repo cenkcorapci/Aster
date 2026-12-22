@@ -5,116 +5,367 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <queue>
+#include <random>
 #include <utility>
 
+#include "aster/core/thread_pool.h"
 #include "aster/index/distance.h"
 #include "aster/index/hnsw_search_layer.h"
+#include "aster/index/packed_scorer.h"
 
 namespace aster {
 namespace {
 
-using hnsw_internal::BuildNormCache;
-using hnsw_internal::QueryNorm;
+using hnsw_internal::Better;
+using hnsw_internal::GreedyDescent;
 using hnsw_internal::ScoredNode;
 using hnsw_internal::SearchLayer;
-using hnsw_internal::VectorStore;
+using hnsw_internal::SearchScratch;
+using hnsw_internal::SelectDiverse;
+using hnsw_internal::ThreadScratch;
 
-uint32_t MaxDegree(const HnswParams& params, uint16_t layer) {
-  return layer == 0 ? HnswLayer0MaxDegree(params) : params.m;
+constexpr uint32_t kNone = 0xFFFFFFFFu;
+constexpr uint32_t kMaxBatch = 1024;
+constexpr uint32_t kBatchFraction = 50;  // batch <= inserted / 50
+
+uint8_t SampleLevel(const HnswParams& params, std::mt19937_64& rng) {
+  if (params.m <= 1) return 0;
+  std::uniform_real_distribution<double> uni(
+      std::numeric_limits<double>::min(), 1.0);
+  const double ml = 1.0 / std::log(static_cast<double>(params.m));
+  const double level = std::floor(-std::log(uni(rng)) * ml);
+  return static_cast<uint8_t>(
+      std::min(level, static_cast<double>(params.max_layers - 1)));
 }
 
-Status ConnectBidirectional(
-    Metric metric, HnswGraph& graph,
-    const std::vector<std::vector<float>>& vectors, uint32_t new_node,
-    uint16_t layer, const std::vector<uint32_t>& neighbors) {
-  const uint32_t limit = MaxDegree(graph.params(), layer);
-  auto st = graph.SetNeighbors(new_node, layer, neighbors);
-  if (!st.ok()) return st;
+// Rows usually arrive sorted or clustered by id. Shuffling keeps close
+// neighbors out of the same batch, where they could not link to each other.
+void Shuffle(std::span<uint32_t> order, std::mt19937_64& rng) {
+  for (size_t i = order.size(); i > 1; --i) {
+    std::swap(order[i - 1], order[rng() % i]);
+  }
+}
 
-  for (uint32_t n : neighbors) {
-    std::vector<uint32_t> links = graph.Neighbors(n, layer);
-    if (std::find(links.begin(), links.end(), new_node) == links.end()) {
-      links.push_back(new_node);
+// Order nodes are inserted in: the top-level node goes first and stays the
+// entry point.
+std::vector<uint32_t> InsertionOrder(const std::vector<uint8_t>& levels,
+                                     std::mt19937_64& rng) {
+  std::vector<uint32_t> order(levels.size());
+  for (uint32_t i = 0; i < order.size(); ++i) order[i] = i;
+  Shuffle(order, rng);
+  const auto top = std::max_element(levels.begin(), levels.end());
+  const auto entry = static_cast<uint32_t>(top - levels.begin());
+  std::swap(order[0], *std::find(order.begin(), order.end(), entry));
+  return order;
+}
+
+template <typename Pairs>
+class GraphBuild {
+ public:
+  GraphBuild(const Pairs& pairs, const HnswParams& params, unsigned threads,
+             std::vector<uint8_t> levels, std::vector<uint32_t> order)
+      : pairs_(pairs),
+        params_(params),
+        threads_(threads),
+        levels_(std::move(levels)),
+        order_(std::move(order)),
+        entry_(order_[0]),
+        max_level_(levels_[entry_]) {
+    const size_t n = levels_.size();
+    base_stride_ = size_t{HnswLayer0MaxDegree(params_)} + 1;
+    upper_stride_ = size_t{params_.m} + 1;
+    base_.resize(n * base_stride_);
+    upper_at_.resize(n);
+    size_t upper_records = 0;
+    for (size_t i = 0; i < n; ++i) {
+      upper_at_[i] = static_cast<uint32_t>(upper_records);
+      upper_records += levels_[i];
     }
-    if (links.size() > limit) {
-      std::vector<std::pair<uint32_t, VectorView>> cands;
-      cands.reserve(links.size());
-      for (uint32_t id : links) {
-        cands.emplace_back(id, VectorView{vectors[id]});
+    upper_.resize(upper_records * upper_stride_);
+    incoming_.assign(n + upper_records, kNone);
+  }
+
+  // Inserts everything after the first `done` nodes of the order, which must
+  // already be linked (a single node counts as such). False when cancelled.
+  bool Run(uint32_t done, const std::atomic<bool>* cancel) {
+    const auto n = static_cast<uint32_t>(order_.size());
+    while (done < n) {
+      if (cancel != nullptr && cancel->load(std::memory_order_relaxed)) {
+        return false;
       }
-      links = HnswBuilder::SelectNeighborsHeuristic(
-          metric, vectors[n], cands, limit);
+      const uint32_t batch =
+          std::min({std::max(done / kBatchFraction, 1u), kMaxBatch, n - done});
+      InsertBatch(done, batch);
+      done += batch;
     }
-    st = graph.SetNeighbors(n, layer, std::move(links));
-    if (!st.ok()) return st;
+    return true;
+  }
+
+  // Takes over the lists of `base` for the first `count` nodes of the order.
+  // slot_of[b] is the node here for node b of `base` (kNone: removed) and
+  // base_of its inverse.
+  void Adopt(const HnswGraph& base, std::span<const uint32_t> slot_of,
+             const std::vector<uint32_t>& base_of, uint32_t count) {
+    For(count, 256, [&](size_t begin, size_t end) {
+      for (size_t i = begin; i < end; ++i) {
+        const uint32_t node = order_[i];
+        for (uint16_t layer = 0; layer <= levels_[node]; ++layer) {
+          AdoptList(base, slot_of, base_of[node], node, layer);
+        }
+      }
+    });
+  }
+
+  HnswGraph Take(std::vector<uint32_t> row_ordinals) && {
+    return HnswGraph::FromAdjacency(
+        params_, std::move(levels_), std::move(row_ordinals), entry_,
+        [this](uint32_t node, uint16_t layer) { return Record(node, layer)[0]; },
+        [this](uint32_t node, uint16_t layer) {
+          return Record(node, layer) + 1;
+        });
+  }
+
+ private:
+  struct Edge {
+    uint32_t source;
+    uint32_t next;  // next edge into the same list
+  };
+  struct Target {
+    uint32_t node;
+    uint16_t layer;
+  };
+
+  uint32_t Cap(uint16_t layer) const {
+    return layer == 0 ? HnswLayer0MaxDegree(params_) : params_.m;
+  }
+  uint32_t* Record(uint32_t node, uint16_t layer) {
+    return layer == 0
+               ? base_.data() + node * base_stride_
+               : upper_.data() +
+                     (size_t{upper_at_[node]} + layer - 1) * upper_stride_;
+  }
+  NeighborList Neighbors(uint32_t node, uint16_t layer) {
+    const uint32_t* record = Record(node, layer);
+    return {record + 1, record[0]};
+  }
+  size_t ListIndex(uint32_t node, uint16_t layer) const {
+    return layer == 0 ? node
+                      : levels_.size() + upper_at_[node] + layer - 1;
+  }
+
+  template <typename Fn>
+  void For(size_t n, size_t grain, const Fn& fn) {
+    if (threads_ <= 1 || n <= grain) {
+      if (n > 0) fn(size_t{0}, n);
+      return;
+    }
+    ThreadPool::ForBuilds().ParallelFor(n, grain, fn, threads_ - 1);
+  }
+
+  void AdoptList(const HnswGraph& base, std::span<const uint32_t> slot_of,
+                 uint32_t base_node, uint32_t node, uint16_t layer) {
+    uint32_t* record = Record(node, layer);
+    const NeighborList old = base.Neighbors(base_node, layer);
+    uint32_t degree = 0;
+    for (uint32_t b : old) {
+      if (slot_of[b] != kNone) record[++degree] = slot_of[b];
+    }
+    record[0] = degree;
+    if (degree == old.size()) return;
+
+    // Bridge over each removed neighbor: whatever it linked to is a candidate.
+    SearchScratch& scratch = ThreadScratch();
+    scratch.visited.Reset(static_cast<uint32_t>(levels_.size()));
+    (void)scratch.visited.Insert(node);
+    thread_local std::vector<ScoredNode> candidates;
+    candidates.clear();
+    const auto add = [&](uint32_t id) {
+      if (scratch.visited.Insert(id)) {
+        candidates.push_back({pairs_(node, id), id});
+      }
+    };
+    for (uint32_t i = 1; i <= degree; ++i) add(record[i]);
+    for (uint32_t b : old) {
+      if (slot_of[b] != kNone) continue;
+      for (uint32_t c : base.Neighbors(b, layer)) {
+        if (slot_of[c] != kNone) add(slot_of[c]);
+      }
+    }
+    std::sort(candidates.begin(), candidates.end(), Better);
+    record[0] = SelectDiverse(candidates.data(), candidates.size(), Cap(layer),
+                              pairs_, record + 1);
+  }
+
+  void InsertBatch(uint32_t first, uint32_t count) {
+    // Nothing links to the batch yet, so each node's own lists can be written
+    // while others search.
+    For(count, 4, [&](size_t begin, size_t end) {
+      for (size_t i = begin; i < end; ++i) FindNeighbors(order_[first + i]);
+    });
+
+    edges_.clear();
+    targets_.clear();
+    for (uint32_t i = 0; i < count; ++i) {
+      const uint32_t node = order_[first + i];
+      for (uint16_t layer = 0; layer <= levels_[node]; ++layer) {
+        for (uint32_t target : Neighbors(node, layer)) {
+          uint32_t& head = incoming_[ListIndex(target, layer)];
+          if (head == kNone) targets_.push_back({target, layer});
+          edges_.push_back({node, head});
+          head = static_cast<uint32_t>(edges_.size() - 1);
+        }
+      }
+    }
+
+    // Every list has exactly one entry in targets_, hence one writer.
+    For(targets_.size(), 32, [&](size_t begin, size_t end) {
+      for (size_t i = begin; i < end; ++i) AddIncoming(targets_[i]);
+    });
+  }
+
+  struct FromNode {
+    const Pairs& pairs;
+    uint32_t node;
+    float operator()(uint32_t other) const { return pairs(node, other); }
+    void Prefetch(uint32_t other) const { pairs.Prefetch(other); }
+  };
+
+  void FindNeighbors(uint32_t node) {
+    SearchScratch& scratch = ThreadScratch();
+    thread_local std::vector<ScoredNode> found;
+    const FromNode scorer{pairs_, node};
+    ScoredNode entry{scorer(entry_), entry_};
+    for (uint16_t layer = max_level_; layer > levels_[node]; --layer) {
+      entry = GreedyDescent(
+          scorer, [&](uint32_t v) { return Neighbors(v, layer); }, entry);
+    }
+    for (int l = levels_[node]; l >= 0; --l) {
+      const auto layer = static_cast<uint16_t>(l);
+      SearchLayer(
+          scorer, [&](uint32_t v) { return Neighbors(v, layer); },
+          static_cast<uint32_t>(levels_.size()), entry,
+          params_.ef_construction, scratch);
+      found.clear();
+      for (size_t i = 0; i < scratch.pool.size(); ++i) {
+        found.push_back(scratch.pool[i]);
+      }
+      uint32_t* record = Record(node, layer);
+      record[0] = SelectDiverse(found.data(), found.size(), Cap(layer), pairs_,
+                                record + 1);
+      entry = found[0];
+    }
+  }
+
+  void AddIncoming(Target target) {
+    uint32_t* record = Record(target.node, target.layer);
+    uint32_t& head = incoming_[ListIndex(target.node, target.layer)];
+    const uint32_t cap = Cap(target.layer);
+    uint32_t edge = head;
+    head = kNone;
+    for (; edge != kNone && record[0] < cap; edge = edges_[edge].next) {
+      record[++record[0]] = edges_[edge].source;
+    }
+    if (edge == kNone) return;
+
+    // Full: choose again among the old and the new neighbors.
+    thread_local std::vector<ScoredNode> candidates;
+    candidates.clear();
+    const auto add = [&](uint32_t id) {
+      candidates.push_back({pairs_(target.node, id), id});
+    };
+    for (uint32_t i = 1; i <= record[0]; ++i) add(record[i]);
+    for (; edge != kNone; edge = edges_[edge].next) add(edges_[edge].source);
+    std::sort(candidates.begin(), candidates.end(), Better);
+    record[0] = SelectDiverse(candidates.data(), candidates.size(), cap, pairs_,
+                              record + 1);
+  }
+
+  const Pairs& pairs_;
+  const HnswParams params_;
+  const unsigned threads_;
+  std::vector<uint8_t> levels_;
+  std::vector<uint32_t> order_;
+  uint32_t entry_;
+  uint16_t max_level_;
+
+  // Neighbor lists as [degree, ids...] records with room for the maximum
+  // degree: one per node for layer 0, one per node and layer above.
+  size_t base_stride_ = 0;
+  size_t upper_stride_ = 0;
+  std::vector<uint32_t> base_;
+  std::vector<uint32_t> upper_;
+  std::vector<uint32_t> upper_at_;  // node -> index of its layer-1 record
+
+  // Links into existing nodes made by the current batch, chained per list.
+  std::vector<uint32_t> incoming_;  // list -> last edge into it
+  std::vector<Edge> edges_;
+  std::vector<Target> targets_;
+};
+
+Status CheckParams(const HnswParams& params) {
+  if (params.m == 0) {
+    return Status::InvalidArgument("hnsw build: m must be > 0");
+  }
+  if (params.ef_construction == 0) {
+    return Status::InvalidArgument("hnsw build: ef_construction must be > 0");
+  }
+  if (params.max_layers == 0 || params.max_layers > 255) {
+    return Status::InvalidArgument("hnsw build: max_layers out of range");
   }
   return Status::Ok();
 }
 
+Status CheckInput(const HnswParams& params, size_t vectors, size_t ordinals) {
+  if (auto st = CheckParams(params); !st.ok()) return st;
+  if (vectors != ordinals) {
+    return Status::InvalidArgument("hnsw build: row_ordinals size mismatch");
+  }
+  // List offsets inside a graph are 32-bit.
+  if (vectors > HnswGraph::kMaxNodes ||
+      vectors * (size_t{HnswLayer0MaxDegree(params)} + 1) >
+          std::numeric_limits<uint32_t>::max()) {
+    return Status(StatusCode::kResourceExhausted,
+                  "hnsw build: too many vectors for one graph");
+  }
+  return Status::Ok();
+}
+
+Status Cancelled() { return Status::Unavailable("hnsw build cancelled"); }
+
 }  // namespace
 
-HnswBuilder::HnswBuilder(Metric metric, HnswParams params, uint64_t rng_seed)
-    : metric_(metric), params_(params), rng_(rng_seed) {}
-
-uint8_t HnswBuilder::SampleLevel() {
-  if (params_.max_layers == 0) return 0;
-  if (params_.m <= 1) return 0;
-
-  std::uniform_real_distribution<double> uni(
-      std::numeric_limits<double>::min(), 1.0);
-  const double u = uni(rng_);
-  const double ml = 1.0 / std::log(static_cast<double>(params_.m));
-  auto level = static_cast<uint32_t>(std::floor(-std::log(u) * ml));
-  const uint32_t cap = params_.max_layers - 1;
-  if (level > cap) level = cap;
-  return static_cast<uint8_t>(level);
-}
+HnswBuilder::HnswBuilder(Metric metric, HnswParams params, uint64_t rng_seed,
+                         unsigned threads)
+    : metric_(metric),
+      params_(params),
+      seed_(rng_seed),
+      threads_(threads == 0 ? ThreadPool::HardwareThreads() : threads) {}
 
 std::vector<uint32_t> HnswBuilder::SelectNeighborsHeuristic(
     Metric metric, VectorView base,
     const std::vector<std::pair<uint32_t, VectorView>>& candidates,
     uint32_t max_keep) {
-  if (max_keep == 0 || candidates.empty()) return {};
-
-  struct Cand {
-    uint32_t id;
-    VectorView vec;
-    float score_to_base;
-  };
-  std::vector<Cand> ordered;
+  // Score positions, then translate back: ids need not index a vector array.
+  std::vector<ScoredNode> ordered;
   ordered.reserve(candidates.size());
-  for (const auto& [id, vec] : candidates) {
-    ordered.push_back({id, vec, Score(metric, base, vec)});
+  for (uint32_t i = 0; i < candidates.size(); ++i) {
+    ordered.push_back({Score(metric, base, candidates[i].second), i});
   }
   std::sort(ordered.begin(), ordered.end(),
-            [](const Cand& a, const Cand& b) {
-              if (a.score_to_base != b.score_to_base) {
-                return a.score_to_base > b.score_to_base;
-              }
-              return a.id < b.id;
+            [&](const ScoredNode& a, const ScoredNode& b) {
+              return a.score != b.score
+                         ? a.score > b.score
+                         : candidates[a.id].first < candidates[b.id].first;
             });
-
-  std::vector<uint32_t> selected;
-  std::vector<VectorView> selected_vecs;
-  selected.reserve(max_keep);
-  selected_vecs.reserve(max_keep);
-
-  for (const Cand& c : ordered) {
-    if (selected.size() >= max_keep) break;
-    bool keep = true;
-    for (size_t i = 0; i < selected.size(); ++i) {
-      // Closer to an already-kept neighbor than to base → reject (clustered).
-      if (Score(metric, c.vec, selected_vecs[i]) > c.score_to_base) {
-        keep = false;
-        break;
-      }
-    }
-    if (keep) {
-      selected.push_back(c.id);
-      selected_vecs.push_back(c.vec);
-    }
-  }
+  std::vector<uint32_t> selected(
+      std::min<size_t>(max_keep, candidates.size()));
+  selected.resize(SelectDiverse(
+      ordered.data(), ordered.size(), static_cast<uint32_t>(selected.size()),
+      [&](uint32_t a, uint32_t b) {
+        return Score(metric, candidates[a].second, candidates[b].second);
+      },
+      selected.data()));
+  for (uint32_t& s : selected) s = candidates[s].first;
   return selected;
 }
 
@@ -131,85 +382,101 @@ Result<HnswGraph> HnswBuilder::Build(
   if (vectors.size() != row_ordinals.size()) {
     return Status::InvalidArgument("hnsw build: row_ordinals size mismatch");
   }
-  if (params_.m == 0) {
-    return Status::InvalidArgument("hnsw build: m must be > 0");
-  }
-  if (params_.ef_construction == 0) {
-    return Status::InvalidArgument("hnsw build: ef_construction must be > 0");
-  }
-  if (params_.max_layers == 0 || params_.max_layers > 255) {
-    return Status::InvalidArgument("hnsw build: max_layers out of range");
-  }
-  for (size_t i = 0; i < vectors.size(); ++i) {
-    if (vectors[i].empty()) {
+  const size_t dim = vectors.empty() ? 1 : vectors[0].size();
+  std::vector<float> dense;
+  dense.reserve(vectors.size() * dim);
+  for (const std::vector<float>& v : vectors) {
+    if (v.empty()) {
       return Status::InvalidArgument("hnsw build: empty vector");
     }
-    if (i > 0 && vectors[i].size() != vectors[0].size()) {
+    if (v.size() != dim) {
       return Status::InvalidArgument("hnsw build: dimension mismatch");
     }
+    dense.insert(dense.end(), v.begin(), v.end());
+  }
+  auto store = CompactVectorStore::Encode(VectorEncoding::kFloat32,
+                                          static_cast<uint32_t>(dim),
+                                          dense.data(), vectors.size());
+  if (!store.ok()) return store.status();
+  return Build(store.value(), row_ordinals);
+}
+
+Result<HnswGraph> HnswBuilder::Build(const CompactVectorStore& vectors,
+                                     std::vector<uint32_t> row_ordinals) {
+  const size_t n = vectors.size();
+  if (auto st = CheckInput(params_, n, row_ordinals.size()); !st.ok()) return st;
+  if (n == 0) return HnswGraph(params_);
+
+  std::mt19937_64 rng(seed_);
+  std::vector<uint8_t> levels(n);
+  for (uint8_t& level : levels) level = SampleLevel(params_, rng);
+  std::vector<uint32_t> order = InsertionOrder(levels, rng);
+
+  const PackedPairs pairs(metric_, vectors);
+  return pairs.Visit([&](const auto& pair_scorer) -> Result<HnswGraph> {
+    GraphBuild<std::decay_t<decltype(pair_scorer)>> build(
+        pair_scorer, params_, threads_, std::move(levels), std::move(order));
+    if (!build.Run(1, cancel_)) return Cancelled();
+    return std::move(build).Take(std::move(row_ordinals));
+  });
+}
+
+Result<HnswGraph> HnswBuilder::Extend(const HnswGraph& base,
+                                      std::span<const uint32_t> base_slots,
+                                      const CompactVectorStore& vectors,
+                                      std::vector<uint32_t> row_ordinals) {
+  const size_t n = vectors.size();
+  if (auto st = CheckInput(params_, n, row_ordinals.size()); !st.ok()) return st;
+  if (base_slots.size() != base.node_count()) {
+    return Status::InvalidArgument("hnsw build: base_slots size mismatch");
   }
 
-  HnswGraph graph(params_);
-  if (vectors.empty()) return graph;
-
-  const std::vector<float> norms = BuildNormCache(metric_, vectors);
-  VectorStore store{&vectors, nullptr, nullptr,
-                    metric_ == Metric::kCosine ? &norms : nullptr, metric_,
-                    static_cast<uint32_t>(vectors.size())};
-  const auto graph_neighbors = [&graph](uint32_t node, uint16_t layer) {
-    return graph.Neighbors(node, layer);
-  };
-
-  for (uint32_t i = 0; i < static_cast<uint32_t>(vectors.size()); ++i) {
-    const uint8_t level = SampleLevel();
-    const uint16_t old_max_level = graph.max_level();
-    const uint32_t old_entry = graph.entry_point();
-
-    auto added = graph.AddNode(row_ordinals[i], level);
-    if (!added.ok()) return added.status();
-    const uint32_t node = added.value();
-
-    if (node == 0) {
-      // First point: isolated entry; higher layers stay empty.
-      continue;
+  std::vector<uint32_t> base_of(n, kNone);
+  std::vector<uint32_t> order;
+  order.reserve(n);
+  uint32_t entry = 0;
+  for (uint32_t b = 0; b < base_slots.size(); ++b) {
+    const uint32_t slot = base_slots[b];
+    if (slot == kRemoved) continue;
+    if (slot >= n || base_of[slot] != kNone) {
+      return Status::InvalidArgument("hnsw build: bad base slot");
     }
+    base_of[slot] = b;
+    // Highest node; the previous entry point when it is one of several.
+    const int above = order.empty() ? 1
+                                    : int{base.NodeLevel(b)} -
+                                          int{base.NodeLevel(base_of[entry])};
+    if (above > 0 || (above == 0 && b == base.entry_point())) entry = slot;
+    order.push_back(slot);
+  }
+  if (order.empty() || base.params().m != params_.m) {
+    return Build(vectors, std::move(row_ordinals));
+  }
+  std::swap(order[0], *std::find(order.begin(), order.end(), entry));
+  const auto kept = static_cast<uint32_t>(order.size());
 
-    VectorView query{vectors[i]};
-    const float qnorm = QueryNorm(metric_, query);
-    uint32_t ep = old_entry;
-
-    // Greedy descent from the previous top down to level+1.
-    if (old_max_level > level) {
-      for (uint16_t lc = old_max_level; lc > level; --lc) {
-        auto nearest =
-            SearchLayer(store, query, qnorm, graph_neighbors, {ep}, /*ef=*/1,
-                        lc);
-        if (!nearest.empty()) ep = nearest.front().id;
-      }
-    }
-
-    const uint16_t insert_top =
-        static_cast<uint16_t>(std::min<uint32_t>(old_max_level, level));
-    for (int lc = static_cast<int>(insert_top); lc >= 0; --lc) {
-      const auto layer = static_cast<uint16_t>(lc);
-      auto found = SearchLayer(store, query, qnorm, graph_neighbors, {ep},
-                               params_.ef_construction, layer);
-      std::vector<std::pair<uint32_t, VectorView>> cands;
-      cands.reserve(found.size());
-      for (const ScoredNode& sn : found) {
-        if (sn.id == node) continue;
-        cands.emplace_back(sn.id, VectorView{vectors[sn.id]});
-      }
-      auto neighbors = SelectNeighborsHeuristic(
-          metric_, query, cands, MaxDegree(params_, layer));
-      auto st = ConnectBidirectional(metric_, graph, vectors, node, layer,
-                                     neighbors);
-      if (!st.ok()) return st;
-      if (!found.empty()) ep = found.front().id;
+  // The entry point does not move, so nothing may rise above it.
+  const uint8_t top = base.NodeLevel(base_of[entry]);
+  std::mt19937_64 rng(seed_);
+  std::vector<uint8_t> levels(n);
+  for (uint32_t slot = 0; slot < n; ++slot) {
+    if (base_of[slot] != kNone) {
+      levels[slot] = base.NodeLevel(base_of[slot]);
+    } else {
+      levels[slot] = std::min(SampleLevel(params_, rng), top);
+      order.push_back(slot);
     }
   }
+  Shuffle(std::span(order).subspan(kept), rng);
 
-  return graph;
+  const PackedPairs pairs(metric_, vectors);
+  return pairs.Visit([&](const auto& pair_scorer) -> Result<HnswGraph> {
+    GraphBuild<std::decay_t<decltype(pair_scorer)>> build(
+        pair_scorer, params_, threads_, std::move(levels), std::move(order));
+    build.Adopt(base, base_slots, base_of, kept);
+    if (!build.Run(kept, cancel_)) return Cancelled();
+    return std::move(build).Take(std::move(row_ordinals));
+  });
 }
 
 }  // namespace aster

@@ -261,6 +261,63 @@ The benchmark command above can be used with `--single-n 1000000 --searches
 50` or `--single-n 10000000 --searches 30`; compare against a separate
 optimized build of tag `v1.0.2`.
 
+### 1.1.0 versus 1.0.3
+
+1.1.0 scores exact scans from a packed query and, on the server
+profile, splits a scan across up to eight workers once the packed payload
+is at least 8 MiB. The earlier server path used up to four workers.
+HNSW builds can use more than one thread (`index_build_threads`; 0 means
+all cores on the server profile). These notes compare an optimized build of
+1.1.0 with a separate optimized build of tag `v1.0.3`.
+
+Exact-scan runs used the same `ram_stress_bench` settings as the tables
+above, on an Apple M4 with 32 GiB RAM and macOS 26.7.3, 30 sequential
+top-10 searches, cold mmap, WAL sync disabled, and HNSW off. The
+50,000-vector pair was repeated in reverse order. All runs reported zero
+search errors. The host was shared and not isolated.
+
+| Vectors | Encoding | 1.0.3 p50 (ms) | 1.1.0 p50 (ms) | 1.0.3 QPS | 1.1.0 QPS | 1.0.3 RSS (MiB) | 1.1.0 RSS (MiB) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 50,000 | `int8_sq` | 3.838 | 0.222 | 259.1 | 4336.0 | 133.8 | 121.8 |
+| 50,000, reverse | `int8_sq` | 3.833 | 0.216 | 259.6 | 4430.1 | 133.8 | 121.7 |
+| 100,000 | `int8_sq` | 7.749 | 0.413 | 128.8 | 2365.6 | 204.2 | 170.2 |
+| 1,000,000, reverse | `int8_sq` | 22.064 | 3.624 | 45.4 | 272.3 | 967.8 | 676.7 |
+| 50,000 | `float32` | 1.221 | 0.691 | 807.9 | 1412.5 | 268.4 | 208.2 |
+
+Load plus flush at 1,000,000 int8 vectors was 11.38 s on 1.0.3 and 5.15 s
+on 1.1.0. Thirty queries are too few for tail latency. RSS is a
+whole-process high-water mark, including resident mapped pages. The
+10,000,000-vector size from the 1.0.3 table was not re-run.
+
+HNSW runs used `//aster/bench:ann_raw_bench`, in-memory, float32, `M=16`,
+`efConstruction=200`, `ef=128`, top-10, and 1,000 queries. Both sides used
+one `Upsert` per row, because 1.0.3 has no `UpsertBatch`. SIFT and GloVe
+ground truth for the 100,000-vector subsets was recomputed. SIFT1M used the
+ann-benchmarks neighbor list. Recall is recall@10.
+
+| Dataset | Metric | 1.0.3 load (s) | 1.1.0 load (s) | 1.0.3 QPS | 1.1.0 QPS | 1.0.3 p50 (ms) | 1.1.0 p50 (ms) | 1.0.3 recall | 1.1.0 recall |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fashion-MNIST 60,000 × 784 | L2 | 20.847 | 7.256 | 3459.0 | 3261.7 | 0.282 | 0.297 | 0.9988 | 0.9994 |
+| SIFT 100,000 × 128 | L2 | 15.237 | 9.503 | 5718.5 | 7806.4 | 0.174 | 0.129 | 0.9987 | 0.9973 |
+| GloVe 100,000 × 100 | cosine | 34.163 | 27.004 | 3922.6 | 7397.3 | 0.258 | 0.133 | 0.9131 | 0.9108 |
+| SIFT 1,000,000 × 128 | L2 | 1152.477 | 150.571 | 963.5 | 4392.7 | 0.557 | 0.219 | 0.9902 | 0.9899 |
+
+Fashion-MNIST search stayed about the same; the other three searched
+faster. GloVe recall moved from 0.9131 to 0.9108. SIFT1M search p95 was
+1.890 ms on 1.0.3 and 0.300 ms on 1.1.0. A batch-upsert load of
+the same Fashion-MNIST set took 5.643 s and is not comparable to the
+1.0.3 load column. Faiss and hnswlib were not installed, so those libraries
+were not measured.
+
+```bash
+bazel build -c opt //aster/bench:ann_raw_bench
+# train.f32, queries.f32, and gt.i32 are raw little-endian dumps.
+bazel-bin/aster/bench/ann_raw_bench \
+  --train train.f32 --queries queries.f32 --gt gt.i32 \
+  --n 60000 --nq 1000 --dim 784 --k-gt 100 --metric l2 \
+  --single-upsert
+```
+
 ## Longer-term scale targets
 
 After warm-up with a corpus larger than the RAM budget, treat these as

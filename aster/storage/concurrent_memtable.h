@@ -1,0 +1,117 @@
+#pragma once
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "aster/core/types.h"
+#include "aster/index/vector_index.h"
+
+namespace aster {
+
+// Memtable for one writer and any number of concurrent readers that never
+// block (tla/AsterLsmIndex.tla `mem`, `frozen`).
+//
+// Each accepted write appends an entry. Entries never move and never change;
+// replacing a row only links the old entry to the new one. A reader takes a
+// snapshot (the number of entries) and ignores anything appended later, so it
+// sees exactly the writes applied before the snapshot. Memory is released all
+// at once, when the memtable is destroyed.
+class ConcurrentMemtable {
+ public:
+  static constexpr uint32_t kNone = 0xFFFFFFFFu;
+
+  explicit ConcurrentMemtable(Metric metric);
+  ~ConcurrentMemtable();
+
+  ConcurrentMemtable(const ConcurrentMemtable&) = delete;
+  ConcurrentMemtable& operator=(const ConcurrentMemtable&) = delete;
+
+  // Adds a write unless the memtable already has the same or a newer version
+  // of the row (LWW); returns whether it was added. One caller at a time.
+  bool Apply(Row row);
+
+  // Everything below may be called from any thread at any time.
+
+  // Distinct rows, tombstones included.
+  size_t row_count() const { return rows_.load(std::memory_order_relaxed); }
+  bool empty() const { return size_.load(std::memory_order_acquire) == 0; }
+  // EstimateRowBytes over all entries, replaced ones included.
+  size_t approximate_bytes() const {
+    return bytes_.load(std::memory_order_relaxed);
+  }
+
+  uint32_t snapshot() const { return size_.load(std::memory_order_acquire); }
+
+  // Entry holding the newest version of a row in the snapshot, or kNone.
+  // `hash` is Hash64(id).
+  uint32_t Find(std::string_view id, uint64_t hash, uint32_t snapshot) const;
+
+  // Contents of an entry. `row(e).vector` is empty; use vector(e).
+  const Row& row(uint32_t entry) const;
+  VectorView vector(uint32_t entry) const;
+  // Copy of the row with its vector.
+  Row Materialize(uint32_t entry) const;
+
+  // Exact top_k over the live rows of the snapshot that have all of `tags`.
+  // RowHit::ordinal is the entry. Large scans use ThreadPool::Shared().
+  std::vector<RowHit> Search(VectorView query, uint32_t top_k,
+                             const std::set<std::string>& tags,
+                             uint32_t snapshot) const;
+
+  // Newest entry of every row, sorted by id: what a flush writes.
+  std::vector<uint32_t> SortedEntries() const;
+
+ private:
+  // What a scan reads; kept apart from the bulky Row.
+  struct Hot {
+    const float* vector;  // null for tombstones and empty vectors
+    uint32_t dimension;
+    float inverse_norm;                 // cosine only
+    std::atomic<uint32_t> replaced_by;  // later entry for the row, or kNone
+    uint32_t replaces;                  // earlier entry for the row, or kNone
+  };
+  // Chunk c holds kFirstChunk << c entries.
+  struct Chunk {
+    Row* rows = nullptr;
+    Hot* hot = nullptr;
+    float* vectors = nullptr;
+    uint32_t capacity = 0;
+  };
+  // Open-addressing map from id to newest entry. A slot is 0 or
+  // (high hash bits << 32 | entry + 1).
+  struct Table {
+    explicit Table(size_t slots) : mask(slots - 1), slots(slots) {}
+    size_t mask;
+    std::vector<std::atomic<uint64_t>> slots;
+  };
+
+  static constexpr uint32_t kFirstChunk = 64;
+  static constexpr int kMaxChunks = 26;
+
+  static int ChunkOf(uint32_t entry, uint32_t* offset);
+  const Hot& hot(uint32_t entry) const;
+  void InsertSlot(Table& table, uint64_t hash, uint32_t entry);
+  void GrowTable();
+
+  template <typename ScoreFn>
+  void Scan(const ScoreFn& score, uint32_t dimension,
+            const std::set<std::string>& tags, uint32_t snapshot,
+            uint32_t begin, uint32_t end, class TopKHeap& heap) const;
+
+  const Metric metric_;
+  std::atomic<Chunk*> chunks_[kMaxChunks] = {};
+  uint32_t dimension_ = 0;  // of the vectors stored in the chunks
+  std::atomic<Table*> table_;
+  std::vector<std::unique_ptr<Table>> tables_;  // current one last
+  std::atomic<uint32_t> size_{0};
+  std::atomic<size_t> rows_{0};
+  std::atomic<size_t> bytes_{0};
+};
+
+}  // namespace aster

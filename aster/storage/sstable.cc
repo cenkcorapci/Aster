@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <fstream>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -10,11 +9,12 @@
 #include <string_view>
 #include <utility>
 
+#include "aster/core/crc32.h"
 #include "aster/core/features.h"
 #include "aster/index/tags.h"
 #include "aster/index/vector_encoding.h"
 #include "aster/platform/mapped_file.h"
-#include "aster/storage/wal.h"  // Crc32
+#include "aster/storage/atomic_file.h"
 
 #if ASTER_ENABLE_COMPRESSION
 #include <lz4.h>
@@ -36,7 +36,6 @@ constexpr uint32_t kNoVector = 0xFFFFFFFFu;
 constexpr uint32_t kFlagHasTags = 1u << 1;
 constexpr uint64_t kMaxRowsPerSstable = 50'000'000ull;
 constexpr uint32_t kMaxDimension = 16384u;
-constexpr uint64_t kMaxSstableFileBytes = 4ull << 30;  // 4 GiB
 
 
 struct BlockDesc {
@@ -88,7 +87,7 @@ uint64_t ReadU64(std::string_view b, size_t& off) {
   return f;
 }
 
-size_t Align8(size_t n) { return (n + 7) & ~size_t{7}; }
+uint64_t Align8(uint64_t n) { return (n + 7) & ~uint64_t{7}; }
 
 // Uncompressed image: u32 len + payload.
 std::string WrapBlock(const std::string& payload) {
@@ -275,27 +274,6 @@ void PatchIdMetadata(std::string& id_payload,
   }
 }
 
-Result<std::string> BuildVectorPayload(const std::vector<Row>& rows,
-                                       uint32_t dimension, uint64_t live_count,
-                                       VectorEncoding encoding) {
-  if (live_count == 0 || dimension == 0) return std::string{};
-  if (!IsKnownVectorEncoding(static_cast<uint8_t>(encoding))) {
-    return Status::InvalidArgument("unknown vector encoding");
-  }
-  auto packed = CompactVectorStore::Encode(encoding, dimension, rows);
-  if (!packed.ok()) return packed.status();
-
-  // pad so (8 + pad) % 32 == 0 relative to uncompressed image base.
-  uint32_t pad = 0;
-  while ((8 + pad) % 32 != 0) ++pad;
-  std::string payload;
-  AppendU32(payload, pad);
-  payload.append(pad, '\0');
-  const auto& bytes = packed.value().payload();
-  payload.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-  return payload;
-}
-
 // Tag bitmap block (§7.6). TagIndex serializes dense little-endian bitsets
 // via the roaring-compatible API (aster/index/tags.h); portable CRoaring may
 // replace the blob encoding later without changing this frame layout.
@@ -337,15 +315,43 @@ std::string BuildMetadataPayload(const std::vector<Row>& rows,
 Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
                     const std::vector<Row>& rows,
                     const SstableWriteOptions& options) {
-  if (options.compression != CompressionCodec::kNone &&
-      !CompressionEnabled()) {
+  SstableVectors vectors;
+  for (const Row& row : rows) {
+    if (row.tombstone) continue;
+    if (vectors.dimension == 0) {
+      vectors.dimension = static_cast<uint32_t>(row.vector.size());
+    }
+    if (row.vector.size() != vectors.dimension) {
+      return Status::InvalidArgument("inconsistent vector dimension");
+    }
+  }
+  const size_t stride = static_cast<size_t>(
+      BytesPerVector(options.vector_encoding, vectors.dimension));
+  vectors.append_codes = [&](size_t row, std::string* out) -> Status {
+    const size_t begin = out->size();
+    out->resize(begin + stride);
+    auto encoded = EncodeVector(
+        options.vector_encoding, rows[row].vector,
+        {reinterpret_cast<uint8_t*>(out->data()) + begin, stride});
+    return encoded.ok() ? Status::Ok() : encoded.status();
+  };
+  return WriteSstable(path, segment_id, metric, rows, vectors, options);
+}
+
+Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
+                    const std::vector<Row>& rows, const SstableVectors& vectors,
+                    const SstableWriteOptions& options) {
+  const CompressionCodec codec = options.compression;
+  if (codec != CompressionCodec::kNone && !CompressionEnabled()) {
     return Status::InvalidArgument(
         "compression requires ASTER_ENABLE_COMPRESSION");
   }
-  if (options.compression != CompressionCodec::kNone &&
-      options.compression != CompressionCodec::kLz4 &&
-      options.compression != CompressionCodec::kZstd) {
+  if (codec != CompressionCodec::kNone && codec != CompressionCodec::kLz4 &&
+      codec != CompressionCodec::kZstd) {
     return Status::InvalidArgument("unknown compression codec");
+  }
+  if (!IsKnownVectorEncoding(static_cast<uint8_t>(options.vector_encoding))) {
+    return Status::InvalidArgument("unknown vector encoding");
   }
 
   // Validate sorted unique ids.
@@ -356,26 +362,19 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
   }
 
   uint64_t live = 0;
-  uint32_t dimension = 0;
   uint64_t min_ts = 0, max_ts = 0;
   for (const Row& row : rows) {
-    if (!row.tombstone) {
-      ++live;
-      if (dimension == 0) dimension = static_cast<uint32_t>(row.vector.size());
-      if (row.vector.size() != dimension && dimension != 0) {
-        return Status::InvalidArgument("inconsistent vector dimension");
-      }
-    }
+    if (!row.tombstone) ++live;
     if (min_ts == 0 || row.timestamp < min_ts) min_ts = row.timestamp;
     if (row.timestamp > max_ts) max_ts = row.timestamp;
   }
+  const uint32_t dimension = live == 0 ? 0 : vectors.dimension;
 
-  std::vector<std::string> ids;
-  ids.reserve(rows.size());
-  for (const Row& row : rows) ids.push_back(row.id);
-  BloomFilter bloom = rows.empty()
-                          ? BloomFilter(64, 1, 0)
-                          : BloomFilter::Build(ids);
+  BloomFilter bloom(64, 1, 0);
+  if (!rows.empty()) {
+    bloom = BloomFilter::ForKeyCount(rows.size());
+    for (const Row& row : rows) bloom.Add(row.id);
+  }
 
   std::vector<uint32_t> id_record_offsets;
   std::vector<uint32_t> vector_slots;
@@ -386,137 +385,160 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
   std::string meta_payload =
       BuildMetadataPayload(rows, &meta_offsets, &meta_lens);
   PatchIdMetadata(id_payload, id_record_offsets, rows, meta_offsets, meta_lens);
-
-  std::string sparse_payload =
-      BuildSparsePayload(rows, options.sparse_stride, id_record_offsets);
-  std::string bloom_payload = BuildBloomPayload(bloom);
-  auto vector_payload_res =
-      BuildVectorPayload(rows, dimension, live, options.vector_encoding);
-  if (!vector_payload_res.ok()) return vector_payload_res.status();
-  std::string vector_payload = std::move(vector_payload_res.value());
   std::string tags_payload = BuildTagsPayload(rows);
 
-  std::string blocks_raw[kNumBlocks];
-  blocks_raw[0] = WrapBlock(bloom_payload);
-  blocks_raw[1] = WrapBlock(sparse_payload);
-  blocks_raw[2] = WrapBlock(id_payload);
-  blocks_raw[3] = vector_payload.empty() ? std::string() : WrapBlock(vector_payload);
-  blocks_raw[4] = meta_payload.empty() && rows.empty()
-                      ? std::string()
-                      : WrapBlock(meta_payload);
-  blocks_raw[5] = tags_payload.empty() ? std::string() : WrapBlock(tags_payload);
-  blocks_raw[6] = std::string();  // tree empty
+  // Every block but the vectors is small enough to assemble in memory.
+  std::string blocks[kNumBlocks];
+  blocks[0] = WrapBlock(BuildBloomPayload(bloom));
+  blocks[1] = WrapBlock(
+      BuildSparsePayload(rows, options.sparse_stride, id_record_offsets));
+  blocks[2] = WrapBlock(id_payload);
+  if (!rows.empty()) blocks[4] = WrapBlock(meta_payload);
+  if (!tags_payload.empty()) blocks[5] = WrapBlock(tags_payload);
+  // blocks[6]: tree, empty
 
-  const CompressionCodec codec = options.compression;
-  const uint8_t codec_u8 = static_cast<uint8_t>(codec);
-
-  std::string blocks_on_disk[kNumBlocks];
-  for (size_t i = 0; i < kNumBlocks; ++i) {
-    if (blocks_raw[i].empty()) {
-      blocks_on_disk[i].clear();
-      continue;
+  // Vector block image: [u32 payload_len][u32 pad][pad zeros][codes], padded
+  // so that codes start 32-aligned when the block does.
+  constexpr uint32_t kVectorPad = 24;
+  const bool has_vectors = live > 0 && dimension > 0;
+  const uint64_t codes_bytes =
+      has_vectors ? PackedPayloadBytes(options.vector_encoding, dimension, live)
+                  : 0;
+  const uint64_t vector_payload_bytes = 4 + kVectorPad + codes_bytes;
+  if (vector_payload_bytes > kMaxSstableFileBytes ||
+      id_payload.size() > kMaxSstableFileBytes ||
+      meta_payload.size() > kMaxSstableFileBytes) {
+    return Status::InvalidArgument("rows exceed the sstable size limit");
+  }
+  std::string vector_prefix;
+  if (has_vectors) {
+    AppendU32(vector_prefix, static_cast<uint32_t>(vector_payload_bytes));
+    AppendU32(vector_prefix, kVectorPad);
+    vector_prefix.append(kVectorPad, '\0');
+  }
+  // Feeds the codes to `sink` in chunks.
+  const auto stream_codes = [&](auto&& sink) -> Status {
+    constexpr size_t kChunkBytes = size_t{1} << 20;
+    std::string chunk;
+    uint64_t total = 0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+      if (rows[i].tombstone) continue;
+      if (auto st = vectors.append_codes(i, &chunk); !st.ok()) return st;
+      if (chunk.size() >= kChunkBytes) {
+        total += chunk.size();
+        if (auto st = sink(chunk); !st.ok()) return st;
+        chunk.clear();
+      }
     }
-    auto compressed = CompressBlockImage(blocks_raw[i], codec);
-    if (!compressed.ok()) return compressed.status();
-    blocks_on_disk[i] = std::move(compressed.value());
+    total += chunk.size();
+    if (total != codes_bytes) {
+      return Status::Internal("sstable vector source size mismatch");
+    }
+    return chunk.empty() ? Status::Ok() : sink(chunk);
+  };
+
+  uint64_t vector_on_disk = has_vectors ? vector_prefix.size() + codes_bytes : 0;
+  if (codec != CompressionCodec::kNone) {
+    if (has_vectors) {
+      blocks[3] = vector_prefix;
+      if (auto st = stream_codes([&](const std::string& chunk) {
+            blocks[3].append(chunk);
+            return Status::Ok();
+          });
+          !st.ok()) {
+        return st;
+      }
+    }
+    for (std::string& block : blocks) {
+      if (block.empty()) continue;
+      auto compressed = CompressBlockImage(block, codec);
+      if (!compressed.ok()) return compressed.status();
+      block = std::move(compressed).value();
+    }
+    vector_on_disk = blocks[3].size();
   }
 
   BlockDesc descs[kNumBlocks];
-  std::string file;
-  file.resize(kPreludeBytes, '\0');
-
-  size_t cursor = kPreludeBytes;
+  uint64_t cursor = kPreludeBytes;
   for (size_t i = 0; i < kNumBlocks; ++i) {
+    const uint64_t len = i == 3 ? vector_on_disk : blocks[i].size();
     cursor = Align8(cursor);
     // Prefer 32-align for uncompressed vector block (mmap SIMD).
-    if (i == 3 && !blocks_on_disk[i].empty() &&
-        codec == CompressionCodec::kNone) {
+    if (i == 3 && len > 0 && codec == CompressionCodec::kNone) {
       while (cursor % 32 != 0) ++cursor;
     }
     descs[i].offset = cursor;
-    descs[i].on_disk_len = static_cast<uint32_t>(blocks_on_disk[i].size());
-    descs[i].compression =
-        blocks_on_disk[i].empty() ? 0 : codec_u8;
-    if (file.size() < cursor) file.append(cursor - file.size(), '\0');
-    file.append(blocks_on_disk[i]);
-    cursor = file.size();
+    descs[i].on_disk_len = static_cast<uint32_t>(len);
+    descs[i].compression = len == 0 ? 0 : static_cast<uint8_t>(codec);
+    cursor += len;
   }
-  cursor = Align8(cursor);
-  if (file.size() < cursor) file.append(cursor - file.size(), '\0');
-  const size_t footer_offset = file.size();
-
-  // Patch header.
-  {
-    std::string hdr;
-    AppendU32(hdr, kMagic);
-    AppendU16(hdr, kFormatVersion);
-    AppendU16(hdr, static_cast<uint16_t>(kHeaderBytes));
-    uint32_t flags = 0;  // HAS_TREE=0
-    if (!tags_payload.empty()) flags |= kFlagHasTags;
-    AppendU32(hdr, flags);
-    AppendU32(hdr, dimension);
-    AppendU8(hdr, static_cast<uint8_t>(metric));
-    AppendU8(hdr, static_cast<uint8_t>(options.vector_encoding));
-    AppendU16(hdr, 0);
-    AppendU64(hdr, segment_id);
-    AppendU64(hdr, rows.size());
-    AppendU64(hdr, live);
-    AppendU64(hdr, rows.empty() ? 0 : min_ts);
-    AppendU64(hdr, rows.empty() ? 0 : max_ts);
-    AppendU32(hdr, options.sparse_stride);
-    AppendU32(hdr, bloom.num_bits());
-    AppendU32(hdr, bloom.num_hashes());
-    AppendU64(hdr, bloom.seed());
-    AppendU32(hdr, 0);  // created_unix_s
-    AppendU32(hdr, 0);
-    AppendU64(hdr, 0);
-    AppendU64(hdr, 0);
-    AppendU64(hdr, 0);
-    AppendU64(hdr, 0);
-    AppendU64(hdr, 0);
-    hdr.resize(kHeaderBytes, '\0');
-    std::memcpy(file.data(), hdr.data(), kHeaderBytes);
+  const uint64_t footer_offset = Align8(cursor);
+  if (footer_offset + kFooterBytes > kMaxSstableFileBytes) {
+    return Status::InvalidArgument("rows exceed the sstable size limit");
   }
 
-  // Patch directory.
-  {
-    std::string dir;
-    for (size_t i = 0; i < kNumBlocks; ++i) {
-      AppendU64(dir, descs[i].offset);
-      AppendU32(dir, descs[i].on_disk_len);
-      AppendU8(dir, descs[i].compression);
-      AppendU8(dir, 0);
-      AppendU16(dir, 0);
-    }
-    std::memcpy(file.data() + kHeaderBytes, dir.data(), kDirectoryBytes);
+  std::string prelude;
+  AppendU32(prelude, kMagic);
+  AppendU16(prelude, kFormatVersion);
+  AppendU16(prelude, static_cast<uint16_t>(kHeaderBytes));
+  AppendU32(prelude, tags_payload.empty() ? 0 : kFlagHasTags);  // HAS_TREE=0
+  AppendU32(prelude, dimension);
+  AppendU8(prelude, static_cast<uint8_t>(metric));
+  AppendU8(prelude, static_cast<uint8_t>(options.vector_encoding));
+  AppendU16(prelude, 0);
+  AppendU64(prelude, segment_id);
+  AppendU64(prelude, rows.size());
+  AppendU64(prelude, live);
+  AppendU64(prelude, rows.empty() ? 0 : min_ts);
+  AppendU64(prelude, rows.empty() ? 0 : max_ts);
+  AppendU32(prelude, options.sparse_stride);
+  AppendU32(prelude, bloom.num_bits());
+  AppendU32(prelude, bloom.num_hashes());
+  AppendU64(prelude, bloom.seed());
+  prelude.resize(kHeaderBytes, '\0');  // created_unix_s and reserved fields
+  for (const BlockDesc& desc : descs) {
+    AppendU64(prelude, desc.offset);
+    AppendU32(prelude, desc.on_disk_len);
+    AppendU8(prelude, desc.compression);
+    AppendU8(prelude, 0);
+    AppendU16(prelude, 0);
   }
 
-  // Footer.
+  auto created = AtomicFile::Create(path);
+  if (!created.ok()) return created.status();
+  AtomicFile file = std::move(created).value();
+  if (auto st = file.Append(prelude); !st.ok()) return st;
+  uint64_t written = prelude.size();
   std::string footer;
   for (size_t i = 0; i < kNumBlocks; ++i) {
-    uint32_t crc = 0;
-    if (descs[i].on_disk_len > 0) {
-      crc = Crc32(file.data() + descs[i].offset, descs[i].on_disk_len);
+    if (auto st = file.Append(std::string(descs[i].offset - written, '\0'));
+        !st.ok()) {
+      return st;
     }
+    uint32_t crc = 0;
+    const auto append = [&](const std::string& data) {
+      crc = Crc32Extend(crc, data.data(), data.size());
+      return file.Append(data);
+    };
+    Status st = Status::Ok();
+    if (i == 3 && has_vectors && codec == CompressionCodec::kNone) {
+      st = append(vector_prefix);
+      if (st.ok()) st = stream_codes(append);
+    } else {
+      st = append(blocks[i]);
+    }
+    if (!st.ok()) return st;
     AppendU32(footer, crc);
+    written = descs[i].offset + descs[i].on_disk_len;
   }
-  AppendU32(footer, Crc32(file.data(), kPreludeBytes));
+  AppendU32(footer, Crc32(prelude.data(), prelude.size()));
   AppendU32(footer, kFooterMagic);
   AppendU32(footer, kFormatVersion);
-  file.append(footer);
-  (void)footer_offset;
-
-  const std::string tmp = path + ".tmp";
-  {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) return Status::IoError("open failed: " + tmp);
-    out.write(file.data(), static_cast<std::streamsize>(file.size()));
-    if (!out) return Status::IoError("write failed: " + tmp);
+  if (auto st = file.Append(std::string(footer_offset - written, '\0') + footer);
+      !st.ok()) {
+    return st;
   }
-  if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-    return Status::IoError("rename failed: " + path);
-  }
-  return Status::Ok();
+  return file.Commit(options.sync);
 }
 
 Result<std::unique_ptr<SstableReader>> SstableReader::Open(

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -32,6 +33,19 @@ struct SstableWriteOptions {
   CompressionCodec compression = CompressionCodec::kNone;
   // Packed vector payload encoding (header byte `vector_encoding`).
   VectorEncoding vector_encoding = VectorEncoding::kFloat32;
+  // fsync the file and its directory entry before returning.
+  bool sync = false;
+};
+
+// Largest file a reader accepts; block lengths are 32-bit.
+inline constexpr uint64_t kMaxSstableFileBytes = 4ull << 30;  // 4 GiB
+
+// Vectors of the rows being written, when they are not stored in Row::vector.
+struct SstableVectors {
+  uint32_t dimension = 0;
+  // Appends the packed codes (SstableWriteOptions::vector_encoding) of
+  // rows[row] to `out`. Called once per live row, in row order.
+  std::function<Status(size_t row, std::string* out)> append_codes;
 };
 
 // Writes an immutable segment file. Rows must already be sorted by id with
@@ -39,6 +53,12 @@ struct SstableWriteOptions {
 Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
                     const std::vector<Row>& rows,
                     const SstableWriteOptions& options = {});
+
+// Same file, but reads vectors through `vectors` and ignores Row::vector.
+// Uncompressed vector blocks are streamed, so no copy of them is held.
+Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
+                    const std::vector<Row>& rows, const SstableVectors& vectors,
+                    const SstableWriteOptions& options);
 
 // Memory-mapped SSTable for point lookups and segment reopen.
 // Uncompressed vector blocks are viewed in-place (no anonymous payload copy).

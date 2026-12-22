@@ -890,10 +890,9 @@ TEST(Db, CompactInsertIntoLargestStalenessDebtForcesRebuild) {
   EXPECT_EQ(hits[1].id, "a1");
 }
 
-// With a high staleness threshold, insert-into-largest may keep deleted ids
-// as ghost nodes, so the installed HNSW node count can exceed the number of
-// live rows after compaction.
-TEST(Db, CompactInsertIntoLargestKeepsGhostNodesWhenUnderThreshold) {
+// Below the staleness threshold a compaction continues from the largest input
+// graph. Deleted rows are unlinked from it instead of staying as ghosts.
+TEST(Db, CompactInsertIntoLargestDropsDeletedNodes) {
   Db::Options options = SmallDb();
   options.background_index_build = false;
   options.max_segments_before_compact = 0;
@@ -916,8 +915,7 @@ TEST(Db, CompactInsertIntoLargestKeepsGhostNodesWhenUnderThreshold) {
   EXPECT_EQ(db.segment_count(), 1u);
   EXPECT_TRUE(db.segment_uses_hnsw()[0]);
 
-  // Insert path reuses largest input graph → still 4 nodes (2 are ghosts).
-  EXPECT_EQ(db.segment_hnsw_index_sizes()[0], 4u);
+  EXPECT_EQ(db.segment_hnsw_index_sizes()[0], 2u);
 
   SearchRequest req;
   req.vector = {1.0f, 0.0f};

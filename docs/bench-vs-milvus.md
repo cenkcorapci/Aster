@@ -20,11 +20,31 @@ Default full profile still *targets* 100M×2048; on a 32 GiB host the scaler
 shrinks `actual_vectors` and caps Aster pod memory so shards do not OOM next
 to Milvus + etcd + MinIO.
 
-## Measured (Apple M4, 32 GiB, 2026-09-03)
+## Measured (Apple M4, 32 GiB)
 
 Kind cluster `aster-vs-milvus`, image `aster:local`, Milvus `v2.4.15`.
 
-### Smoke — 2 000 × 2048, 2 shards, 10 queries
+### Smoke — 2 000 × 2048, 2 shards, 10 queries, 2026-12-22
+
+Aster 1.1.0 against Helm chart `milvus-5.0.38`. The September run
+used chart `milvus-5.0.27`. Ten queries are too few for a tail-latency
+claim. Both engines were slower on this re-run than on 2026-09-03; the
+agreement figures matched that earlier smoke.
+
+| Metric | Aster | Milvus |
+| --- | ---: | ---: |
+| Load | 21.3 s (94 vps) | insert 1.5 s (1 328 vps) |
+| Flush + index | flush 3.1 s, index 3.0 s | flush 3.1 s, index 6.7 s, load 1.5 s |
+| Search p50 | 40.8 ms | 10.0 ms |
+| Search p95 | 62.2 ms | 24.3 ms |
+| Search avg | 41.2 ms | 12.3 ms |
+| Mean Jaccard@10 | — | 0.91 |
+| Mean Milvus recall@10 vs Aster | — | 0.95 |
+| Top-1 agreement | — | 0.90 |
+
+Artifacts: `bench-results/vs-milvus-smoke-20261222T131501Z/`.
+
+### Smoke — 2 000 × 2048, 2 shards, 10 queries, 2026-09-03
 
 | Metric | Aster | Milvus |
 | --- | ---: | ---: |
@@ -37,7 +57,7 @@ Kind cluster `aster-vs-milvus`, image `aster:local`, Milvus `v2.4.15`.
 
 Artifacts: `bench-results/vs-milvus-smoke-20260903T095207Z/`.
 
-### Laptop full — 40 000 × 2048, 4 shards, 50 queries
+### Laptop full — 40 000 × 2048, 4 shards, 50 queries, 2026-09-03
 
 | Metric | Aster | Milvus |
 | --- | ---: | ---: |
@@ -66,16 +86,18 @@ Artifacts: `bench-results/vs-milvus-full-20260903T095601Z/`.
 
 ## Performance notes
 
-Search-path changes since the 2026-09-03 run (not yet re-measured against
-Milvus/Qdrant): 4-accumulator unrolled AVX-512/AVX2/NEON dot and L2 kernels,
-and zero-copy scoring of float32 packed vectors (no per-node decode into a
-scratch buffer). Microbenchmark (Apple M-series, dim 2048 `Dot`): ~1.5–1.9 µs → ~0.4–0.5 µs
-per call. Also added opt-in SPANN-style query-aware pruning
+The 2026-12-22 smoke re-measured the HTTP scatter-gather path. It did not
+re-run the 40 000-vector laptop profile. The same-day Qdrant smoke is in
+[Aster vs Qdrant](bench-vs-qdrant.md).
+In-process exact-scan and HNSW numbers against 1.0.3 are in
+[RAM efficiency](ram-efficiency.md). Later kernel work, already in 1.0.1,
+unrolled AVX-512/AVX2/NEON dot and L2 and scores float32 packed vectors in
+place. Opt-in SPANN-style query-aware pruning
 ([NeurIPS 2021](https://proceedings.neurips.cc/paper/2021/hash/299dc35e747eb77177d9cea10a802da2-Abstract.html)):
 `Db::Options::segment_prune_epsilon > 0` skips segments whose centroid is
 farther from the query than `(1 + ε)` × the nearest centroid (L2/cosine,
 unfiltered searches). Default `0` (off); only use when segments are spatially
-clustered, otherwise recall drops. Re-run `make bench-vs-milvus` to refresh the tables above.
+clustered, otherwise recall drops.
 
 ## Re-run notes
 
@@ -83,3 +105,10 @@ clustered, otherwise recall drops. Re-run `make bench-vs-milvus` to refresh the 
 - Driver pins `setuptools<82` (pymilvus 2.4 still imports `pkg_resources`).
 - Corpus size is limited by **pod memory**, not only host RAM — see
   `scale-plan.json` in each result dir.
+- Docker Hub no longer serves `minio/minio:RELEASE.2024-12-18T13-15-44Z`
+  or `minio/mc:RELEASE.2024-11-17T19-35-25Z`. The 2026-12-22 smoke reused
+  those images from the local Docker cache and the existing kind nodes.
+  A machine without that cache cannot pull the pins.
+- A kept Milvus PVC from an older chart is adopted under Helm field
+  ownership before install, so a chart or app-version label change does
+  not fail the reinstall. The standalone PVC is left in place.

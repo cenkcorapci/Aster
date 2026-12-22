@@ -3,193 +3,252 @@
 #if ASTER_ENABLE_HNSW
 
 #include <algorithm>
-#include <cmath>
 #include <memory>
 #include <utility>
 #include <vector>
 
-#include "aster/index/distance.h"
 #include "aster/index/hnsw_build.h"
 #include "aster/index/hnsw_search_layer.h"
+#include "aster/index/packed_scorer.h"
+#include "aster/index/topk_heap.h"
 #include "aster/index/vector_index.h"
 
 namespace aster {
 namespace {
 
-using hnsw_internal::BruteForceTopK;
 using hnsw_internal::BuildNormCache;
 using hnsw_internal::kBruteForceThreshold;
 using hnsw_internal::QueryNorm;
+using hnsw_internal::RowVectorScorer;
 using hnsw_internal::ScoredNode;
-using hnsw_internal::SearchLayer;
-using hnsw_internal::VectorStore;
+using hnsw_internal::SearchLayers;
+using hnsw_internal::SearchScratch;
+using hnsw_internal::ThreadScratch;
 
-std::vector<std::pair<uint32_t, float>> HnswSearchPacked(
-    Metric metric, const HnswGraph& graph, const CompactVectorStore& packed,
-    const std::vector<uint32_t>& node_slots, const std::vector<float>& norms,
-    VectorView query, uint32_t top_k, uint32_t ef_search) {
-  if (graph.node_count() == 0 || top_k == 0 || query.empty()) return {};
-  if (node_slots.size() != graph.node_count()) return {};
-  if (graph.entry_point() == HnswGraph::kNoEntry) return {};
+constexpr uint32_t kNoSlot = 0xFFFFFFFFu;
 
-  const VectorStore store{nullptr,
-                          &packed,
-                          &node_slots,
-                          metric == Metric::kCosine && !norms.empty() ? &norms
-                                                                     : nullptr,
-                          metric,
-                          graph.node_count()};
-  const float qnorm = QueryNorm(metric, query);
+// Beam width for a query. Never beyond the graph: buffers are sized by it.
+uint32_t EffectiveEf(const HnswGraph& graph, uint32_t top_k, uint32_t ef) {
+  return std::min(
+      std::max(ef == 0 ? graph.params().ef_search_default : ef, top_k),
+      graph.node_count());
+}
 
+// Best `keep` nodes by `scorer`, best first. Scans small graphs, walks others.
+template <typename Scorer>
+std::vector<ScoredNode> SearchGraph(const HnswGraph& graph,
+                                    const Scorer& scorer, uint32_t keep,
+                                    uint32_t ef) {
+  std::vector<ScoredNode> out;
   if (graph.node_count() <= kBruteForceThreshold) {
-    auto found = BruteForceTopK(store, query, qnorm, top_k);
-    std::vector<std::pair<uint32_t, float>> out;
-    out.reserve(found.size());
-    for (const ScoredNode& sn : found) out.emplace_back(sn.id, sn.score);
+    TopKHeap heap(keep);
+    for (uint32_t node = 0; node < graph.node_count(); ++node) {
+      heap.Push(scorer(node), node);
+    }
+    for (const auto& e : heap.TakeSorted()) out.push_back({e.score, e.ordinal});
     return out;
   }
-
-  uint32_t ef = ef_search;
-  if (ef == 0) ef = graph.params().ef_search_default;
-  if (ef < top_k) ef = top_k;
-
-  const auto graph_neighbors = [&graph](uint32_t node, uint16_t layer) {
-    return graph.Neighbors(node, layer);
-  };
-
-  uint32_t ep = graph.entry_point();
-  const uint16_t top = graph.max_level();
-  for (uint16_t lc = top; lc > 0; --lc) {
-    auto nearest =
-        SearchLayer(store, query, qnorm, graph_neighbors, {ep}, /*ef=*/1, lc);
-    if (!nearest.empty()) ep = nearest.front().id;
+  SearchScratch& scratch = ThreadScratch();
+  SearchLayers(
+      scorer,
+      [&graph](uint32_t node, uint16_t layer) {
+        return graph.Neighbors(node, layer);
+      },
+      graph.node_count(), graph.entry_point(), graph.max_level(), ef, scratch);
+  out.reserve(std::min<size_t>(keep, scratch.pool.size()));
+  for (size_t i = 0; i < scratch.pool.size() && i < keep; ++i) {
+    out.push_back(scratch.pool[i]);
   }
-
-  auto found =
-      SearchLayer(store, query, qnorm, graph_neighbors, {ep}, ef, /*layer=*/0);
-  if (found.size() > top_k) found.resize(top_k);
-
-  std::vector<std::pair<uint32_t, float>> out;
-  out.reserve(found.size());
-  for (const ScoredNode& sn : found) out.emplace_back(sn.id, sn.score);
   return out;
 }
 
+// Adapts a packed-slot scorer to graph nodes.
+template <typename Scorer>
+struct NodeScorer {
+  const Scorer& scorer;
+  const uint32_t* slots;  // null: node i is slot i
+
+  uint32_t SlotOf(uint32_t node) const {
+    return slots == nullptr ? node : slots[node];
+  }
+  float operator()(uint32_t node) const { return scorer(SlotOf(node)); }
+  void Prefetch(uint32_t node) const { scorer.Prefetch(SlotOf(node)); }
+};
+
 class HnswIndex final : public VectorIndex {
  public:
+  // RowOrdinal(node) of `graph` indexes `rows`; `node_slots` is empty when
+  // node i is stored in slot i.
   HnswIndex(Metric metric, HnswGraph graph,
-            std::vector<std::vector<float>> vectors, std::vector<RowId> ids)
+            std::shared_ptr<const std::vector<Row>> rows,
+            std::shared_ptr<const CompactVectorStore> vectors,
+            std::vector<uint32_t> node_slots)
       : metric_(metric),
         graph_(std::move(graph)),
+        rows_(std::move(rows)),
         vectors_(std::move(vectors)),
-        ids_(std::move(ids)),
-        norms_(BuildNormCache(metric_, vectors_)) {}
+        node_slots_(std::move(node_slots)) {}
 
-  HnswIndex(Metric metric, HnswGraph graph,
-            std::shared_ptr<const CompactVectorStore> packed,
-            std::vector<uint32_t> node_slots, std::vector<RowId> ids,
-            std::vector<float> norms)
-      : metric_(metric),
-        graph_(std::move(graph)),
-        packed_(std::move(packed)),
-        node_slots_(std::move(node_slots)),
-        ids_(std::move(ids)),
-        norms_(std::move(norms)) {}
+  size_t size() const override { return graph_.node_count(); }
+  const HnswGraph* graph() const override { return &graph_; }
 
-  size_t size() const override {
-    return packed_ ? ids_.size() : vectors_.size();
+  std::vector<RowHit> SearchRows(VectorView query, uint32_t top_k,
+                                 uint32_t ef_search,
+                                 const RowMask* hidden) const override {
+    top_k = std::min(top_k, graph_.node_count());
+    if (top_k == 0) return {};
+    const PackedQuery prepared(metric_, *vectors_, query);
+    if (!prepared.ok()) return {};
+
+    uint32_t ef = EffectiveEf(graph_, top_k, ef_search);
+    std::vector<ScoredNode> nodes = Nearest(prepared, top_k, ef, hidden);
+    // Hidden nodes take up places in the beam. Widen it while they leave too
+    // few results.
+    while (hidden != nullptr && nodes.size() < top_k &&
+           ef < graph_.node_count()) {
+      ef = static_cast<uint32_t>(
+          std::min<uint64_t>(uint64_t{ef} * 4, graph_.node_count()));
+      nodes = Nearest(prepared, top_k, ef, hidden);
+    }
+
+    std::vector<RowHit> hits;
+    hits.reserve(nodes.size());
+    for (const ScoredNode& n : nodes) {
+      hits.push_back({graph_.RowOrdinal(n.id), n.score});
+    }
+    return hits;
   }
 
   std::vector<SearchHit> Search(VectorView query, uint32_t top_k,
                                 uint32_t ef_search) const override {
-    std::vector<std::pair<uint32_t, float>> nodes;
-    if (packed_) {
-      nodes = HnswSearchPacked(metric_, graph_, *packed_, node_slots_, norms_,
-                               query, top_k, ef_search);
-    } else {
-      nodes = HnswSearch(metric_, graph_, vectors_, norms_, query, top_k,
-                         ef_search);
-    }
     std::vector<SearchHit> hits;
-    hits.reserve(nodes.size());
-    for (const auto& [node, score] : nodes) {
-      hits.push_back({ids_[node], score});
+    for (const RowHit& hit : SearchRows(query, top_k, ef_search, nullptr)) {
+      hits.push_back({(*rows_)[hit.ordinal].id, hit.score});
     }
     return hits;
   }
 
  private:
+  std::vector<ScoredNode> Nearest(const PackedQuery& prepared, uint32_t top_k,
+                                  uint32_t ef, const RowMask* hidden) const {
+    // With a rounded query the order of near-ties is uncertain, so rescore a
+    // few more candidates than requested.
+    const uint32_t keep =
+        prepared.approximate() ? top_k + top_k / 2 + 8 : top_k;
+    const uint32_t* slots = node_slots_.empty() ? nullptr : node_slots_.data();
+    std::vector<ScoredNode> nodes = prepared.Visit([&](const auto& scorer) {
+      return SearchGraph(graph_, NodeScorer<std::decay_t<decltype(scorer)>>{
+                                     scorer, slots},
+                         hidden == nullptr ? keep : ef, ef);
+    });
+    if (hidden != nullptr) {
+      std::erase_if(nodes, [&](const ScoredNode& n) {
+        return hidden->Contains(graph_.RowOrdinal(n.id));
+      });
+      if (nodes.size() > keep) nodes.resize(keep);
+    }
+    if (prepared.approximate()) {
+      for (ScoredNode& n : nodes) {
+        n.score = prepared.Precise(slots == nullptr ? n.id : slots[n.id]);
+      }
+      std::sort(nodes.begin(), nodes.end(), hnsw_internal::Better);
+      if (nodes.size() > top_k) nodes.resize(top_k);
+    }
+    return nodes;
+  }
+
   Metric metric_;
   HnswGraph graph_;
-  std::vector<std::vector<float>> vectors_;
-  std::shared_ptr<const CompactVectorStore> packed_;
+  std::shared_ptr<const std::vector<Row>> rows_;
+  std::shared_ptr<const CompactVectorStore> vectors_;
   std::vector<uint32_t> node_slots_;
-  std::vector<RowId> ids_;
-  std::vector<float> norms_;
 };
+
+// Copies one float vector per node into a dense store. Null when dimensions
+// differ.
+std::shared_ptr<const CompactVectorStore> PackFloat32(
+    const std::vector<VectorView>& vectors) {
+  const size_t dim = vectors.empty() ? 1 : vectors[0].size();
+  std::vector<float> dense;
+  dense.reserve(vectors.size() * dim);
+  for (const VectorView& v : vectors) {
+    if (v.empty() || v.size() != dim) return nullptr;
+    dense.insert(dense.end(), v.begin(), v.end());
+  }
+  auto store = CompactVectorStore::Encode(VectorEncoding::kFloat32,
+                                          static_cast<uint32_t>(dim),
+                                          dense.data(), vectors.size());
+  if (!store.ok()) return nullptr;
+  return std::make_shared<CompactVectorStore>(std::move(store).value());
+}
+
+// Index over float vectors; vectors[i] belongs to row ordinals[i] of the rows
+// named by `ids`. Null when a graph cannot be built.
+std::unique_ptr<VectorIndex> BuildOver(Metric metric, const HnswParams& params,
+                                       uint64_t rng_seed,
+                                       const std::vector<VectorView>& vectors,
+                                       std::vector<uint32_t> ordinals,
+                                       std::vector<RowId> ids) {
+  auto store = PackFloat32(vectors);
+  if (store == nullptr) return nullptr;
+  auto built = HnswBuilder(metric, params, rng_seed)
+                   .Build(*store, std::move(ordinals));
+  if (!built.ok()) return nullptr;
+  auto rows = std::make_shared<std::vector<Row>>(ids.size());
+  for (size_t i = 0; i < ids.size(); ++i) (*rows)[i].id = std::move(ids[i]);
+  return std::make_unique<HnswIndex>(metric, std::move(built).value(),
+                                     std::move(rows), std::move(store),
+                                     std::vector<uint32_t>{});
+}
 
 }  // namespace
 
-std::unique_ptr<VectorIndex> BuildHnswIndexFromGraph(
-    Metric metric, HnswGraph graph, std::vector<std::vector<float>> vectors,
-    std::vector<RowId> ids) {
-  return std::make_unique<HnswIndex>(metric, std::move(graph),
-                                      std::move(vectors), std::move(ids));
+std::unique_ptr<VectorIndex> LoadHnswIndexFromGraph(
+    Metric metric, HnswGraph graph,
+    std::shared_ptr<const std::vector<Row>> rows,
+    std::shared_ptr<const CompactVectorStore> packed,
+    std::shared_ptr<const std::vector<uint32_t>> live_slots) {
+  if (rows == nullptr) return nullptr;
+  const uint32_t n = graph.node_count();
+  if (packed == nullptr || live_slots == nullptr) {
+    // Unpacked rows: gather the vectors into a dense store, node by node.
+    std::vector<VectorView> vectors;
+    vectors.reserve(n);
+    for (uint32_t node = 0; node < n; ++node) {
+      const uint32_t ord = graph.RowOrdinal(node);
+      if (ord >= rows->size()) return nullptr;
+      const Row& row = (*rows)[ord];
+      if (row.tombstone || row.vector.empty()) return nullptr;
+      vectors.emplace_back(row.vector);
+    }
+    auto store = PackFloat32(vectors);
+    if (store == nullptr) return nullptr;
+    return std::make_unique<HnswIndex>(metric, std::move(graph),
+                                       std::move(rows), std::move(store),
+                                       std::vector<uint32_t>{});
+  }
+
+  std::vector<uint32_t> node_slots(n);
+  bool identity = true;
+  for (uint32_t node = 0; node < n; ++node) {
+    const uint32_t ord = graph.RowOrdinal(node);
+    if (ord >= rows->size() || ord >= live_slots->size()) return nullptr;
+    const uint32_t slot = (*live_slots)[ord];
+    if ((*rows)[ord].tombstone || slot == kNoSlot || slot >= packed->size()) {
+      return nullptr;
+    }
+    node_slots[node] = slot;
+    identity = identity && slot == node;
+  }
+  if (identity) node_slots = {};
+  return std::make_unique<HnswIndex>(metric, std::move(graph), std::move(rows),
+                                     std::move(packed), std::move(node_slots));
 }
 
 std::unique_ptr<VectorIndex> LoadHnswIndexFromGraph(
-    Metric metric, HnswGraph graph, const std::vector<Row>& rows,
-    std::shared_ptr<const CompactVectorStore> packed,
-    std::shared_ptr<const std::vector<uint32_t>> live_slots) {
-  const uint32_t n = graph.node_count();
-  if (n == 0) {
-    return BuildHnswIndexFromGraph(metric, std::move(graph), {}, {});
-  }
-
-  if (packed && live_slots) {
-    std::vector<uint32_t> node_slots;
-    std::vector<RowId> ids;
-    node_slots.reserve(n);
-    ids.reserve(n);
-    std::vector<float> norms;
-    if (metric == Metric::kCosine) norms.reserve(n);
-    thread_local std::vector<float> scratch;
-    scratch.resize(packed->dimension());
-    for (uint32_t node = 0; node < n; ++node) {
-      const uint32_t ord = graph.RowOrdinal(node);
-      if (ord >= rows.size() || ord >= live_slots->size()) return nullptr;
-      const Row& row = rows[ord];
-      if (row.tombstone) return nullptr;
-      const uint32_t slot = (*live_slots)[ord];
-      if (slot == 0xFFFFFFFFu) return nullptr;
-      node_slots.push_back(slot);
-      ids.push_back(row.id);
-      if (metric == Metric::kCosine) {
-        if (!packed->Decode(slot, scratch).ok()) return nullptr;
-        float n2 = 0.0f;
-        for (float x : scratch) n2 += x * x;
-        norms.push_back(std::sqrt(n2));
-      }
-    }
-    return std::make_unique<HnswIndex>(metric, std::move(graph),
-                                       std::move(packed), std::move(node_slots),
-                                       std::move(ids), std::move(norms));
-  }
-
-  std::vector<std::vector<float>> vectors;
-  std::vector<RowId> ids;
-  vectors.reserve(n);
-  ids.reserve(n);
-  for (uint32_t node = 0; node < n; ++node) {
-    const uint32_t ord = graph.RowOrdinal(node);
-    if (ord >= rows.size()) return nullptr;
-    const Row& row = rows[ord];
-    if (row.tombstone || row.vector.empty()) return nullptr;
-    vectors.emplace_back(row.vector.begin(), row.vector.end());
-    ids.push_back(row.id);
-  }
-  return BuildHnswIndexFromGraph(metric, std::move(graph), std::move(vectors),
-                                  std::move(ids));
+    Metric metric, HnswGraph graph, const std::vector<Row>& rows) {
+  return LoadHnswIndexFromGraph(metric, std::move(graph),
+                                std::make_shared<std::vector<Row>>(rows));
 }
 
 std::vector<std::pair<uint32_t, float>> HnswSearch(
@@ -199,55 +258,15 @@ std::vector<std::pair<uint32_t, float>> HnswSearch(
     uint32_t ef_search) {
   if (graph.node_count() == 0 || top_k == 0 || query.empty()) return {};
   if (vectors.size() != graph.node_count()) return {};
-  if (graph.entry_point() == HnswGraph::kNoEntry) return {};
-  if (metric == Metric::kCosine && !norms.empty() &&
-      norms.size() != vectors.size()) {
-    return {};
-  }
+  if (metric == Metric::kCosine && norms.size() != vectors.size()) return {};
+  top_k = std::min(top_k, graph.node_count());
 
-  const VectorStore store{&vectors,
-                          nullptr,
-                          nullptr,
-                          metric == Metric::kCosine && !norms.empty() ? &norms
-                                                                      : nullptr,
-                          metric,
-                          graph.node_count()};
-  const float qnorm = QueryNorm(metric, query);
-
-  if (graph.node_count() <= kBruteForceThreshold) {
-    auto found = BruteForceTopK(store, query, qnorm, top_k);
-    std::vector<std::pair<uint32_t, float>> out;
-    out.reserve(found.size());
-    for (const ScoredNode& sn : found) {
-      out.emplace_back(sn.id, sn.score);
-    }
-    return out;
-  }
-
-  uint32_t ef = ef_search;
-  if (ef == 0) ef = graph.params().ef_search_default;
-  if (ef < top_k) ef = top_k;
-
-  const auto graph_neighbors = [&graph](uint32_t node, uint16_t layer) {
-    return graph.Neighbors(node, layer);
-  };
-
-  uint32_t ep = graph.entry_point();
-  const uint16_t top = graph.max_level();
-  for (uint16_t lc = top; lc > 0; --lc) {
-    auto nearest =
-        SearchLayer(store, query, qnorm, graph_neighbors, {ep}, /*ef=*/1, lc);
-    if (!nearest.empty()) ep = nearest.front().id;
-  }
-
-  auto found =
-      SearchLayer(store, query, qnorm, graph_neighbors, {ep}, ef, /*layer=*/0);
-  if (found.size() > top_k) found.resize(top_k);
-
+  const RowVectorScorer scorer{metric, vectors, norms, query,
+                               QueryNorm(metric, query)};
   std::vector<std::pair<uint32_t, float>> out;
-  out.reserve(found.size());
-  for (const ScoredNode& sn : found) {
-    out.emplace_back(sn.id, sn.score);
+  for (const ScoredNode& n : SearchGraph(
+           graph, scorer, top_k, EffectiveEf(graph, top_k, ef_search))) {
+    out.emplace_back(n.id, n.score);
   }
   return out;
 }
@@ -256,49 +275,41 @@ std::vector<std::pair<uint32_t, float>> HnswSearch(
     Metric metric, const HnswGraph& graph,
     const std::vector<std::vector<float>>& vectors, VectorView query,
     uint32_t top_k, uint32_t ef_search) {
-  const std::vector<float> norms =
-      metric == Metric::kCosine ? BuildNormCache(metric, vectors)
-                                  : std::vector<float>{};
-  return HnswSearch(metric, graph, vectors, norms, query, top_k, ef_search);
+  return HnswSearch(metric, graph, vectors, BuildNormCache(metric, vectors),
+                    query, top_k, ef_search);
 }
 
 std::unique_ptr<VectorIndex> BuildHnswIndex(Metric metric, HnswParams params,
                                             std::vector<IndexEntry> entries,
                                             uint64_t rng_seed) {
-  std::vector<std::vector<float>> vectors;
   std::vector<RowId> ids;
-  vectors.reserve(entries.size());
-  ids.reserve(entries.size());
-  for (auto& e : entries) {
+  std::vector<VectorView> vectors;
+  std::vector<uint32_t> ordinals;
+  for (IndexEntry& e : entries) {
+    ordinals.push_back(static_cast<uint32_t>(ids.size()));
     ids.push_back(std::move(e.id));
-    vectors.emplace_back(e.vector.begin(), e.vector.end());
+    vectors.push_back(e.vector);
   }
-
-  if (vectors.empty()) {
-    return std::make_unique<HnswIndex>(metric, HnswGraph(params),
-                                       std::vector<std::vector<float>>{},
-                                       std::vector<RowId>{});
-  }
-
-  HnswBuilder builder(metric, params, rng_seed);
-  auto built = builder.Build(vectors);
-  if (!built.ok()) {
-    return nullptr;
-  }
-  return std::make_unique<HnswIndex>(metric, std::move(built).value(),
-                                     std::move(vectors), std::move(ids));
+  return BuildOver(metric, params, rng_seed, vectors, std::move(ordinals),
+                   std::move(ids));
 }
 
 std::unique_ptr<VectorIndex> RebuildHnswFromLiveRows(
     Metric metric, HnswParams params, const std::vector<Row>& rows,
     uint64_t rng_seed) {
-  std::vector<IndexEntry> entries;
-  entries.reserve(rows.size());
+  std::vector<RowId> ids;
+  std::vector<VectorView> vectors;
+  std::vector<uint32_t> ordinals;
+  ids.reserve(rows.size());
   for (const Row& row : rows) {
-    if (row.tombstone || row.vector.empty()) continue;
-    entries.push_back({row.id, row.vector});
+    if (!row.tombstone && !row.vector.empty()) {
+      ordinals.push_back(static_cast<uint32_t>(ids.size()));
+      vectors.push_back(row.vector);
+    }
+    ids.push_back(row.id);
   }
-  return BuildHnswIndex(metric, params, std::move(entries), rng_seed);
+  return BuildOver(metric, params, rng_seed, vectors, std::move(ordinals),
+                   std::move(ids));
 }
 
 }  // namespace aster

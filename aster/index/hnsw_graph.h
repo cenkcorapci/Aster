@@ -4,9 +4,12 @@
 
 #if ASTER_ENABLE_HNSW
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "aster/core/status.h"
@@ -76,10 +79,46 @@ inline constexpr HnswParams HnswParamsFromAccuracyProfile(
 
 inline uint32_t HnswLayer0MaxDegree(const HnswParams& p) { return 2u * p.m; }
 
+// View of one node's neighbors on one layer. Valid until the graph changes.
+class NeighborList {
+ public:
+  using value_type = uint32_t;
+  using const_iterator = const uint32_t*;
+  using iterator = const_iterator;
+
+  NeighborList() = default;
+  NeighborList(const uint32_t* data, uint32_t size) : data_(data), size_(size) {}
+
+  const uint32_t* begin() const { return data_; }
+  const uint32_t* end() const { return data_ + size_; }
+  const uint32_t* data() const { return data_; }
+  size_t size() const { return size_; }
+  bool empty() const { return size_ == 0; }
+  uint32_t operator[](size_t i) const { return data_[i]; }
+
+  operator std::vector<uint32_t>() const { return {begin(), end()}; }
+  friend bool operator==(const NeighborList& a, const NeighborList& b) {
+    return std::equal(a.begin(), a.end(), b.begin(), b.end());
+  }
+  friend bool operator==(const NeighborList& a,
+                         const std::vector<uint32_t>& b) {
+    return std::equal(a.begin(), a.end(), b.begin(), b.end());
+  }
+
+ private:
+  const uint32_t* data_ = nullptr;
+  uint32_t size_ = 0;
+};
+
 // Immutable per-segment HNSW adjacency (topology only). Vectors live in the
 // sibling SSTable; `RowOrdinal(i)` maps graph node i to a live-row slot.
 // On-disk layout: docs/hnsw-format.md. Insert/build: hnsw_build.h;
 // search: hnsw_search.h.
+//
+// All neighbor lists live in one array as [degree, id, id, ...] records, so
+// expanding a node touches one or two cache lines and never allocates. Graphs
+// from Load() and HnswBuilder store layer-0 records back to back; the first
+// AddNode/SetNeighbors spreads them out to their maximum degree.
 class HnswGraph {
  public:
   static constexpr uint32_t kNoEntry = 0xFFFFFFFFu;
@@ -88,6 +127,7 @@ class HnswGraph {
   static constexpr uint16_t kFormatVersion = 1;
   static constexpr uint16_t kHeaderBytes = 64;
   static constexpr uint16_t kFooterBytes = 16;
+  static constexpr uint32_t kMaxNodes = 50'000'000u;
 
   HnswGraph() = default;
   explicit HnswGraph(HnswParams params);
@@ -102,7 +142,27 @@ class HnswGraph {
 
   uint8_t NodeLevel(uint32_t node) const;
   uint32_t RowOrdinal(uint32_t node) const;
-  const std::vector<uint32_t>& Neighbors(uint32_t node, uint16_t layer) const;
+  // Requires layer <= NodeLevel(node).
+  NeighborList Neighbors(uint32_t node, uint16_t layer) const {
+    const uint32_t* record =
+        layer == 0 ? links_.data() + layer0_[node]
+                   : upper_links_.data() + upper_[node] +
+                         static_cast<size_t>(layer - 1) * (params_.m + 1);
+    return {record + 1, record[0]};
+  }
+  void PrefetchNeighbors(uint32_t node) const {
+    __builtin_prefetch(links_.data() + layer0_[node]);
+  }
+
+  // Heap bytes held by the graph.
+  size_t MemoryUsage() const;
+
+  // Frees the layer-0 lists, the bulk of the graph, keeping everything needed
+  // to descend to layer 0. Neighbors(node, 0) must not be called afterwards.
+  void ReleaseLayer0() {
+    links_ = {};
+    layer0_ = {};
+  }
 
   // Append a node present on layers 0..level (inclusive). Returns node index.
   Result<uint32_t> AddNode(uint32_t row_ordinal, uint8_t level);
@@ -123,17 +183,71 @@ class HnswGraph {
   static Result<HnswGraph> Load(std::string_view bytes);
   static Result<HnswGraph> LoadFromFile(const std::string& path);
 
+  // Adjacency produced by a builder: node i's layer-L list has
+  // degree(i, L) ids starting at ids(i, L).
+  template <typename DegreeFn, typename IdsFn>
+  static HnswGraph FromAdjacency(HnswParams params,
+                                 std::vector<uint8_t> levels,
+                                 std::vector<uint32_t> row_ordinals,
+                                 uint32_t entry_point, DegreeFn&& degree,
+                                 IdsFn&& ids) {
+    HnswGraph g(params);
+    g.compact_ = true;
+    const uint32_t n = static_cast<uint32_t>(levels.size());
+    g.levels_ = std::move(levels);
+    g.row_ordinals_ = std::move(row_ordinals);
+    g.entry_point_ = n == 0 ? kNoEntry : entry_point;
+    size_t total = n;
+    for (uint32_t i = 0; i < n; ++i) {
+      total += degree(i, 0);
+      g.max_level_ = std::max<uint16_t>(g.max_level_, g.levels_[i]);
+    }
+    g.links_.reserve(total);
+    g.layer0_.reserve(n);
+    g.upper_.reserve(n);
+    for (uint32_t i = 0; i < n; ++i) {
+      g.BeginNode(g.levels_[i]);
+      g.layer0_.push_back(static_cast<uint32_t>(g.links_.size()));
+      const uint32_t d = degree(i, 0);
+      const uint32_t* p = ids(i, 0);
+      g.links_.push_back(d);
+      g.links_.insert(g.links_.end(), p, p + d);
+      for (uint16_t layer = 1; layer <= g.levels_[i]; ++layer) {
+        uint32_t* record = g.UpperRecord(i, layer);
+        record[0] = degree(i, layer);
+        const uint32_t* q = ids(i, layer);
+        std::copy(q, q + record[0], record + 1);
+      }
+    }
+    return g;
+  }
+
  private:
   uint32_t MaxDegreeForLayer(uint16_t layer) const;
+  // Reserves zero-degree upper-layer records for the next node.
+  void BeginNode(uint8_t level) {
+    upper_.push_back(static_cast<uint32_t>(upper_links_.size()));
+    upper_links_.resize(upper_links_.size() +
+                        static_cast<size_t>(level) * (params_.m + 1));
+  }
+  uint32_t* UpperRecord(uint32_t node, uint16_t layer) {
+    return upper_links_.data() + upper_[node] +
+           static_cast<size_t>(layer - 1) * (params_.m + 1);
+  }
+  // Gives every layer-0 record room for the maximum degree.
+  void MakeMutable();
 
   HnswParams params_;
   uint64_t segment_id_ = 0;
   uint32_t entry_point_ = kNoEntry;
   uint16_t max_level_ = 0;
+  bool compact_ = false;  // layer-0 records are packed without spare slots
   std::vector<uint8_t> levels_;
   std::vector<uint32_t> row_ordinals_;
-  // neighbors_[layer][node] — empty when node.level < layer.
-  std::vector<std::vector<std::vector<uint32_t>>> neighbors_;
+  std::vector<uint32_t> links_;        // layer-0 records
+  std::vector<uint32_t> layer0_;       // node -> record offset in links_
+  std::vector<uint32_t> upper_links_;  // records of layers >= 1, m + 1 apart
+  std::vector<uint32_t> upper_;        // node -> its layer-1 record
 };
 
 }  // namespace aster

@@ -161,6 +161,24 @@ std::string MakeEtag(const std::string& data) {
   return os.str();
 }
 
+// accept() on a listening socket is not woken by shutdown() on Darwin.
+// A short self-connect unblocks it without closing the descriptor out from
+// under the serve thread, which would race a concurrent accept().
+void WakeListenSocket(const std::string& host, uint16_t port) {
+  if (port == 0) return;
+  std::string dest = host;
+  if (dest.empty() || dest == "0.0.0.0") dest = "127.0.0.1";
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return;
+  sockaddr_in addr {};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(port);
+  if (::inet_pton(AF_INET, dest.c_str(), &addr.sin_addr) == 1) {
+    ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+  }
+  ::close(fd);
+}
+
 }  // namespace
 
 FakeS3Server::FakeS3Server(Options options) : options_(std::move(options)) {}
@@ -222,20 +240,29 @@ Status FakeS3Server::Start() {
 
 void FakeS3Server::Stop() {
   stop_.store(true);
+  // ServeLoop snapshots listen_fd_, so Stop must not write that member until
+  // the serve thread has joined. The self-connect wakes a blocked accept().
+  if (thread_.joinable()) {
+    WakeListenSocket(options_.host, bound_port_);
+    thread_.join();
+  }
   if (listen_fd_ >= 0) {
-    ::shutdown(listen_fd_, SHUT_RDWR);
     ::close(listen_fd_);
     listen_fd_ = -1;
   }
-  if (thread_.joinable()) thread_.join();
 }
 
 void FakeS3Server::ServeLoop() {
-  while (!stop_.load() && listen_fd_ >= 0) {
-    const int fd = ::accept(listen_fd_, nullptr, nullptr);
+  const int listen_fd = listen_fd_;
+  while (!stop_.load() && listen_fd >= 0) {
+    const int fd = ::accept(listen_fd, nullptr, nullptr);
     if (fd < 0) {
       if (stop_.load()) break;
       continue;
+    }
+    if (stop_.load()) {
+      ::close(fd);
+      break;
     }
     HandleClient(fd);
   }

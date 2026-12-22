@@ -345,7 +345,7 @@ live rows. Strategies, in order of implementation:
 | Strategy | How | When |
 | --- | --- | --- |
 | **Rebuild** (M2 default) | Build a fresh graph from scratch over merged rows | Always correct; cost `O(N log N)`; done off the hot path, so throughput not latency |
-| **Insert-into-largest** | Reuse the largest input graph; insert the other inputs' live rows into it (standard HNSW inserts on the *private, not-yet-published* copy) | When one input dominates (e.g. L2 + small L0s). Lucene uses this trick for segment merges. Caveat: the reused graph keeps deleted nodes as traversal ghosts until the next rebuild, so track a staleness debt counter and force rebuild when it exceeds a threshold |
+| **Insert-into-largest** | Reuse the largest input graph; unlink rows that are gone, then insert the other inputs' live rows (standard HNSW inserts on the *private, not-yet-published* copy) | When one input dominates (e.g. L2 + small L0s). Lucene uses this trick for segment merges. Off by default (`hnsw_compaction_insert_into_largest`). When more than `hnsw_compaction_staleness_debt_threshold` of that graph's nodes are gone (default 0.3), compaction rebuilds from the live rows instead |
 | **Connectivity-aware relayout** | During rebuild, order nodes by graph traversal locality (BFS from entry point) so adjacent nodes share pages | HDD/S3 tiers; turns random I/O into ~sequential (section 10.3) |
 
 Compaction is atomic from the searcher's view: the new segment (rows +
