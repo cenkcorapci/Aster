@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <utility>
@@ -99,8 +100,13 @@ TEST(ExactIndex, PackedInt8ScoresMatchIndividualScoring) {
   EXPECT_EQ(hits[2].id, "one");
   for (const auto& hit : hits) {
     const size_t slot = hit.id == "zero" ? 0 : (hit.id == "one" ? 1 : 2);
-    EXPECT_FLOAT_EQ(hit.score, ScorePacked(Metric::kL2, VectorEncoding::kInt8Sq,
-                                          dim, query, packed->PackedAt(slot)));
+    const float reference =
+        ScorePacked(Metric::kL2, VectorEncoding::kInt8Sq, dim, query,
+                    packed->PackedAt(slot));
+    // Search scores come from the float int8 kernel. ScorePacked sums the
+    // same L2 in double, so Linux builds differ by a few float ULPs.
+    EXPECT_NEAR(hit.score, reference,
+                1e-5f * std::max(1.0f, std::fabs(reference)));
   }
 }
 

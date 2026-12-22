@@ -44,6 +44,9 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   not fail the install.
 - Load the pinned Qdrant image into kind before the comparison harness
   deploys Qdrant.
+- Compare packed int8 search scores with the double-precision reference
+  within float rounding, so the Linux unit and edge jobs accept the kernel
+  result.
 
 ## [1.0.3] - 2026-11-20
 
