@@ -1,4 +1,4 @@
-package io.github.cenkcorapci.aster;
+package dev.asterdb;
 
 /** A request that failed. */
 public final class AsterException extends RuntimeException {

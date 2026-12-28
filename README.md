@@ -1,80 +1,176 @@
 # Aster
 
+**Vector search engineered for limited resources.**
+
 [![CI](https://github.com/cenkcorapci/Aster/actions/workflows/ci.yml/badge.svg)](https://github.com/cenkcorapci/Aster/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/cenkcorapci/Aster)](https://github.com/cenkcorapci/Aster/releases/latest)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
-**Aster is a CPU-first vector database for local applications and embedded
-systems.** Run it as a single-node HTTP service or embed the C++ engine next
-to your application.
+Aster is a CPU-first vector database built in C++ for embedded applications,
+self-hosted services and resource-constrained infrastructure. It combines durable
+LSM storage, segmented HNSW search, compact vector representations and
+memory-mapped immutable segments.
 
-- **Durable storage:** a write-ahead log and immutable SSTable segments, with
-  compaction and recovery.
-- **Search:** exact scans and per-segment HNSW; segments remain searchable
-  while their approximate indexes build.
-- **Memory choices:** float32, float16, int8 and binary vector encodings;
-  sealed vectors can be memory-mapped instead of copied onto the heap.
-- **Deployment:** Linux and macOS, with server, edge and tiny build profiles.
+[Quick start](#quick-start) · [Performance](#performance-at-a-glance) ·
+[Architecture](#architecture) · [Status](#feature-status) ·
+[Documentation](#documentation)
 
-**Status:** single-node and embedded use are the current focus. Replication
-and gossip components exist, but a production multi-node cluster is not yet
-available. See the
-[development plan](docs/development-plan.md) for milestones.
-
-[Get started](#choose-an-installation) · [Benchmark results](#benchmark-results) ·
-[Embed in C++](#embed-aster-in-c) · [Documentation](#documentation-map) ·
-[Blog and charts](https://cenkcorapci.com/post/building-aster-a-practical-vector-database/)
-
-## Benchmark results
-
-The tables below are **single-node exhaustive scans of quantized vectors**,
-not an ANN, HTTP, or production-capacity benchmark. They were measured on an
-Apple M4 with 32 GiB RAM: optimized build, synthetic normalized
-384-dimensional vectors, L2, `int8_sq`, cold mmap, WAL sync disabled, and
-HNSW background building disabled. Each run performed 30 sequential top-10
-searches after reopen, including the first query.
-
-The 1.0.3 comparison used macOS 26.7.3. 1.1.0 was measured against a
-separate optimized build of tag `v1.0.3` on the same host. The 50,000-vector
-pair was also repeated in reverse order.
-
-| Vectors | 1.0.3 p50 (ms) | 1.1.0 p50 (ms) | 1.0.3 searches/sec | 1.1.0 searches/sec |
-| ---: | ---: | ---: | ---: | ---: |
-| 50,000 | 3.838 | 0.222 | 259.1 | 4336.0 |
-| 50,000, reverse order | 3.833 | 0.216 | 259.6 | 4430.1 |
-| 100,000 | 7.749 | 0.413 | 128.8 | 2365.6 |
-| 1,000,000, reverse order | 22.064 | 3.624 | 45.4 | 272.3 |
-
-Peak process RSS on the reverse-order runs was 133.8 MiB versus 121.7 MiB at
-50,000 vectors, and 967.8 MiB versus 676.7 MiB at 1,000,000. The earlier
-[`v1.0.3`](https://github.com/cenkcorapci/Aster/releases/tag/v1.0.3) table,
-including sizes that were not re-run here, is kept in
-[RAM efficiency notes](docs/ram-efficiency.md).
-
-These are rough observations on a shared, non-isolated host; 30 queries are
-too few for reliable tail-latency estimates. On the server profile, an exact
-scan uses up to eight workers once the packed payload is at least 8 MiB,
-trading CPU concurrency for latency. Peak RSS is the whole-process
-high-water mark during loading and search, including resident mapped pages;
-it is not steady-state or anonymous memory. The harness did not measure
-recall. HNSW recall and load times against 1.0.3 are in the same notes.
-See the [interactive charts and methodology](https://cenkcorapci.com/post/building-aster-a-practical-vector-database/)
-for the earlier 1.0.3 charts.
-
-To reproduce a size, run the benchmark in a **disposable directory**. It
-deletes data under `--root`; large runs require several GiB of RAM and disk.
+## Quick start
 
 ```bash
-bazel build -c opt //aster/bench:ram_stress_bench
-bench_dir="$(mktemp -d)"
-nice -n 10 bazel-bin/aster/bench/ram_stress_bench \
-  --single-only --single-n 10000000 --dim 384 --encoding int8_sq \
-  --searches 30 --root "$bench_dir/data"
+docker run -d --name aster -p 127.0.0.1:8080:8080 -v aster-data:/data \
+  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:1.2.0 \
+  serve --host 0.0.0.0 --port 8080
 ```
 
-For comparison workloads and additional harnesses, see [Run benchmarks](#run-benchmarks).
+Create a three-dimensional cosine collection, write one document, and search
+it:
 
-## Choose an installation
+```bash
+curl -X PUT http://localhost:8080/v1/collections/docs \
+  -H 'Content-Type: application/json' \
+  -d '{"dimension":3,"metric":"cosine"}'
+
+curl -X PUT http://localhost:8080/v1/collections/docs/docs/getting-started \
+  -H 'Content-Type: application/json' \
+  -d '{"vector":[0.1,0.2,0.3],"metadata":"hello"}'
+
+curl -X POST http://localhost:8080/v1/collections/docs/search \
+  -H 'Content-Type: application/json' \
+  -d '{"vector":[0.1,0.2,0.3],"top_k":5}'
+```
+
+Load many rows with one request to `POST /v1/collections/docs/docs`. The
+[HTTP API tutorial](docs/tutorials/http-api.md) covers it and every other endpoint.
+
+Clients for Python, JavaScript/TypeScript, Rust, Go, Java, Scala and C++ are in
+[`clients/`](clients/README.md), with an example each in the
+[client tutorial](docs/tutorials/client-libraries.md).
+
+Other ways to run it: [install from source](#install), [embed it in C++](#embed-aster-in-c).
+
+## Why Aster
+
+- **Small footprint.** Sealed vectors are memory-mapped, not copied to the heap,
+  and can be stored as float32, float16, int8 or binary.
+- **Durable.** With a data directory, writes go to a write-ahead log, then to immutable
+  segments with compaction and crash recovery.
+- **Searchable while indexing.** New segments answer exact scans until their HNSW
+  graph is built.
+- **One engine, two shapes.** The same C++ core runs as an HTTP service or inside
+  your process, on Linux and macOS, x86-64 and arm64.
+
+Single-node and embedded use are the focus. Aster does not offer a production
+multi-node cluster; the [status table](#feature-status) says what is missing.
+
+## Performance at a glance
+
+Aster 1.2.0 on an Apple M4 laptop, medians of three runs, recall@10 against exact
+ground truth:
+
+- **10,937 searches/s over HTTP** at recall 0.956 with 16 clients, on 4 cores and
+  2 GiB. Qdrant 1.16.3 reached 4,128 under the same limits
+  (GloVe, 100,000 × 100).
+- **96 MiB of memory** at the end of that run, page cache included. Qdrant held
+  286 MiB.
+- **8.0 times the throughput of Aster 1.1.0** on 768 dimensions: 8,266 against
+  1,028 searches/s with 16 clients (synthetic, 30,000 vectors).
+
+These are short runs on a laptop that was doing other work, so the
+[full tables](docs/benchmarks/results.md) show the range next to every median.
+
+## Benchmarks and losses
+
+| Question | Result |
+| --- | --- |
+| HTTP, GloVe 100k, recall ≥ 0.95, 16 clients | **Aster** 10,937/s, Qdrant 4,128/s |
+| HTTP, 768 dimensions, recall ≥ 0.95, 16 clients | **Qdrant** 10,605/s, Aster 8,266/s |
+| HTTP, 768 dimensions, recall ≥ 0.95, 1 client | **Aster** 4,564/s, Qdrant 2,567/s |
+| One core and 1 GiB, GloVe 100k, 8 clients | **Aster** 3,623/s, Qdrant 1,292/s |
+| Time until 100k GloVe rows are searchable by index | **Aster** 10.6 s, Qdrant 19.9 s |
+| In-process index build, GloVe 100k | **Faiss** 6.4 s, Aster 16.3 s |
+| In-process search, GloVe 100k, against Aster 1.1.0 | No measurable gain; ranges overlap |
+| Recall 0.99 on GloVe with `ef` up to 512 | Not reached by any engine |
+
+Not measured yet: more than 100,000 vectors in this suite, data larger than RAM,
+many collections, sustained load, x86, and Milvus at equal recall.
+
+[All results](docs/benchmarks/results.md) ·
+[Methodology](docs/benchmarks/methodology.md) ·
+[Raw result files](docs/benchmarks/results) ·
+[Reproduce them](docs/benchmarks/reproducing.md)
+
+```bash
+make bench-smoke      # Aster vs Qdrant, about a minute; needs Docker
+```
+
+<details>
+<summary>Other benchmark harnesses</summary>
+
+| Workflow | Command | Purpose |
+| --- | --- | --- |
+| Local kind soak | `make bench-local` | Mixed write/update/search on local disk |
+| MinIO soak | `make bench-minio` | Same workload with MinIO object storage |
+| Multi-tenant | `make bench-multitenant-smoke` | Catalog quotas across dimensions and sizes |
+| Elastic scale | `make bench-scale` | Scale/rebalance workload with local and MinIO backends |
+| Milvus comparison | `make bench-vs-milvus-smoke` | Aster vs Milvus, deterministic 2k smoke corpus |
+| Qdrant comparison | `make bench-vs-qdrant-smoke` | Aster vs Qdrant, deterministic 2k smoke corpus |
+| Full comparison target | `make bench-vs-qdrant` | 100M × 2048 target, automatically scaled to host RAM |
+
+The two kind comparisons are historical smoke runs that measure agreement between
+approximate indexes, not recall: [Milvus](docs/bench-vs-milvus.md),
+[Qdrant](docs/bench-vs-qdrant.md). Exact-scan and memory measurements are in
+[RAM efficiency](docs/ram-efficiency.md).
+
+</details>
+
+## Architecture
+
+```mermaid
+flowchart LR
+  app["Your process (C++)"] --> db
+  http["HTTP API"] --> cat["Catalog: collections, limits"]
+  rpc["Thrift RPC"] --> cat
+  cat --> db["aster::Db"]
+  db --> wal["Write-ahead log"]
+  db --> mem["Memtable, exact scan"]
+  mem -- flush --> seg["Immutable segments, memory-mapped"]
+  seg -- compaction --> seg
+  seg --> hnsw["HNSW graph per segment, built in background"]
+  db -. "library code, not in the server" .-> dist["Gossip, hash ring, replication"]
+```
+
+Solid lines are what `aster serve` and `aster serve-rpc` run today. Read more in
+[design](docs/design.md), [indexing](docs/indexing.md) and
+[vector encodings](docs/vector-encoding.md).
+
+## Use cases
+
+- **Semantic search or retrieval on one small server**, where memory is the limit.
+- **Vector search inside a C++ application**, without a separate service.
+- **Edge devices**, with the edge and tiny build profiles.
+
+Choose something else if you need automatic failover, horizontal scaling, GPU
+search or rich metadata filtering. Aster filters by tags only.
+
+## Feature status
+
+| Feature | Status |
+| --- | --- |
+| Write-ahead log, segments, compaction, recovery | Available |
+| Exact and HNSW search; cosine, L2, dot | Available |
+| float32, float16, int8, binary encodings | Available |
+| Tag filters | Available |
+| HTTP API: concurrent, keep-alive, batch writes, Prometheus metrics | Available |
+| HTTP clients in seven languages | Available; Thrift transport planned |
+| One API key per server | Available; no per-user keys or roles |
+| TLS on HTTP | Not available; terminate it in a proxy |
+| Object storage tiers | Engine code only, not reachable from `aster serve` |
+| Replication, sharding, failover | Components exist; no production cluster |
+
+Milestones are in the [development plan](docs/development-plan.md).
+
+## Install
 
 ### One-line source install
 
@@ -103,21 +199,6 @@ curl -fsSL https://raw.githubusercontent.com/cenkcorapci/Aster/main/scripts/inst
   PREFIX="$HOME/.aster" ASTER_REF=main sh
 ```
 
-### Docker
-
-Run the published image with a named volume for durable data:
-
-```bash
-docker run -d --name aster -p 127.0.0.1:8080:8080 -v aster-data:/data \
-  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:1.1.0 \
-  serve --host 0.0.0.0 --port 8080
-
-curl http://localhost:8080/health
-```
-
-The container exposes the server only on the Docker host. Use a reverse proxy,
-network policy, and an API key before exposing it beyond a trusted network.
-
 ### Build from source
 
 For development, install [Bazelisk](https://github.com/bazelbuild/bazelisk)
@@ -133,38 +214,6 @@ bazel build -c opt //aster/cli:aster
 
 Use `-c opt` for production and benchmark runs. Debug builds intentionally
 trade speed for diagnostics.
-
-## Run your first collection
-
-Start a local HTTP server. `--data-dir` enables durable WAL and SSTable
-storage; use a writable directory that is backed up according to your
-operational policy.
-
-```bash
-aster serve --data-dir "$HOME/.local/share/aster" --port 8080
-```
-
-Create a three-dimensional cosine collection, write one document, and search
-it:
-
-```bash
-curl -X PUT http://localhost:8080/v1/collections/docs \
-  -H 'Content-Type: application/json' \
-  -d '{"dimension":3,"metric":"cosine"}'
-
-curl -X PUT http://localhost:8080/v1/collections/docs/docs/getting-started \
-  -H 'Content-Type: application/json' \
-  -d '{"vector":[0.1,0.2,0.3],"metadata":"hello"}'
-
-curl -X POST http://localhost:8080/v1/collections/docs/search \
-  -H 'Content-Type: application/json' \
-  -d '{"vector":[0.1,0.2,0.3],"top_k":5}'
-```
-
-The HTTP API supports collection management, upserts, reads, deletes, search,
-flush/compaction operations, health, statistics, and Prometheus metrics. Read
-the [HTTP API tutorial](docs/tutorials/http-api.md) before integrating a
-service.
 
 ## Operate a server
 
@@ -193,14 +242,6 @@ the corresponding API key with requests. Keep Aster behind TLS termination and
 limit network access to trusted clients. The server does not make an insecure
 deployment safe by itself.
 
-### Search and storage choices
-
-Use cosine metric for normalized embeddings. Aster supports exact search and
-segmented HNSW approximate search; `top_k` and `ef_search` are request-level
-controls. Storage can use compact vector encodings where their precision and
-recall trade-offs fit the workload. See [vector encodings](docs/vector-encoding.md)
-and the [API tutorial](docs/tutorials/http-api.md) for the available options.
-
 ## Embed Aster in C++
 
 The stable in-process interface is `aster::Db` from `aster/db/db.h`. Downstream
@@ -225,43 +266,6 @@ The [database management tutorial](docs/tutorials/database-management.md)
 documents writes, reads, filters, flushes, compaction, error handling, and
 thread-safety. The [versioning policy](docs/versioning.md) defines compatibility
 rules for this public API.
-
-## Clients
-
-Python, JavaScript/TypeScript, Rust, Go, Java, Scala and C++ clients talk to
-`aster serve` over HTTP. See the
-[client tutorial](docs/tutorials/client-libraries.md) for an example in each
-language and [client libraries](clients/README.md) for package names. A binary
-Thrift protocol ([`aster.thrift`](aster/rpc/aster.thrift)) is served by
-`aster serve-rpc`.
-
-## Run benchmarks
-
-All benchmark commands are reproducible harnesses, not production capacity
-claims. Record host details, dimensions, corpus size, index parameters, and
-result artifacts when comparing runs.
-
-| Workflow | Command | Purpose |
-| --- | --- | --- |
-| Local kind soak | `make bench-local` | Mixed write/update/search on local disk |
-| MinIO soak | `make bench-minio` | Same workload with MinIO object storage |
-| Multi-tenant | `make bench-multitenant-smoke` | Catalog quotas across dimensions and sizes |
-| Elastic scale | `make bench-scale` | Scale/rebalance workload with local and MinIO backends |
-| Milvus comparison | `make bench-vs-milvus-smoke` | Aster vs Milvus, deterministic 2k smoke corpus |
-| Qdrant comparison | `make bench-vs-qdrant-smoke` | Aster vs Qdrant, deterministic 2k smoke corpus |
-| Full comparison target | `make bench-vs-qdrant` | 100M × 2048 target, automatically scaled to host RAM |
-
-Milvus and Qdrant comparisons share deterministic seed `42`, the same vectors
-and queries, HNSW settings, and agreement metrics. Their full target is
-100M × 2048 vectors, but the harness reduces the actual corpus and Aster shard
-count to fit host and pod memory. Results are saved under `bench-results/`.
-
-- [Comparison harness](deploy/compare-milvus/README.md)
-- [Aster vs Milvus measured results](docs/bench-vs-milvus.md)
-- [Aster vs Qdrant measured results](docs/bench-vs-qdrant.md)
-- [Multi-tenant benchmark](deploy/bench-multitenant/README.md)
-- [Elastic-scale benchmark](deploy/bench-scale/README.md)
-- [Grafana simulation](deploy/sim-grafana/README.md)
 
 ## Develop and test
 
@@ -308,20 +312,18 @@ building a real release.
 | `tla/` | TLA+ specifications |
 | `scripts/` | Build, coverage, image, release, and installer tooling |
 
-## Documentation map
+## Documentation
 
 | Need | Start here |
 | --- | --- |
 | HTTP endpoints and examples | [HTTP API tutorial](docs/tutorials/http-api.md) |
-| C++ embedding, durability, and compaction | [Database management](docs/tutorials/database-management.md) |
-| Server environment and configuration | [Server configuration](docs/server-config.md) |
-| System architecture | [Design](docs/design.md) · [Code structure](docs/code-structure.md) |
-| Vector packing / mmap residency | [Vector encodings](docs/vector-encoding.md) |
-| Why mmap / residency + stress numbers | [RAM efficiency](docs/ram-efficiency.md) |
-| Indexing / HNSW | [Indexing](docs/indexing.md) |
-| Client support and protocol compatibility | [Client libraries](clients/README.md) |
-| Compatibility and release rules | [Versioning](docs/versioning.md) |
-| Milestone status and gates | [Development plan](docs/development-plan.md) |
+| Clients | [Client tutorial](docs/tutorials/client-libraries.md) |
+| C++ embedding, durability, compaction | [Database management](docs/tutorials/database-management.md) |
+| Server configuration | [Server configuration](docs/server-config.md) |
+| Architecture and code | [Design](docs/design.md) · [Code structure](docs/code-structure.md) |
+| Encodings, memory, indexing | [Vector encodings](docs/vector-encoding.md) · [RAM efficiency](docs/ram-efficiency.md) · [Indexing](docs/indexing.md) |
+| Benchmarks | [Performance lab](docs/benchmarks/README.md) |
+| Releases | [Versioning](docs/versioning.md) · [Publishing clients](docs/publishing.md) · [Changelog](CHANGELOG.md) |
 
 ## Contributing and license
 

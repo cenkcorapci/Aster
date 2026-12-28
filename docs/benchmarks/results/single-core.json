@@ -1,0 +1,1180 @@
+{
+ "environment": {
+  "compiler": "Apple clang version 17.0.0 (clang-1700.3.19.1)",
+  "docker": {
+   "CgroupVersion": "2",
+   "ContainersRunning": 15,
+   "KernelVersion": "7.0.14-linuxkit",
+   "MemTotal": 8215052288,
+   "NCPU": 8,
+   "OperatingSystem": "Docker Desktop",
+   "ServerVersion": "29.10.2"
+  },
+  "git_commit": "181db2c6665d4ec2c10ee68928535bf82b44632c",
+  "git_dirty": false,
+  "host": {
+   "cpu": "Apple M4",
+   "machine": "arm64",
+   "memory": 34359738368,
+   "ncpu": 10,
+   "platform": "macOS-26.7.3-arm64-arm-64bit",
+   "python": "3.12.3"
+  },
+  "images": {
+   "Aster 1.1.0": {
+    "arch": "arm64",
+    "digests": [
+     "ghcr.io/cenkcorapci/aster@sha256:74c5c57e00ecec4758c537c984323e0d8a0321e928b51085e392b27194cb5376"
+    ],
+    "id": "sha256:2f68ebe4570a139cfa39ca5cc791a7c7bce9376c87d2359948bd6c680f2146e6",
+    "image": "ghcr.io/cenkcorapci/aster:1.1.0"
+   },
+   "Aster 1.2.0": {
+    "arch": "arm64",
+    "digests": [],
+    "id": "sha256:c0174daf0eb1160a0eb23e03ee4944cd02215050f3cd7690cdb1d9df36670994",
+    "image": "aster:local"
+   },
+   "Qdrant 1.16.3": {
+    "arch": "arm64",
+    "digests": [
+     "qdrant/qdrant@sha256:0425e3e03e7fd9b3dc95c4214546afe19de2eb2e28ca621441a56663ac6e1f46"
+    ],
+    "id": "sha256:101089fe006f92b65a071cbc78e1226fbbb8159ba568caea5a357e2dc46e9ddc",
+    "image": "qdrant/qdrant:v1.16.3"
+   }
+  },
+  "load_average": "9:14  up 33 days, 10:51, 5 users, load averages: 19.53 13.58 10.44",
+  "time_utc": "2026-12-28T08:14:09+00:00"
+ },
+ "level": "L3",
+ "manifest": {
+  "config": {
+   "ef_grid": [
+    16,
+    32,
+    64,
+    128,
+    256,
+    512
+   ],
+   "index": {
+    "ef_construction": 200,
+    "m": 16
+   },
+   "ingest": {
+    "batch": 256,
+    "concurrency": 4
+   },
+   "loads": [
+    {
+     "concurrency": 1,
+     "mode": "closed",
+     "seconds": 4
+    },
+    {
+     "concurrency": 8,
+     "mode": "closed",
+     "seconds": 4
+    },
+    {
+     "concurrency": 16,
+     "mode": "open",
+     "rate": 200,
+     "seconds": 10
+    }
+   ],
+   "queries": 2000,
+   "ready_timeout_s": 600,
+   "recall_targets": [
+    0.95
+   ],
+   "top_k": 10,
+   "tuning_queries": 500
+  },
+  "datasets": [
+   {
+    "n": 100000,
+    "name": "glove"
+   }
+  ],
+  "level": "L3",
+  "name": "single-core",
+  "profile": {
+   "client_cpuset": "4-7",
+   "cores": 1,
+   "memory": "1g",
+   "name": "micro-1c",
+   "server_cpuset": "0"
+  },
+  "repetitions": 3,
+  "schema": 1,
+  "seed": 42,
+  "systems": [
+   {
+    "adapter": "aster-rows",
+    "image": "ghcr.io/cenkcorapci/aster:1.1.0",
+    "name": "Aster 1.1.0"
+   },
+   {
+    "adapter": "aster",
+    "image": "aster:local",
+    "name": "Aster 1.2.0"
+   },
+   {
+    "adapter": "qdrant",
+    "image": "qdrant/qdrant:v1.16.3",
+    "name": "Qdrant 1.16.3"
+   }
+  ]
+ },
+ "manifest_sha256": "e8b7801235534a71d55c1145a97eff4a6dfdf80f4cb93a38a231f452a5d09ce4",
+ "results": [
+  {
+   "adapter": "aster",
+   "build_cpu_s": 24.015123,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 34632042,
+    "major_faults": 1,
+    "memory_anon": 36073472,
+    "memory_current": 97710080,
+    "memory_file": 57667584,
+    "memory_peak": 260014080
+   },
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 57163776,
+   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
+   "healthy_s": 0.47740697860717773,
+   "index_wait_s": 23.539921760559082,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 0.6892393750022165,
+   "rep": 0,
+   "searchable_s": 24.2291611355613,
+   "segments": 1,
+   "system": "Aster 1.2.0",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 256,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.3013,
+       "p95_ms": 0.3557,
+       "p99_ms": 0.423699,
+       "qps": 3325.3956291568256,
+       "requests": 13302,
+       "seconds": 4.00012554397108,
+       "server_cpu_ms_per_query": 0.27476695233799425
+      },
+      {
+       "concurrency": 8,
+       "connections": 8,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 2.13525,
+       "p95_ms": 4.128,
+       "p99_ms": 5.634545000000008,
+       "qps": 3623.209821992068,
+       "requests": 14506,
+       "seconds": 4.003632335050497,
+       "server_cpu_ms_per_query": 0.2763456500758307
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "open",
+       "p50_ms": 1.4,
+       "p95_ms": 2.98048,
+       "p99_ms": 4.789043999999999,
+       "qps": 200.0867591994842,
+       "rate": 200,
+       "requests": 2000,
+       "seconds": 9.995663920999505,
+       "server_cpu_ms_per_query": 0.8688914999999999
+      }
+     ],
+     "recall": 0.95605,
+     "target": 0.95
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.7812
+    ],
+    [
+     32,
+     0.7812
+    ],
+    [
+     64,
+     0.8516
+    ],
+    [
+     128,
+     0.9134
+    ],
+    [
+     256,
+     0.9612
+    ],
+    [
+     512,
+     0.9848
+    ]
+   ]
+  },
+  {
+   "adapter": "aster-rows",
+   "build_cpu_s": 32.503607,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 43148582,
+    "major_faults": 2,
+    "memory_anon": 35258368,
+    "memory_current": 98402304,
+    "memory_file": 59625472,
+    "memory_peak": 261799936
+   },
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 57163776,
+   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
+   "healthy_s": 0.1989428997039795,
+   "index_wait_s": 24.319878816604614,
+   "ingest_batch": 1,
+   "ingest_connections": 100000,
+   "ingest_s": 9.496074170980137,
+   "rep": 0,
+   "searchable_s": 33.81595298758475,
+   "segments": 1,
+   "system": "Aster 1.1.0",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 256,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 7561,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.5188,
+       "p95_ms": 0.6365,
+       "p99_ms": 0.890859999999999,
+       "qps": 1890.222610652859,
+       "requests": 7561,
+       "seconds": 4.000057960045524,
+       "server_cpu_ms_per_query": 0.3995396111625446
+      },
+      {
+       "concurrency": 8,
+       "connections": 10411,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 3.0284,
+       "p95_ms": 3.44205,
+       "p99_ms": 4.702889999999998,
+       "qps": 2600.035670013263,
+       "requests": 10411,
+       "seconds": 4.004175834998023,
+       "server_cpu_ms_per_query": 0.3851114206128134
+      },
+      {
+       "concurrency": 16,
+       "connections": 2000,
+       "errors": 0,
+       "mode": "open",
+       "p50_ms": 1.7569,
+       "p95_ms": 2.982415,
+       "p99_ms": 4.132142,
+       "qps": 200.05279967604966,
+       "rate": 200,
+       "requests": 2000,
+       "seconds": 9.997360712965019,
+       "server_cpu_ms_per_query": 0.9226755000000001
+      }
+     ],
+     "recall": 0.95605,
+     "target": 0.95
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.7812
+    ],
+    [
+     32,
+     0.7812
+    ],
+    [
+     64,
+     0.8516
+    ],
+    [
+     128,
+     0.9134
+    ],
+    [
+     256,
+     0.9612
+    ],
+    [
+     512,
+     0.9848
+    ]
+   ]
+  },
+  {
+   "adapter": "qdrant",
+   "build_cpu_s": 35.067083,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 47499091,
+    "major_faults": 33138,
+    "memory_anon": 39591936,
+    "memory_current": 284160000,
+    "memory_file": 232202240,
+    "memory_peak": 429907968
+   },
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 101576704,
+   "durability": "wait=true; WAL flushed on Qdrant's default 5 s interval",
+   "healthy_s": 0.5142338275909424,
+   "index_wait_s": 34.727890729904175,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 0.7821854170178995,
+   "rep": 0,
+   "searchable_s": 35.510076146922074,
+   "segments": 2,
+   "system": "Qdrant 1.16.3",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 256,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.5735,
+       "p95_ms": 0.742475,
+       "p99_ms": 1.134210000000001,
+       "qps": 1698.949384471017,
+       "requests": 6796,
+       "seconds": 4.000119169009849,
+       "server_cpu_ms_per_query": 0.554363301942319
+      },
+      {
+       "concurrency": 8,
+       "connections": 8,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 4.1999,
+       "p95_ms": 5.30736,
+       "p99_ms": 6.837135999999997,
+       "qps": 1841.575666580342,
+       "requests": 7377,
+       "seconds": 4.005808793997858,
+       "server_cpu_ms_per_query": 0.5437924630608648
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "open",
+       "p50_ms": 1.4779499999999999,
+       "p95_ms": 3.086405,
+       "p99_ms": 4.0527299999999995,
+       "qps": 200.05253785751881,
+       "rate": 200,
+       "requests": 2000,
+       "seconds": 9.997373796999454,
+       "server_cpu_ms_per_query": 1.1792719999999999
+      }
+     ],
+     "recall": 0.9559,
+     "target": 0.95
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.6504
+    ],
+    [
+     32,
+     0.765
+    ],
+    [
+     64,
+     0.8512
+    ],
+    [
+     128,
+     0.912
+    ],
+    [
+     256,
+     0.9598
+    ],
+    [
+     512,
+     0.9846
+    ]
+   ]
+  },
+  {
+   "adapter": "qdrant",
+   "build_cpu_s": 40.247665,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 53487439,
+    "major_faults": 33251,
+    "memory_anon": 41058304,
+    "memory_current": 215887872,
+    "memory_file": 153493504,
+    "memory_peak": 358371328
+   },
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 101576704,
+   "durability": "wait=true; WAL flushed on Qdrant's default 5 s interval",
+   "healthy_s": 0.21930909156799316,
+   "index_wait_s": 40.76442313194275,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 0.9073096249485388,
+   "rep": 1,
+   "searchable_s": 41.67173275689129,
+   "segments": 2,
+   "system": "Qdrant 1.16.3",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 256,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.7422,
+       "p95_ms": 1.39195,
+       "p99_ms": 2.1654499999999977,
+       "qps": 1232.638471485542,
+       "requests": 4931,
+       "seconds": 4.000361918006092,
+       "server_cpu_ms_per_query": 0.7493398904887446
+      },
+      {
+       "concurrency": 8,
+       "connections": 8,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 5.6693,
+       "p95_ms": 9.545119999999997,
+       "p99_ms": 12.796087999999985,
+       "qps": 1291.8781785199553,
+       "requests": 5177,
+       "seconds": 4.007343792996835,
+       "server_cpu_ms_per_query": 0.7753666215955186
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "open",
+       "p50_ms": 1.70155,
+       "p95_ms": 3.1002899999999993,
+       "p99_ms": 4.005892,
+       "qps": 200.06900121808127,
+       "rate": 200,
+       "requests": 2000,
+       "seconds": 9.996551128977444,
+       "server_cpu_ms_per_query": 1.283058
+      }
+     ],
+     "recall": 0.9562,
+     "target": 0.95
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.6474
+    ],
+    [
+     32,
+     0.7572
+    ],
+    [
+     64,
+     0.8468
+    ],
+    [
+     128,
+     0.9106
+    ],
+    [
+     256,
+     0.9576
+    ],
+    [
+     512,
+     0.9844
+    ]
+   ]
+  },
+  {
+   "adapter": "aster",
+   "build_cpu_s": 24.345369,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 34875669,
+    "major_faults": 2,
+    "memory_anon": 36126720,
+    "memory_current": 97550336,
+    "memory_file": 57724928,
+    "memory_peak": 260190208
+   },
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 57163776,
+   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
+   "healthy_s": 0.20694494247436523,
+   "index_wait_s": 23.893338680267334,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 0.6176063760067336,
+   "rep": 1,
+   "searchable_s": 24.510945056274068,
+   "segments": 1,
+   "system": "Aster 1.2.0",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 256,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.3081,
+       "p95_ms": 0.4215,
+       "p99_ms": 0.6140040000000001,
+       "qps": 3149.1038603050474,
+       "requests": 12597,
+       "seconds": 4.000185627024621,
+       "server_cpu_ms_per_query": 0.28745018655235377
+      },
+      {
+       "concurrency": 8,
+       "connections": 8,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 2.0259,
+       "p95_ms": 3.8580000000000014,
+       "p99_ms": 5.346156000000001,
+       "qps": 3826.443262728082,
+       "requests": 15317,
+       "seconds": 4.002934043004643,
+       "server_cpu_ms_per_query": 0.26167513220604555
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "open",
+       "p50_ms": 1.41475,
+       "p95_ms": 2.84362,
+       "p99_ms": 4.014156999999999,
+       "qps": 200.08441553561698,
+       "rate": 200,
+       "requests": 2000,
+       "seconds": 9.995781003963202,
+       "server_cpu_ms_per_query": 0.8600884999999999
+      }
+     ],
+     "recall": 0.95605,
+     "target": 0.95
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.7812
+    ],
+    [
+     32,
+     0.7812
+    ],
+    [
+     64,
+     0.8516
+    ],
+    [
+     128,
+     0.9134
+    ],
+    [
+     256,
+     0.9612
+    ],
+    [
+     512,
+     0.9848
+    ]
+   ]
+  },
+  {
+   "adapter": "aster-rows",
+   "build_cpu_s": 30.955327,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 41703190,
+    "major_faults": 1,
+    "memory_anon": 38338560,
+    "memory_current": 99520512,
+    "memory_file": 57671680,
+    "memory_peak": 259850240
+   },
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 57163776,
+   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
+   "healthy_s": 0.22974801063537598,
+   "index_wait_s": 23.826632022857666,
+   "ingest_batch": 1,
+   "ingest_connections": 100000,
+   "ingest_s": 7.670995420019608,
+   "rep": 1,
+   "searchable_s": 31.497627442877274,
+   "segments": 1,
+   "system": "Aster 1.1.0",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 256,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 4781,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.5703,
+       "p95_ms": 1.8609,
+       "p99_ms": 3.8945199999999938,
+       "qps": 1194.9114287103935,
+       "requests": 4781,
+       "seconds": 4.001133377023507,
+       "server_cpu_ms_per_query": 0.5687339468730391
+      },
+      {
+       "concurrency": 8,
+       "connections": 4276,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 6.7526,
+       "p95_ms": 14.04325,
+       "p99_ms": 21.307525000000002,
+       "qps": 1064.2541687310536,
+       "requests": 4276,
+       "seconds": 4.017837209976278,
+       "server_cpu_ms_per_query": 0.92327736202058
+      },
+      {
+       "concurrency": 16,
+       "connections": 2000,
+       "errors": 0,
+       "mode": "open",
+       "p50_ms": 2.1676,
+       "p95_ms": 3.3801499999999995,
+       "p99_ms": 4.672750999999999,
+       "qps": 200.06030143578994,
+       "rate": 200,
+       "requests": 2000,
+       "seconds": 9.996985837002285,
+       "server_cpu_ms_per_query": 1.1185055
+      }
+     ],
+     "recall": 0.95605,
+     "target": 0.95
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.7812
+    ],
+    [
+     32,
+     0.7812
+    ],
+    [
+     64,
+     0.8516
+    ],
+    [
+     128,
+     0.9134
+    ],
+    [
+     256,
+     0.9612
+    ],
+    [
+     512,
+     0.9848
+    ]
+   ]
+  },
+  {
+   "adapter": "aster",
+   "build_cpu_s": 57.201975,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 68619878,
+    "major_faults": 2,
+    "memory_anon": 37052416,
+    "memory_current": 98648064,
+    "memory_file": 57745408,
+    "memory_peak": 263434240
+   },
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 57163776,
+   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
+   "healthy_s": 1.0385470390319824,
+   "index_wait_s": 56.96218395233154,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 0.7985569580341689,
+   "rep": 2,
+   "searchable_s": 57.76074091036571,
+   "segments": 1,
+   "system": "Aster 1.2.0",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 256,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.4994,
+       "p95_ms": 1.11517,
+       "p99_ms": 1.572121000000001,
+       "qps": 1693.303893390262,
+       "requests": 6774,
+       "seconds": 4.000463252014015,
+       "server_cpu_ms_per_query": 0.4979763802775317
+      },
+      {
+       "concurrency": 8,
+       "connections": 8,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 4.21985,
+       "p95_ms": 12.672480000000002,
+       "p99_ms": 21.531776000000058,
+       "qps": 1489.827620954686,
+       "requests": 5970,
+       "seconds": 4.0071750020142645,
+       "server_cpu_ms_per_query": 0.6672723618090453
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "open",
+       "p50_ms": 1.34035,
+       "p95_ms": 2.8629499999999983,
+       "p99_ms": 4.748052999999999,
+       "qps": 200.06837160526885,
+       "rate": 200,
+       "requests": 2000,
+       "seconds": 9.996582588006277,
+       "server_cpu_ms_per_query": 0.8036420000000001
+      }
+     ],
+     "recall": 0.95605,
+     "target": 0.95
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.7812
+    ],
+    [
+     32,
+     0.7812
+    ],
+    [
+     64,
+     0.8516
+    ],
+    [
+     128,
+     0.8516
+    ],
+    [
+     256,
+     0.9612
+    ],
+    [
+     512,
+     0.9848
+    ]
+   ]
+  },
+  {
+   "adapter": "qdrant",
+   "build_cpu_s": 69.502078,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 82852954,
+    "major_faults": 34125,
+    "memory_anon": 36577280,
+    "memory_current": 279117824,
+    "memory_file": 212783104,
+    "memory_peak": 440127488
+   },
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 101572608,
+   "durability": "wait=true; WAL flushed on Qdrant's default 5 s interval",
+   "healthy_s": 1.4246740341186523,
+   "index_wait_s": 69.78144192695618,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 1.9183509590220638,
+   "rep": 2,
+   "searchable_s": 71.69979288597824,
+   "segments": 2,
+   "system": "Qdrant 1.16.3",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 256,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.74395,
+       "p95_ms": 1.7500049999999987,
+       "p99_ms": 2.5197510000000034,
+       "qps": 1151.9513173821297,
+       "requests": 4608,
+       "seconds": 4.0001690440112725,
+       "server_cpu_ms_per_query": 0.7982588975694445
+      },
+      {
+       "concurrency": 8,
+       "connections": 8,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 5.3168,
+       "p95_ms": 11.716330000000003,
+       "p99_ms": 15.664432,
+       "qps": 1287.33359374553,
+       "requests": 5159,
+       "seconds": 4.007508251990657,
+       "server_cpu_ms_per_query": 0.7776262841635976
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "open",
+       "p50_ms": 1.64085,
+       "p95_ms": 3.097565,
+       "p99_ms": 4.053677999999997,
+       "qps": 200.07458770693694,
+       "rate": 200,
+       "requests": 2000,
+       "seconds": 9.996272004966158,
+       "server_cpu_ms_per_query": 1.2282005
+      }
+     ],
+     "recall": 0.95595,
+     "target": 0.95
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.6472
+    ],
+    [
+     32,
+     0.757
+    ],
+    [
+     64,
+     0.8428
+    ],
+    [
+     128,
+     0.907
+    ],
+    [
+     256,
+     0.9572
+    ],
+    [
+     512,
+     0.9828
+    ]
+   ]
+  },
+  {
+   "adapter": "aster-rows",
+   "build_cpu_s": 38.926041,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 49697081,
+    "major_faults": 2,
+    "memory_anon": 36241408,
+    "memory_current": 97546240,
+    "memory_file": 57950208,
+    "memory_peak": 264286208
+   },
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 57163776,
+   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
+   "healthy_s": 0.28033876419067383,
+   "index_wait_s": 28.392740964889526,
+   "ingest_batch": 1,
+   "ingest_connections": 100000,
+   "ingest_s": 12.171719588979613,
+   "rep": 2,
+   "searchable_s": 40.56446055386914,
+   "segments": 1,
+   "system": "Aster 1.1.0",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 256,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 7031,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.5413,
+       "p95_ms": 0.7052,
+       "p99_ms": 1.4618399999999987,
+       "qps": 1757.5712027257603,
+       "requests": 7031,
+       "seconds": 4.000406918989029,
+       "server_cpu_ms_per_query": 0.4228673019485137
+      },
+      {
+       "concurrency": 8,
+       "connections": 7770,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 3.60005,
+       "p95_ms": 7.070485000000001,
+       "p99_ms": 8.921742000000007,
+       "qps": 1938.839248048384,
+       "requests": 7770,
+       "seconds": 4.007552461000159,
+       "server_cpu_ms_per_query": 0.5166329472329472
+      },
+      {
+       "concurrency": 16,
+       "connections": 2000,
+       "errors": 0,
+       "mode": "open",
+       "p50_ms": 1.751,
+       "p95_ms": 2.7970749999999995,
+       "p99_ms": 3.915079,
+       "qps": 200.0652895475386,
+       "rate": 200,
+       "requests": 2000,
+       "seconds": 9.996736587956548,
+       "server_cpu_ms_per_query": 0.8877405
+      }
+     ],
+     "recall": 0.95605,
+     "target": 0.95
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.7812
+    ],
+    [
+     32,
+     0.7812
+    ],
+    [
+     64,
+     0.8516
+    ],
+    [
+     128,
+     0.9134
+    ],
+    [
+     256,
+     0.9612
+    ],
+    [
+     512,
+     0.9848
+    ]
+   ]
+  }
+ ],
+ "run_id": "single-core-1.2.0",
+ "schema": 1
+}

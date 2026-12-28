@@ -1,0 +1,3241 @@
+{
+ "environment": {
+  "compiler": "Apple clang version 17.0.0 (clang-1700.3.19.1)",
+  "git_commit": "4f2a5c2213ac762a851ddef7f156c9d5ca45be91",
+  "git_dirty": false,
+  "host": {
+   "cpu": "Apple M4",
+   "machine": "arm64",
+   "memory": 34359738368,
+   "ncpu": 10,
+   "platform": "macOS-26.7.3-arm64-arm-64bit",
+   "python": "3.12.3"
+  },
+  "load_average": "9:51  up 33 days, 11:28, 6 users, load averages: 10.00 19.13 16.44",
+  "time_utc": "2026-12-28T08:51:22+00:00"
+ },
+ "level": "L1",
+ "manifest": {
+  "config": {
+   "build_threads": 10,
+   "ef_grid": [
+    16,
+    32,
+    64,
+    128,
+    256,
+    512
+   ],
+   "index": {
+    "ef_construction": 200,
+    "m": 16
+   },
+   "queries": 2000,
+   "recall_targets": [
+    0.9,
+    0.95,
+    0.99
+   ],
+   "top_k": 10,
+   "tuning_queries": 500
+  },
+  "datasets": [
+   {
+    "n": 100000,
+    "name": "sift"
+   },
+   {
+    "n": 100000,
+    "name": "glove"
+   },
+   {
+    "n": 60000,
+    "name": "fashion-mnist"
+   }
+  ],
+  "level": "L1",
+  "name": "engine",
+  "repetitions": 3,
+  "schema": 1,
+  "seed": 42,
+  "systems": [
+   {
+    "adapter": "aster-db",
+    "binary": "bench-results/bin/ann_raw_bench-1.1.0",
+    "name": "Aster 1.1.0"
+   },
+   {
+    "adapter": "aster-db",
+    "binary": "bazel-bin/aster/bench/ann_raw_bench",
+    "name": "Aster 1.2.0"
+   },
+   {
+    "adapter": "hnswlib",
+    "name": "hnswlib 0.8.0"
+   },
+   {
+    "adapter": "faiss-hnsw",
+    "name": "Faiss 1.16.1 HNSW"
+   },
+   {
+    "adapter": "usearch",
+    "name": "USearch 2.26.6"
+   }
+  ]
+ },
+ "manifest_sha256": "1c53fa8c1dbd67f4b3e14d55766162131f2abad28fefc0928eb612a3c9d40f12",
+ "results": [
+  {
+   "build_s": 3.3277422919636592,
+   "dataset": {
+    "base_sha256": "d0ad618c42429e9e2261e37e7ecaf042af58e47117ad62d5935457e129d0ab21",
+    "dim": 128,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "34425660a7a8fed9b9f2e339da98e778eb3de7dc107e149799d19ce5d0888951",
+    "metric": "l2",
+    "n": 100000,
+    "name": "sift",
+    "queries": 2000,
+    "queries_sha256": "24185616eeb57c65a3d8ed55354c40688c06c05a3e57b8ca8bb09bd0d59b472c",
+    "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    "source": "https://ann-benchmarks.com/sift-128-euclidean.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.03060454037040472,
+     "p95_ms": 0.0788853911217302,
+     "qps": 25780.148627800176,
+     "queries": 2000,
+     "recall": 0.86775
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.04370801616460085,
+     "p95_ms": 0.06963748019188641,
+     "qps": 21442.64899999604,
+     "queries": 2000,
+     "recall": 0.9528
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.07574993651360273,
+     "p95_ms": 0.10329520446248353,
+     "qps": 12896.197673990748,
+     "queries": 2000,
+     "recall": 0.98975
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.1369790406897664,
+     "p95_ms": 0.17767740646377206,
+     "qps": 7251.257853896446,
+     "queries": 2000,
+     "recall": 0.9982
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.2658955054357648,
+     "p95_ms": 0.3407973679713905,
+     "qps": 3752.6424442808006,
+     "queries": 2000,
+     "recall": 0.99955
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.5421249661594629,
+     "p95_ms": 0.6541121285408735,
+     "qps": 1851.5669443114884,
+     "queries": 2000,
+     "recall": 1.0
+    }
+   ],
+   "rep": 0,
+   "system": "Faiss 1.16.1 HNSW"
+  },
+  {
+   "build_s": 4.675,
+   "dataset": {
+    "base_sha256": "d0ad618c42429e9e2261e37e7ecaf042af58e47117ad62d5935457e129d0ab21",
+    "dim": 128,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "34425660a7a8fed9b9f2e339da98e778eb3de7dc107e149799d19ce5d0888951",
+    "metric": "l2",
+    "n": 100000,
+    "name": "sift",
+    "queries": 2000,
+    "queries_sha256": "24185616eeb57c65a3d8ed55354c40688c06c05a3e57b8ca8bb09bd0d59b472c",
+    "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    "source": "https://ann-benchmarks.com/sift-128-euclidean.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.038,
+     "p95_ms": 0.051,
+     "qps": 25733.40195573855,
+     "queries": 2000,
+     "recall": 0.9641
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.032,
+     "p95_ms": 0.041,
+     "qps": 31104.19906687403,
+     "queries": 2000,
+     "recall": 0.9641
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.052,
+     "p95_ms": 0.065,
+     "qps": 19091.256204658264,
+     "queries": 2000,
+     "recall": 0.989
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.088,
+     "p95_ms": 0.107,
+     "qps": 11474.469305794606,
+     "queries": 2000,
+     "recall": 0.998
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.155,
+     "p95_ms": 0.186,
+     "qps": 6595.000989250149,
+     "queries": 2000,
+     "recall": 0.9997
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.28,
+     "p95_ms": 0.352,
+     "qps": 3583.9724750913915,
+     "queries": 2000,
+     "recall": 1.0
+    }
+   ],
+   "rep": 0,
+   "system": "Aster 1.2.0"
+  },
+  {
+   "build_s": 5.706257374957204,
+   "dataset": {
+    "base_sha256": "d0ad618c42429e9e2261e37e7ecaf042af58e47117ad62d5935457e129d0ab21",
+    "dim": 128,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "34425660a7a8fed9b9f2e339da98e778eb3de7dc107e149799d19ce5d0888951",
+    "metric": "l2",
+    "n": 100000,
+    "name": "sift",
+    "queries": 2000,
+    "queries_sha256": "24185616eeb57c65a3d8ed55354c40688c06c05a3e57b8ca8bb09bd0d59b472c",
+    "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    "source": "https://ann-benchmarks.com/sift-128-euclidean.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.03774999640882015,
+     "p95_ms": 0.051041063852608204,
+     "qps": 26293.02913995352,
+     "queries": 2000,
+     "recall": 0.8704
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.062208506278693676,
+     "p95_ms": 0.07858301978558302,
+     "qps": 16206.083515383843,
+     "queries": 2000,
+     "recall": 0.9491
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.10981253581121564,
+     "p95_ms": 0.1399621949531138,
+     "qps": 9209.102018545362,
+     "queries": 2000,
+     "recall": 0.98755
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.20197901176288724,
+     "p95_ms": 0.2565021859481931,
+     "qps": 5054.509030092715,
+     "queries": 2000,
+     "recall": 0.99785
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.3220830112695694,
+     "p95_ms": 0.421839312184602,
+     "qps": 3135.654400004647,
+     "queries": 2000,
+     "recall": 0.9997
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.5974374944344163,
+     "p95_ms": 0.8291330770589411,
+     "qps": 1660.1189654657592,
+     "queries": 2000,
+     "recall": 0.99995
+    }
+   ],
+   "rep": 0,
+   "system": "hnswlib 0.8.0"
+  },
+  {
+   "build_s": 14.33572491700761,
+   "dataset": {
+    "base_sha256": "d0ad618c42429e9e2261e37e7ecaf042af58e47117ad62d5935457e129d0ab21",
+    "dim": 128,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "34425660a7a8fed9b9f2e339da98e778eb3de7dc107e149799d19ce5d0888951",
+    "metric": "l2",
+    "n": 100000,
+    "name": "sift",
+    "queries": 2000,
+    "queries_sha256": "24185616eeb57c65a3d8ed55354c40688c06c05a3e57b8ca8bb09bd0d59b472c",
+    "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    "source": "https://ann-benchmarks.com/sift-128-euclidean.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.14699995517730713,
+     "p95_ms": 0.24588332744315267,
+     "qps": 6824.415176940738,
+     "queries": 2000,
+     "recall": 0.86865
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.21383346756920218,
+     "p95_ms": 0.4239395435433834,
+     "qps": 4273.117528886326,
+     "queries": 2000,
+     "recall": 0.95085
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.35414600279182196,
+     "p95_ms": 0.6637402111664414,
+     "qps": 2630.307307519445,
+     "queries": 2000,
+     "recall": 0.9875
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.46125001972541213,
+     "p95_ms": 0.9053896006662399,
+     "qps": 1851.4964332302823,
+     "queries": 2000,
+     "recall": 0.99675
+    },
+    {
+     "ef": 256,
+     "p50_ms": 1.023624965455383,
+     "p95_ms": 1.8358757311943916,
+     "qps": 923.3750540872131,
+     "queries": 2000,
+     "recall": 0.99865
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.7835830328986049,
+     "p95_ms": 1.0710940754506737,
+     "qps": 1267.4551963034053,
+     "queries": 2000,
+     "recall": 0.9989
+    }
+   ],
+   "rep": 0,
+   "system": "USearch 2.26.6"
+  },
+  {
+   "build_s": 19.383,
+   "dataset": {
+    "base_sha256": "d0ad618c42429e9e2261e37e7ecaf042af58e47117ad62d5935457e129d0ab21",
+    "dim": 128,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "34425660a7a8fed9b9f2e339da98e778eb3de7dc107e149799d19ce5d0888951",
+    "metric": "l2",
+    "n": 100000,
+    "name": "sift",
+    "queries": 2000,
+    "queries_sha256": "24185616eeb57c65a3d8ed55354c40688c06c05a3e57b8ca8bb09bd0d59b472c",
+    "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    "source": "https://ann-benchmarks.com/sift-128-euclidean.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.07,
+     "p95_ms": 0.235,
+     "qps": 9044.862518089725,
+     "queries": 2000,
+     "recall": 0.9641
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.057,
+     "p95_ms": 0.125,
+     "qps": 14832.393948383271,
+     "queries": 2000,
+     "recall": 0.9641
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.094,
+     "p95_ms": 0.211,
+     "qps": 8496.89863199932,
+     "queries": 2000,
+     "recall": 0.989
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.221,
+     "p95_ms": 1.117,
+     "qps": 1279.2140508871348,
+     "queries": 2000,
+     "recall": 0.998
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.27,
+     "p95_ms": 0.498,
+     "qps": 3204.203915537185,
+     "queries": 2000,
+     "recall": 0.9997
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.447,
+     "p95_ms": 0.635,
+     "qps": 2179.8365122615805,
+     "queries": 2000,
+     "recall": 1.0
+    }
+   ],
+   "rep": 0,
+   "system": "Aster 1.1.0"
+  },
+  {
+   "build_s": 5.705787457991391,
+   "dataset": {
+    "base_sha256": "d0ad618c42429e9e2261e37e7ecaf042af58e47117ad62d5935457e129d0ab21",
+    "dim": 128,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "34425660a7a8fed9b9f2e339da98e778eb3de7dc107e149799d19ce5d0888951",
+    "metric": "l2",
+    "n": 100000,
+    "name": "sift",
+    "queries": 2000,
+    "queries_sha256": "24185616eeb57c65a3d8ed55354c40688c06c05a3e57b8ca8bb09bd0d59b472c",
+    "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    "source": "https://ann-benchmarks.com/sift-128-euclidean.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.038853962905704975,
+     "p95_ms": 0.08472672780044375,
+     "qps": 20416.674999676783,
+     "queries": 2000,
+     "recall": 0.86775
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.05893799243494868,
+     "p95_ms": 0.10964158573187886,
+     "qps": 14664.144547755153,
+     "queries": 2000,
+     "recall": 0.9528
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.10831252438947558,
+     "p95_ms": 0.20117714302614326,
+     "qps": 8129.427013150885,
+     "queries": 2000,
+     "recall": 0.98975
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.19118800992146134,
+     "p95_ms": 0.34804404713213444,
+     "qps": 4551.45973566358,
+     "queries": 2000,
+     "recall": 0.9982
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.34320802660658956,
+     "p95_ms": 0.6720805715303868,
+     "qps": 2536.4203209603274,
+     "queries": 2000,
+     "recall": 0.99955
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.6668330170214176,
+     "p95_ms": 0.9164715127553791,
+     "qps": 1466.0294542343304,
+     "queries": 2000,
+     "recall": 1.0
+    }
+   ],
+   "rep": 1,
+   "system": "Faiss 1.16.1 HNSW"
+  },
+  {
+   "build_s": 4.944790750043467,
+   "dataset": {
+    "base_sha256": "d0ad618c42429e9e2261e37e7ecaf042af58e47117ad62d5935457e129d0ab21",
+    "dim": 128,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "34425660a7a8fed9b9f2e339da98e778eb3de7dc107e149799d19ce5d0888951",
+    "metric": "l2",
+    "n": 100000,
+    "name": "sift",
+    "queries": 2000,
+    "queries_sha256": "24185616eeb57c65a3d8ed55354c40688c06c05a3e57b8ca8bb09bd0d59b472c",
+    "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    "source": "https://ann-benchmarks.com/sift-128-euclidean.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.05483295535668731,
+     "p95_ms": 0.15004316810518503,
+     "qps": 13937.490954454874,
+     "queries": 2000,
+     "recall": 0.86865
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.07387495134025812,
+     "p95_ms": 0.09921433520503342,
+     "qps": 13341.064239179575,
+     "queries": 2000,
+     "recall": 0.95065
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.11454150080680847,
+     "p95_ms": 0.14429097063839436,
+     "qps": 8816.690427109817,
+     "queries": 2000,
+     "recall": 0.98775
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.18766650464385748,
+     "p95_ms": 0.24254616000689566,
+     "qps": 5417.179145885143,
+     "queries": 2000,
+     "recall": 0.99795
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.3124999930150807,
+     "p95_ms": 0.4039631050545722,
+     "qps": 3247.3371983790325,
+     "queries": 2000,
+     "recall": 0.9997
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.5421035457402468,
+     "p95_ms": 0.7145930489059538,
+     "qps": 1867.1303120836649,
+     "queries": 2000,
+     "recall": 0.99995
+    }
+   ],
+   "rep": 1,
+   "system": "hnswlib 0.8.0"
+  },
+  {
+   "build_s": 4.3,
+   "dataset": {
+    "base_sha256": "d0ad618c42429e9e2261e37e7ecaf042af58e47117ad62d5935457e129d0ab21",
+    "dim": 128,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "34425660a7a8fed9b9f2e339da98e778eb3de7dc107e149799d19ce5d0888951",
+    "metric": "l2",
+    "n": 100000,
+    "name": "sift",
+    "queries": 2000,
+    "queries_sha256": "24185616eeb57c65a3d8ed55354c40688c06c05a3e57b8ca8bb09bd0d59b472c",
+    "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    "source": "https://ann-benchmarks.com/sift-128-euclidean.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.038,
+     "p95_ms": 0.047,
+     "qps": 26336.58151171978,
+     "queries": 2000,
+     "recall": 0.9641
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.042,
+     "p95_ms": 0.053,
+     "qps": 23923.444976076556,
+     "queries": 2000,
+     "recall": 0.9641
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.063,
+     "p95_ms": 0.076,
+     "qps": 16181.229773462783,
+     "queries": 2000,
+     "recall": 0.989
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.114,
+     "p95_ms": 0.141,
+     "qps": 8964.589870013448,
+     "queries": 2000,
+     "recall": 0.998
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.206,
+     "p95_ms": 0.258,
+     "qps": 4957.612413861484,
+     "queries": 2000,
+     "recall": 0.9997
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.369,
+     "p95_ms": 0.47,
+     "qps": 2751.48580233326,
+     "queries": 2000,
+     "recall": 1.0
+    }
+   ],
+   "rep": 1,
+   "system": "Aster 1.1.0"
+  },
+  {
+   "build_s": 4.639381207991391,
+   "dataset": {
+    "base_sha256": "d0ad618c42429e9e2261e37e7ecaf042af58e47117ad62d5935457e129d0ab21",
+    "dim": 128,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "34425660a7a8fed9b9f2e339da98e778eb3de7dc107e149799d19ce5d0888951",
+    "metric": "l2",
+    "n": 100000,
+    "name": "sift",
+    "queries": 2000,
+    "queries_sha256": "24185616eeb57c65a3d8ed55354c40688c06c05a3e57b8ca8bb09bd0d59b472c",
+    "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    "source": "https://ann-benchmarks.com/sift-128-euclidean.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.0503340270370245,
+     "p95_ms": 0.06550628459081054,
+     "qps": 19772.692710429197,
+     "queries": 2000,
+     "recall": 0.86605
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.07704150630161166,
+     "p95_ms": 0.09550002869218588,
+     "qps": 13094.546187912145,
+     "queries": 2000,
+     "recall": 0.9495
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.1342499745078385,
+     "p95_ms": 0.1693330064881593,
+     "qps": 7559.340007637209,
+     "queries": 2000,
+     "recall": 0.9872
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.2346670371480286,
+     "p95_ms": 0.29512495384551585,
+     "qps": 4350.182678057656,
+     "queries": 2000,
+     "recall": 0.9972
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.43556251330301166,
+     "p95_ms": 0.5976790795102715,
+     "qps": 2287.5889764540734,
+     "queries": 2000,
+     "recall": 0.99885
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.7458959589712322,
+     "p95_ms": 1.0080732696224004,
+     "qps": 1345.735076149227,
+     "queries": 2000,
+     "recall": 0.999
+    }
+   ],
+   "rep": 1,
+   "system": "USearch 2.26.6"
+  },
+  {
+   "build_s": 2.636,
+   "dataset": {
+    "base_sha256": "d0ad618c42429e9e2261e37e7ecaf042af58e47117ad62d5935457e129d0ab21",
+    "dim": 128,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "34425660a7a8fed9b9f2e339da98e778eb3de7dc107e149799d19ce5d0888951",
+    "metric": "l2",
+    "n": 100000,
+    "name": "sift",
+    "queries": 2000,
+    "queries_sha256": "24185616eeb57c65a3d8ed55354c40688c06c05a3e57b8ca8bb09bd0d59b472c",
+    "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    "source": "https://ann-benchmarks.com/sift-128-euclidean.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.031,
+     "p95_ms": 0.038,
+     "qps": 32299.74160206718,
+     "queries": 2000,
+     "recall": 0.9641
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.03,
+     "p95_ms": 0.036,
+     "qps": 33647.37550471063,
+     "queries": 2000,
+     "recall": 0.9641
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.049,
+     "p95_ms": 0.057,
+     "qps": 20946.79514034353,
+     "queries": 2000,
+     "recall": 0.989
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.086,
+     "p95_ms": 0.101,
+     "qps": 11960.29183112068,
+     "queries": 2000,
+     "recall": 0.998
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.154,
+     "p95_ms": 0.184,
+     "qps": 6640.547181087722,
+     "queries": 2000,
+     "recall": 0.9997
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.275,
+     "p95_ms": 0.329,
+     "qps": 3707.960992250362,
+     "queries": 2000,
+     "recall": 1.0
+    }
+   ],
+   "rep": 1,
+   "system": "Aster 1.2.0"
+  },
+  {
+   "build_s": 3.2091304160421714,
+   "dataset": {
+    "base_sha256": "d0ad618c42429e9e2261e37e7ecaf042af58e47117ad62d5935457e129d0ab21",
+    "dim": 128,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "34425660a7a8fed9b9f2e339da98e778eb3de7dc107e149799d19ce5d0888951",
+    "metric": "l2",
+    "n": 100000,
+    "name": "sift",
+    "queries": 2000,
+    "queries_sha256": "24185616eeb57c65a3d8ed55354c40688c06c05a3e57b8ca8bb09bd0d59b472c",
+    "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    "source": "https://ann-benchmarks.com/sift-128-euclidean.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.02654152922332287,
+     "p95_ms": 0.03496220451779663,
+     "qps": 37170.717047891114,
+     "queries": 2000,
+     "recall": 0.86775
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.040958053432404995,
+     "p95_ms": 0.051041063852608204,
+     "qps": 24399.1900935364,
+     "queries": 2000,
+     "recall": 0.9528
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.07825007196515799,
+     "p95_ms": 0.11467639706097542,
+     "qps": 12253.933198354256,
+     "queries": 2000,
+     "recall": 0.98975
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.1337499707005918,
+     "p95_ms": 0.159457913832739,
+     "qps": 7570.227172138385,
+     "queries": 2000,
+     "recall": 0.9982
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.25539600756019354,
+     "p95_ms": 0.31918357708491385,
+     "qps": 3920.9453893083773,
+     "queries": 2000,
+     "recall": 0.99955
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.5447914591059089,
+     "p95_ms": 0.6619673571549356,
+     "qps": 1838.342685495894,
+     "queries": 2000,
+     "recall": 1.0
+    }
+   ],
+   "rep": 2,
+   "system": "Faiss 1.16.1 HNSW"
+  },
+  {
+   "build_s": 3.02,
+   "dataset": {
+    "base_sha256": "d0ad618c42429e9e2261e37e7ecaf042af58e47117ad62d5935457e129d0ab21",
+    "dim": 128,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "34425660a7a8fed9b9f2e339da98e778eb3de7dc107e149799d19ce5d0888951",
+    "metric": "l2",
+    "n": 100000,
+    "name": "sift",
+    "queries": 2000,
+    "queries_sha256": "24185616eeb57c65a3d8ed55354c40688c06c05a3e57b8ca8bb09bd0d59b472c",
+    "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    "source": "https://ann-benchmarks.com/sift-128-euclidean.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.03,
+     "p95_ms": 0.036,
+     "qps": 33456.005352960856,
+     "queries": 2000,
+     "recall": 0.9641
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.03,
+     "p95_ms": 0.036,
+     "qps": 33478.40642785403,
+     "queries": 2000,
+     "recall": 0.9641
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.048,
+     "p95_ms": 0.057,
+     "qps": 21128.248468201986,
+     "queries": 2000,
+     "recall": 0.989
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.087,
+     "p95_ms": 0.104,
+     "qps": 11687.70453482936,
+     "queries": 2000,
+     "recall": 0.998
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.152,
+     "p95_ms": 0.182,
+     "qps": 6720.430107526882,
+     "queries": 2000,
+     "recall": 0.9997
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.271,
+     "p95_ms": 0.322,
+     "qps": 3758.550702848981,
+     "queries": 2000,
+     "recall": 1.0
+    }
+   ],
+   "rep": 2,
+   "system": "Aster 1.2.0"
+  },
+  {
+   "build_s": 4.767700625001453,
+   "dataset": {
+    "base_sha256": "d0ad618c42429e9e2261e37e7ecaf042af58e47117ad62d5935457e129d0ab21",
+    "dim": 128,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "34425660a7a8fed9b9f2e339da98e778eb3de7dc107e149799d19ce5d0888951",
+    "metric": "l2",
+    "n": 100000,
+    "name": "sift",
+    "queries": 2000,
+    "queries_sha256": "24185616eeb57c65a3d8ed55354c40688c06c05a3e57b8ca8bb09bd0d59b472c",
+    "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    "source": "https://ann-benchmarks.com/sift-128-euclidean.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.04935404285788536,
+     "p95_ms": 0.07071218569763005,
+     "qps": 19586.17586601352,
+     "queries": 2000,
+     "recall": 0.87205
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.07233355427160859,
+     "p95_ms": 0.0945481879170984,
+     "qps": 13754.850788748461,
+     "queries": 2000,
+     "recall": 0.9512
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.11260405881330371,
+     "p95_ms": 0.14095805236138403,
+     "qps": 8991.616580464364,
+     "queries": 2000,
+     "recall": 0.9879
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.18956250278279185,
+     "p95_ms": 0.24358814116567373,
+     "qps": 5358.903801416611,
+     "queries": 2000,
+     "recall": 0.9979
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.31489605316892266,
+     "p95_ms": 0.41381072369404137,
+     "qps": 3217.24110087177,
+     "queries": 2000,
+     "recall": 0.9997
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.5563544691540301,
+     "p95_ms": 0.7979264191817492,
+     "qps": 1752.1158941864658,
+     "queries": 2000,
+     "recall": 0.99995
+    }
+   ],
+   "rep": 2,
+   "system": "hnswlib 0.8.0"
+  },
+  {
+   "build_s": 3.841,
+   "dataset": {
+    "base_sha256": "d0ad618c42429e9e2261e37e7ecaf042af58e47117ad62d5935457e129d0ab21",
+    "dim": 128,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "34425660a7a8fed9b9f2e339da98e778eb3de7dc107e149799d19ce5d0888951",
+    "metric": "l2",
+    "n": 100000,
+    "name": "sift",
+    "queries": 2000,
+    "queries_sha256": "24185616eeb57c65a3d8ed55354c40688c06c05a3e57b8ca8bb09bd0d59b472c",
+    "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    "source": "https://ann-benchmarks.com/sift-128-euclidean.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.048,
+     "p95_ms": 0.061,
+     "qps": 20673.971469919372,
+     "queries": 2000,
+     "recall": 0.9641
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.046,
+     "p95_ms": 0.056,
+     "qps": 22133.68747233289,
+     "queries": 2000,
+     "recall": 0.9641
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.071,
+     "p95_ms": 0.089,
+     "qps": 14265.335235378032,
+     "queries": 2000,
+     "recall": 0.989
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.132,
+     "p95_ms": 0.168,
+     "qps": 7647.598654022638,
+     "queries": 2000,
+     "recall": 0.998
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.224,
+     "p95_ms": 0.311,
+     "qps": 4373.305344179131,
+     "queries": 2000,
+     "recall": 0.9997
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.372,
+     "p95_ms": 0.47,
+     "qps": 2730.524533762936,
+     "queries": 2000,
+     "recall": 1.0
+    }
+   ],
+   "rep": 2,
+   "system": "Aster 1.1.0"
+  },
+  {
+   "build_s": 8.96004312497098,
+   "dataset": {
+    "base_sha256": "d0ad618c42429e9e2261e37e7ecaf042af58e47117ad62d5935457e129d0ab21",
+    "dim": 128,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "34425660a7a8fed9b9f2e339da98e778eb3de7dc107e149799d19ce5d0888951",
+    "metric": "l2",
+    "n": 100000,
+    "name": "sift",
+    "queries": 2000,
+    "queries_sha256": "24185616eeb57c65a3d8ed55354c40688c06c05a3e57b8ca8bb09bd0d59b472c",
+    "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    "source": "https://ann-benchmarks.com/sift-128-euclidean.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.144416990224272,
+     "p95_ms": 0.29563120333477855,
+     "qps": 6388.604128533133,
+     "queries": 2000,
+     "recall": 0.8665
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.23881252855062485,
+     "p95_ms": 0.4775892768520862,
+     "qps": 3860.2997129813625,
+     "queries": 2000,
+     "recall": 0.95025
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.365916988812387,
+     "p95_ms": 0.7312496658414602,
+     "qps": 2503.3334209618415,
+     "queries": 2000,
+     "recall": 0.98705
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.700603995937854,
+     "p95_ms": 1.1261642968747763,
+     "qps": 1399.8584212012556,
+     "queries": 2000,
+     "recall": 0.9973
+    },
+    {
+     "ef": 256,
+     "p50_ms": 1.058707945048809,
+     "p95_ms": 1.7117124632932244,
+     "qps": 911.642110017304,
+     "queries": 2000,
+     "recall": 0.99885
+    },
+    {
+     "ef": 512,
+     "p50_ms": 2.051750023383647,
+     "p95_ms": 3.007449727738276,
+     "qps": 493.82331540925844,
+     "queries": 2000,
+     "recall": 0.9991
+    }
+   ],
+   "rep": 2,
+   "system": "USearch 2.26.6"
+  },
+  {
+   "build_s": 19.447,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.057,
+     "p95_ms": 0.099,
+     "qps": 16110.842597067827,
+     "queries": 2000,
+     "recall": 0.7679
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.056,
+     "p95_ms": 0.078,
+     "qps": 17373.175816539264,
+     "queries": 2000,
+     "recall": 0.7679
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.1,
+     "p95_ms": 0.179,
+     "qps": 9088.430428065072,
+     "queries": 2000,
+     "recall": 0.8405
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.175,
+     "p95_ms": 0.281,
+     "qps": 5415.0647100232845,
+     "queries": 2000,
+     "recall": 0.9084
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.326,
+     "p95_ms": 0.543,
+     "qps": 2850.302132025995,
+     "queries": 2000,
+     "recall": 0.9561
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.602,
+     "p95_ms": 0.933,
+     "qps": 1611.1621312452671,
+     "queries": 2000,
+     "recall": 0.9823
+    }
+   ],
+   "rep": 0,
+   "system": "Aster 1.2.0"
+  },
+  {
+   "build_s": 7.687566125066951,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.06181251956149936,
+     "p95_ms": 0.15437918482348323,
+     "qps": 13602.39810932891,
+     "queries": 2000,
+     "recall": 0.62405
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.09004195453599095,
+     "p95_ms": 0.14729619142599404,
+     "qps": 10459.676386302213,
+     "queries": 2000,
+     "recall": 0.7367
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.1388539676554501,
+     "p95_ms": 0.19425212522037327,
+     "qps": 7032.81563452636,
+     "queries": 2000,
+     "recall": 0.82435
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.2490829210728407,
+     "p95_ms": 0.331091316184029,
+     "qps": 3987.8760976886056,
+     "queries": 2000,
+     "recall": 0.89205
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.4937915364280343,
+     "p95_ms": 0.6886540679261088,
+     "qps": 2017.7855863098853,
+     "queries": 2000,
+     "recall": 0.94605
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.9378130198456347,
+     "p95_ms": 2.0784333173651244,
+     "qps": 945.349032765876,
+     "queries": 2000,
+     "recall": 0.97635
+    }
+   ],
+   "rep": 0,
+   "system": "hnswlib 0.8.0"
+  },
+  {
+   "build_s": 6.39703733404167,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.03445852780714631,
+     "p95_ms": 0.05179616273380815,
+     "qps": 27207.53506100047,
+     "queries": 2000,
+     "recall": 0.63235
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.06874999962747097,
+     "p95_ms": 0.12346527655608952,
+     "qps": 13204.23883489195,
+     "queries": 2000,
+     "recall": 0.74265
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.1045420067384839,
+     "p95_ms": 0.15601319610141212,
+     "qps": 8809.908980270748,
+     "queries": 2000,
+     "recall": 0.8308
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.24637498427182436,
+     "p95_ms": 0.4324856621678918,
+     "qps": 3608.026597971451,
+     "queries": 2000,
+     "recall": 0.89655
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.48552098451182246,
+     "p95_ms": 0.9114125394262373,
+     "qps": 1865.8234063602533,
+     "queries": 2000,
+     "recall": 0.9474
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.862333457916975,
+     "p95_ms": 1.5152253617998213,
+     "qps": 1045.55836794478,
+     "queries": 2000,
+     "recall": 0.97655
+    }
+   ],
+   "rep": 0,
+   "system": "Faiss 1.16.1 HNSW"
+  },
+  {
+   "build_s": 9.580200207885355,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.05120801506564021,
+     "p95_ms": 0.07637497037649155,
+     "qps": 18699.504866865107,
+     "queries": 2000,
+     "recall": 0.6214
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.0902500469237566,
+     "p95_ms": 0.136879226192832,
+     "qps": 10667.374916211184,
+     "queries": 2000,
+     "recall": 0.73425
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.13108301209285855,
+     "p95_ms": 0.17838754574768245,
+     "qps": 7574.132427048011,
+     "queries": 2000,
+     "recall": 0.82325
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.21952093811705709,
+     "p95_ms": 0.2798392320983112,
+     "qps": 4579.78273882673,
+     "queries": 2000,
+     "recall": 0.8938
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.4245624877512455,
+     "p95_ms": 0.5595020076725632,
+     "qps": 2373.289674995503,
+     "queries": 2000,
+     "recall": 0.94265
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.8398540085181594,
+     "p95_ms": 1.0982722393237054,
+     "qps": 1206.7468613917918,
+     "queries": 2000,
+     "recall": 0.97505
+    }
+   ],
+   "rep": 0,
+   "system": "USearch 2.26.6"
+  },
+  {
+   "build_s": 10.362,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.047,
+     "p95_ms": 0.063,
+     "qps": 20951.183741881414,
+     "queries": 2000,
+     "recall": 0.7679
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.045,
+     "p95_ms": 0.061,
+     "qps": 21772.26213803614,
+     "queries": 2000,
+     "recall": 0.7679
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.074,
+     "p95_ms": 0.094,
+     "qps": 13428.226131328052,
+     "queries": 2000,
+     "recall": 0.8405
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.14,
+     "p95_ms": 0.199,
+     "qps": 6938.180808991882,
+     "queries": 2000,
+     "recall": 0.9084
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.254,
+     "p95_ms": 0.325,
+     "qps": 3922.9531991683334,
+     "queries": 2000,
+     "recall": 0.9561
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.5,
+     "p95_ms": 0.639,
+     "qps": 2008.8792462685067,
+     "queries": 2000,
+     "recall": 0.9823
+    }
+   ],
+   "rep": 0,
+   "system": "Aster 1.1.0"
+  },
+  {
+   "build_s": 6.214717541006394,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.05141651490703225,
+     "p95_ms": 0.07821213221177459,
+     "qps": 18337.201680515933,
+     "queries": 2000,
+     "recall": 0.6202
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.08458300726488233,
+     "p95_ms": 0.12571225524879992,
+     "qps": 11228.32945667732,
+     "queries": 2000,
+     "recall": 0.733
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.14785403618589044,
+     "p95_ms": 0.20407856791280207,
+     "qps": 6584.618149645376,
+     "queries": 2000,
+     "recall": 0.82245
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.27527048951014876,
+     "p95_ms": 0.372310756938532,
+     "qps": 3592.997829025165,
+     "queries": 2000,
+     "recall": 0.8922
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.5446670111268759,
+     "p95_ms": 0.8345021051354704,
+     "qps": 1747.2440130471598,
+     "queries": 2000,
+     "recall": 0.94305
+    },
+    {
+     "ef": 512,
+     "p50_ms": 1.0697295074351132,
+     "p95_ms": 1.9985059741884468,
+     "qps": 869.7688936005026,
+     "queries": 2000,
+     "recall": 0.9752
+    }
+   ],
+   "rep": 1,
+   "system": "USearch 2.26.6"
+  },
+  {
+   "build_s": 5.008504083030857,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.04666706081479788,
+     "p95_ms": 0.09372878703288733,
+     "qps": 18852.17349861121,
+     "queries": 2000,
+     "recall": 0.63235
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.06889551877975464,
+     "p95_ms": 0.11416699271649122,
+     "qps": 13502.169315279598,
+     "queries": 2000,
+     "recall": 0.74265
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.1124795526266098,
+     "p95_ms": 0.18237701151520014,
+     "qps": 8387.925162275926,
+     "queries": 2000,
+     "recall": 0.8308
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.20422908710315824,
+     "p95_ms": 0.3772812720853835,
+     "qps": 4250.583255038771,
+     "queries": 2000,
+     "recall": 0.89655
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.3695415216498077,
+     "p95_ms": 0.4697243275586515,
+     "qps": 2680.512751118849,
+     "queries": 2000,
+     "recall": 0.9474
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.660604506265372,
+     "p95_ms": 0.8851305698044597,
+     "qps": 1468.1523841336934,
+     "queries": 2000,
+     "recall": 0.97655
+    }
+   ],
+   "rep": 1,
+   "system": "Faiss 1.16.1 HNSW"
+  },
+  {
+   "build_s": 5.910373791935854,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.0422910088673234,
+     "p95_ms": 0.06100209429860115,
+     "qps": 22994.047907901473,
+     "queries": 2000,
+     "recall": 0.6274
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.07168750744313002,
+     "p95_ms": 0.100293755531311,
+     "qps": 13627.755169545842,
+     "queries": 2000,
+     "recall": 0.7361
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.12754148337990046,
+     "p95_ms": 0.18938740249723196,
+     "qps": 7457.091816116938,
+     "queries": 2000,
+     "recall": 0.82475
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.2849370357580483,
+     "p95_ms": 1.0497378127183765,
+     "qps": 1913.1501144018303,
+     "queries": 2000,
+     "recall": 0.89325
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.6664165412075818,
+     "p95_ms": 3.816571127390488,
+     "qps": 724.2310563402583,
+     "queries": 2000,
+     "recall": 0.9459
+    },
+    {
+     "ef": 512,
+     "p50_ms": 1.0478119947947562,
+     "p95_ms": 3.657951805507764,
+     "qps": 653.6390293801807,
+     "queries": 2000,
+     "recall": 0.9765
+    }
+   ],
+   "rep": 1,
+   "system": "hnswlib 0.8.0"
+  },
+  {
+   "build_s": 12.202,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.056,
+     "p95_ms": 0.079,
+     "qps": 16843.52366515075,
+     "queries": 2000,
+     "recall": 0.7679
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.054,
+     "p95_ms": 0.075,
+     "qps": 18011.527377521616,
+     "queries": 2000,
+     "recall": 0.7679
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.093,
+     "p95_ms": 0.119,
+     "qps": 10705.491917353602,
+     "queries": 2000,
+     "recall": 0.8405
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.176,
+     "p95_ms": 0.233,
+     "qps": 5417.118093174432,
+     "queries": 2000,
+     "recall": 0.9084
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.315,
+     "p95_ms": 0.387,
+     "qps": 3206.772703950744,
+     "queries": 2000,
+     "recall": 0.9561
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.663,
+     "p95_ms": 1.671,
+     "qps": 1286.8687908580841,
+     "queries": 2000,
+     "recall": 0.9823
+    }
+   ],
+   "rep": 1,
+   "system": "Aster 1.1.0"
+  },
+  {
+   "build_s": 16.303,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.051,
+     "p95_ms": 0.078,
+     "qps": 18288.2223847842,
+     "queries": 2000,
+     "recall": 0.7679
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.057,
+     "p95_ms": 0.132,
+     "qps": 14413.375612568465,
+     "queries": 2000,
+     "recall": 0.7679
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.09,
+     "p95_ms": 0.158,
+     "qps": 10135.819987837016,
+     "queries": 2000,
+     "recall": 0.8405
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.16,
+     "p95_ms": 0.301,
+     "qps": 5522.726017562269,
+     "queries": 2000,
+     "recall": 0.9084
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.284,
+     "p95_ms": 0.532,
+     "qps": 3170.3760065943825,
+     "queries": 2000,
+     "recall": 0.9561
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.464,
+     "p95_ms": 0.833,
+     "qps": 1971.0647691883155,
+     "queries": 2000,
+     "recall": 0.9823
+    }
+   ],
+   "rep": 1,
+   "system": "Aster 1.2.0"
+  },
+  {
+   "build_s": 8.017333708005026,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.05058303941041231,
+     "p95_ms": 0.08625416667200625,
+     "qps": 18211.35792931493,
+     "queries": 2000,
+     "recall": 0.62545
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.07283349987119436,
+     "p95_ms": 0.11071314220316708,
+     "qps": 12501.495540267078,
+     "queries": 2000,
+     "recall": 0.7332
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.12347951997071505,
+     "p95_ms": 0.19317730329930782,
+     "qps": 7570.913455233804,
+     "queries": 2000,
+     "recall": 0.82415
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.21206249948590994,
+     "p95_ms": 0.2812476770486682,
+     "qps": 4680.844267771398,
+     "queries": 2000,
+     "recall": 0.8935
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.4309794749133289,
+     "p95_ms": 0.746237183921039,
+     "qps": 2185.8176012328468,
+     "queries": 2000,
+     "recall": 0.94605
+    },
+    {
+     "ef": 512,
+     "p50_ms": 1.3395619462244213,
+     "p95_ms": 4.234958608867599,
+     "qps": 473.5662997558731,
+     "queries": 2000,
+     "recall": 0.97705
+    }
+   ],
+   "rep": 2,
+   "system": "hnswlib 0.8.0"
+  },
+  {
+   "build_s": 12.062,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.039,
+     "p95_ms": 0.052,
+     "qps": 25138.260432378076,
+     "queries": 2000,
+     "recall": 0.7679
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.041,
+     "p95_ms": 0.056,
+     "qps": 23747.328425552125,
+     "queries": 2000,
+     "recall": 0.7679
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.07,
+     "p95_ms": 0.092,
+     "qps": 14042.97149276787,
+     "queries": 2000,
+     "recall": 0.8405
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.12,
+     "p95_ms": 0.148,
+     "qps": 8343.06691139663,
+     "queries": 2000,
+     "recall": 0.9084
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.218,
+     "p95_ms": 0.271,
+     "qps": 4600.027600165601,
+     "queries": 2000,
+     "recall": 0.9561
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.432,
+     "p95_ms": 0.598,
+     "qps": 2268.6025408348455,
+     "queries": 2000,
+     "recall": 0.9823
+    }
+   ],
+   "rep": 2,
+   "system": "Aster 1.2.0"
+  },
+  {
+   "build_s": 10.839,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.046,
+     "p95_ms": 0.067,
+     "qps": 20525.451559934318,
+     "queries": 2000,
+     "recall": 0.7679
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.045,
+     "p95_ms": 0.063,
+     "qps": 21164.021164021164,
+     "queries": 2000,
+     "recall": 0.7679
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.076,
+     "p95_ms": 0.1,
+     "qps": 12850.167052171679,
+     "queries": 2000,
+     "recall": 0.8405
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.152,
+     "p95_ms": 0.222,
+     "qps": 6245.316012990257,
+     "queries": 2000,
+     "recall": 0.9084
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.301,
+     "p95_ms": 1.042,
+     "qps": 2329.6990028888267,
+     "queries": 2000,
+     "recall": 0.9561
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.521,
+     "p95_ms": 0.713,
+     "qps": 1891.5749252827904,
+     "queries": 2000,
+     "recall": 0.9823
+    }
+   ],
+   "rep": 2,
+   "system": "Aster 1.1.0"
+  },
+  {
+   "build_s": 6.950254374998622,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.04808354424312711,
+     "p95_ms": 0.12296721688471733,
+     "qps": 16151.118566972125,
+     "queries": 2000,
+     "recall": 0.63235
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.06643804954364896,
+     "p95_ms": 0.15380032709799707,
+     "qps": 12201.032641905538,
+     "queries": 2000,
+     "recall": 0.74265
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.08170853834599257,
+     "p95_ms": 0.10542323580011725,
+     "qps": 12033.33468096501,
+     "queries": 2000,
+     "recall": 0.8308
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.15650002751499414,
+     "p95_ms": 0.20744106732308862,
+     "qps": 6221.331223917583,
+     "queries": 2000,
+     "recall": 0.89655
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.3008955391123891,
+     "p95_ms": 0.3659642185084522,
+     "qps": 3322.4936058650674,
+     "queries": 2000,
+     "recall": 0.9474
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.7260004640556872,
+     "p95_ms": 1.1749288940336555,
+     "qps": 1287.098654992319,
+     "queries": 2000,
+     "recall": 0.97655
+    }
+   ],
+   "rep": 2,
+   "system": "Faiss 1.16.1 HNSW"
+  },
+  {
+   "build_s": 7.482828167034313,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.04366703797131777,
+     "p95_ms": 0.06392017239704728,
+     "qps": 21997.141023383858,
+     "queries": 2000,
+     "recall": 0.61955
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.06643700180575252,
+     "p95_ms": 0.09346633451059459,
+     "qps": 14618.420968582408,
+     "queries": 2000,
+     "recall": 0.7328
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.11145847383886576,
+     "p95_ms": 0.1454233017284423,
+     "qps": 8922.59358297359,
+     "queries": 2000,
+     "recall": 0.8254
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.20166696049273014,
+     "p95_ms": 0.2617287798784673,
+     "qps": 4960.716899482545,
+     "queries": 2000,
+     "recall": 0.89295
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.3839580458588898,
+     "p95_ms": 0.48480560653842986,
+     "qps": 2641.544483248834,
+     "queries": 2000,
+     "recall": 0.9435
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.7545834523625672,
+     "p95_ms": 0.9516024496406317,
+     "qps": 1343.4064834983362,
+     "queries": 2000,
+     "recall": 0.9758
+    }
+   ],
+   "rep": 2,
+   "system": "USearch 2.26.6"
+  },
+  {
+   "build_s": 6.512,
+   "dataset": {
+    "base_sha256": "f6dbbc68019e1afed449c7e2130a3c1080565792ee36a6e205901fae1ff56d3b",
+    "dim": 784,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "7863279808a0cdaf285634574162096fcb54e0920847388b91d80e1c0f5644ee",
+    "metric": "l2",
+    "n": 60000,
+    "name": "fashion-mnist",
+    "queries": 2000,
+    "queries_sha256": "d777d78cd336604433301677e756429f9fd5ee74bf747f042b3ebb913b18bcbf",
+    "sha256": "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    "source": "https://ann-benchmarks.com/fashion-mnist-784-euclidean.hdf5",
+    "subset": "first 60000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.06,
+     "p95_ms": 0.077,
+     "qps": 16512.54953764861,
+     "queries": 2000,
+     "recall": 0.9932
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.063,
+     "p95_ms": 0.082,
+     "qps": 15703.517587939697,
+     "queries": 2000,
+     "recall": 0.9932
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.101,
+     "p95_ms": 0.183,
+     "qps": 9188.642837452908,
+     "queries": 2000,
+     "recall": 0.9981
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.145,
+     "p95_ms": 0.19,
+     "qps": 6818.491749624983,
+     "queries": 2000,
+     "recall": 0.9995
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.237,
+     "p95_ms": 0.306,
+     "qps": 4193.575442422209,
+     "queries": 2000,
+     "recall": 0.9998
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.397,
+     "p95_ms": 0.515,
+     "qps": 2487.129106871938,
+     "queries": 2000,
+     "recall": 1.0
+    }
+   ],
+   "rep": 0,
+   "system": "Aster 1.2.0"
+  },
+  {
+   "build_s": 5.144096540985629,
+   "dataset": {
+    "base_sha256": "f6dbbc68019e1afed449c7e2130a3c1080565792ee36a6e205901fae1ff56d3b",
+    "dim": 784,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "7863279808a0cdaf285634574162096fcb54e0920847388b91d80e1c0f5644ee",
+    "metric": "l2",
+    "n": 60000,
+    "name": "fashion-mnist",
+    "queries": 2000,
+    "queries_sha256": "d777d78cd336604433301677e756429f9fd5ee74bf747f042b3ebb913b18bcbf",
+    "sha256": "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    "source": "https://ann-benchmarks.com/fashion-mnist-784-euclidean.hdf5",
+    "subset": "first 60000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.0700000673532486,
+     "p95_ms": 0.08975419332273304,
+     "qps": 14121.27022973259,
+     "queries": 2000,
+     "recall": 0.969
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.10772945825010538,
+     "p95_ms": 0.14151042560115457,
+     "qps": 9132.842666614884,
+     "queries": 2000,
+     "recall": 0.99245
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.1717915292829275,
+     "p95_ms": 0.2278792206197977,
+     "qps": 5737.021175082963,
+     "queries": 2000,
+     "recall": 0.99715
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.23916648933663964,
+     "p95_ms": 0.31144829117693,
+     "qps": 4123.971749967731,
+     "queries": 2000,
+     "recall": 0.9989
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.3674375475384295,
+     "p95_ms": 0.4626417066901922,
+     "qps": 2704.8879123047464,
+     "queries": 2000,
+     "recall": 0.9995
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.6685209809802473,
+     "p95_ms": 0.8245850971434265,
+     "qps": 1479.824119341864,
+     "queries": 2000,
+     "recall": 0.99965
+    }
+   ],
+   "rep": 0,
+   "system": "Faiss 1.16.1 HNSW"
+  },
+  {
+   "build_s": 6.322,
+   "dataset": {
+    "base_sha256": "f6dbbc68019e1afed449c7e2130a3c1080565792ee36a6e205901fae1ff56d3b",
+    "dim": 784,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "7863279808a0cdaf285634574162096fcb54e0920847388b91d80e1c0f5644ee",
+    "metric": "l2",
+    "n": 60000,
+    "name": "fashion-mnist",
+    "queries": 2000,
+    "queries_sha256": "d777d78cd336604433301677e756429f9fd5ee74bf747f042b3ebb913b18bcbf",
+    "sha256": "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    "source": "https://ann-benchmarks.com/fashion-mnist-784-euclidean.hdf5",
+    "subset": "first 60000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.15,
+     "p95_ms": 0.244,
+     "qps": 6280.223575959304,
+     "queries": 2000,
+     "recall": 0.9932
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.211,
+     "p95_ms": 0.725,
+     "qps": 3185.119123455217,
+     "queries": 2000,
+     "recall": 0.9932
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.32,
+     "p95_ms": 0.631,
+     "qps": 2668.3744262994983,
+     "queries": 2000,
+     "recall": 0.9981
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.486,
+     "p95_ms": 1.202,
+     "qps": 1655.3824761211076,
+     "queries": 2000,
+     "recall": 0.9995
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.643,
+     "p95_ms": 1.184,
+     "qps": 1376.4056542744277,
+     "queries": 2000,
+     "recall": 0.9998
+    },
+    {
+     "ef": 512,
+     "p50_ms": 1.108,
+     "p95_ms": 2.364,
+     "qps": 786.7820613690009,
+     "queries": 2000,
+     "recall": 1.0
+    }
+   ],
+   "rep": 0,
+   "system": "Aster 1.1.0"
+  },
+  {
+   "build_s": 11.283521250006743,
+   "dataset": {
+    "base_sha256": "f6dbbc68019e1afed449c7e2130a3c1080565792ee36a6e205901fae1ff56d3b",
+    "dim": 784,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "7863279808a0cdaf285634574162096fcb54e0920847388b91d80e1c0f5644ee",
+    "metric": "l2",
+    "n": 60000,
+    "name": "fashion-mnist",
+    "queries": 2000,
+    "queries_sha256": "d777d78cd336604433301677e756429f9fd5ee74bf747f042b3ebb913b18bcbf",
+    "sha256": "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    "source": "https://ann-benchmarks.com/fashion-mnist-784-euclidean.hdf5",
+    "subset": "first 60000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.18060399452224374,
+     "p95_ms": 0.29456495540216565,
+     "qps": 5191.9058499852945,
+     "queries": 2000,
+     "recall": 0.9678
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.24531246162950993,
+     "p95_ms": 0.33013333450071514,
+     "qps": 3987.1727998128545,
+     "queries": 2000,
+     "recall": 0.99185
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.3691664896905422,
+     "p95_ms": 0.5039788200519979,
+     "qps": 2656.1548664191946,
+     "queries": 2000,
+     "recall": 0.9977
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.5424580303952098,
+     "p95_ms": 0.7423434581141919,
+     "qps": 1811.0232512820953,
+     "queries": 2000,
+     "recall": 0.999
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.8409584988839924,
+     "p95_ms": 1.1475920327939093,
+     "qps": 1157.1403324264377,
+     "queries": 2000,
+     "recall": 0.9996
+    },
+    {
+     "ef": 512,
+     "p50_ms": 1.3748125056736171,
+     "p95_ms": 2.3090079484973103,
+     "qps": 670.7808482250307,
+     "queries": 2000,
+     "recall": 0.99985
+    }
+   ],
+   "rep": 0,
+   "system": "hnswlib 0.8.0"
+  },
+  {
+   "build_s": 14.273044208064675,
+   "dataset": {
+    "base_sha256": "f6dbbc68019e1afed449c7e2130a3c1080565792ee36a6e205901fae1ff56d3b",
+    "dim": 784,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "7863279808a0cdaf285634574162096fcb54e0920847388b91d80e1c0f5644ee",
+    "metric": "l2",
+    "n": 60000,
+    "name": "fashion-mnist",
+    "queries": 2000,
+    "queries_sha256": "d777d78cd336604433301677e756429f9fd5ee74bf747f042b3ebb913b18bcbf",
+    "sha256": "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    "source": "https://ann-benchmarks.com/fashion-mnist-784-euclidean.hdf5",
+    "subset": "first 60000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.16239553224295378,
+     "p95_ms": 0.2179580507799983,
+     "qps": 6030.886957257771,
+     "queries": 2000,
+     "recall": 0.96815
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.21175004076212645,
+     "p95_ms": 0.27704729582183063,
+     "qps": 4671.968445769995,
+     "queries": 2000,
+     "recall": 0.9904
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.32537500374019146,
+     "p95_ms": 0.5460145999677478,
+     "qps": 2874.594549030165,
+     "queries": 2000,
+     "recall": 0.9963
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.46295905485749245,
+     "p95_ms": 0.6191396794747561,
+     "qps": 2129.637349304719,
+     "queries": 2000,
+     "recall": 0.99785
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.7406669901683927,
+     "p95_ms": 1.0026122676208615,
+     "qps": 1330.8470506271954,
+     "queries": 2000,
+     "recall": 0.9984
+    },
+    {
+     "ef": 512,
+     "p50_ms": 1.7851460142992437,
+     "p95_ms": 3.7391582736745472,
+     "qps": 494.430745081093,
+     "queries": 2000,
+     "recall": 0.99855
+    }
+   ],
+   "rep": 0,
+   "system": "USearch 2.26.6"
+  },
+  {
+   "build_s": 13.533144667046145,
+   "dataset": {
+    "base_sha256": "f6dbbc68019e1afed449c7e2130a3c1080565792ee36a6e205901fae1ff56d3b",
+    "dim": 784,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "7863279808a0cdaf285634574162096fcb54e0920847388b91d80e1c0f5644ee",
+    "metric": "l2",
+    "n": 60000,
+    "name": "fashion-mnist",
+    "queries": 2000,
+    "queries_sha256": "d777d78cd336604433301677e756429f9fd5ee74bf747f042b3ebb913b18bcbf",
+    "sha256": "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    "source": "https://ann-benchmarks.com/fashion-mnist-784-euclidean.hdf5",
+    "subset": "first 60000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.16483344370499253,
+     "p95_ms": 0.2464914519805461,
+     "qps": 5726.012550057904,
+     "queries": 2000,
+     "recall": 0.967
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.21918758284300566,
+     "p95_ms": 0.3114146122243255,
+     "qps": 4410.100202056697,
+     "queries": 2000,
+     "recall": 0.99
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.5328744882717729,
+     "p95_ms": 0.9975101856980472,
+     "qps": 1667.27544056881,
+     "queries": 2000,
+     "recall": 0.99565
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.5321459611877799,
+     "p95_ms": 0.7619579613674432,
+     "qps": 1817.2719928864442,
+     "queries": 2000,
+     "recall": 0.99705
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.7864585495553911,
+     "p95_ms": 1.100499671883881,
+     "qps": 1234.5412796810067,
+     "queries": 2000,
+     "recall": 0.9978
+    },
+    {
+     "ef": 512,
+     "p50_ms": 1.761208928655833,
+     "p95_ms": 2.8447000368032604,
+     "qps": 536.7700231051482,
+     "queries": 2000,
+     "recall": 0.998
+    }
+   ],
+   "rep": 1,
+   "system": "USearch 2.26.6"
+  },
+  {
+   "build_s": 8.707,
+   "dataset": {
+    "base_sha256": "f6dbbc68019e1afed449c7e2130a3c1080565792ee36a6e205901fae1ff56d3b",
+    "dim": 784,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "7863279808a0cdaf285634574162096fcb54e0920847388b91d80e1c0f5644ee",
+    "metric": "l2",
+    "n": 60000,
+    "name": "fashion-mnist",
+    "queries": 2000,
+    "queries_sha256": "d777d78cd336604433301677e756429f9fd5ee74bf747f042b3ebb913b18bcbf",
+    "sha256": "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    "source": "https://ann-benchmarks.com/fashion-mnist-784-euclidean.hdf5",
+    "subset": "first 60000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.111,
+     "p95_ms": 0.151,
+     "qps": 8862.105636299186,
+     "queries": 2000,
+     "recall": 0.9932
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.11,
+     "p95_ms": 0.149,
+     "qps": 9007.386056566385,
+     "queries": 2000,
+     "recall": 0.9932
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.161,
+     "p95_ms": 0.219,
+     "qps": 6130.080304051983,
+     "queries": 2000,
+     "recall": 0.9981
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.265,
+     "p95_ms": 0.387,
+     "qps": 3633.720930232558,
+     "queries": 2000,
+     "recall": 0.9995
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.41,
+     "p95_ms": 0.565,
+     "qps": 2391.257562352041,
+     "queries": 2000,
+     "recall": 0.9998
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.677,
+     "p95_ms": 0.968,
+     "qps": 1438.0419620644532,
+     "queries": 2000,
+     "recall": 1.0
+    }
+   ],
+   "rep": 1,
+   "system": "Aster 1.1.0"
+  },
+  {
+   "build_s": 7.026,
+   "dataset": {
+    "base_sha256": "f6dbbc68019e1afed449c7e2130a3c1080565792ee36a6e205901fae1ff56d3b",
+    "dim": 784,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "7863279808a0cdaf285634574162096fcb54e0920847388b91d80e1c0f5644ee",
+    "metric": "l2",
+    "n": 60000,
+    "name": "fashion-mnist",
+    "queries": 2000,
+    "queries_sha256": "d777d78cd336604433301677e756429f9fd5ee74bf747f042b3ebb913b18bcbf",
+    "sha256": "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    "source": "https://ann-benchmarks.com/fashion-mnist-784-euclidean.hdf5",
+    "subset": "first 60000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.058,
+     "p95_ms": 0.074,
+     "qps": 17241.379310344826,
+     "queries": 2000,
+     "recall": 0.9932
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.059,
+     "p95_ms": 0.075,
+     "qps": 16889.03901368012,
+     "queries": 2000,
+     "recall": 0.9932
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.085,
+     "p95_ms": 0.109,
+     "qps": 11645.510655642249,
+     "queries": 2000,
+     "recall": 0.9981
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.139,
+     "p95_ms": 0.181,
+     "qps": 7141.83688044565,
+     "queries": 2000,
+     "recall": 0.9995
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.249,
+     "p95_ms": 0.374,
+     "qps": 3828.337353087554,
+     "queries": 2000,
+     "recall": 0.9998
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.393,
+     "p95_ms": 0.518,
+     "qps": 2503.4422330704715,
+     "queries": 2000,
+     "recall": 1.0
+    }
+   ],
+   "rep": 1,
+   "system": "Aster 1.2.0"
+  },
+  {
+   "build_s": 12.634668249986134,
+   "dataset": {
+    "base_sha256": "f6dbbc68019e1afed449c7e2130a3c1080565792ee36a6e205901fae1ff56d3b",
+    "dim": 784,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "7863279808a0cdaf285634574162096fcb54e0920847388b91d80e1c0f5644ee",
+    "metric": "l2",
+    "n": 60000,
+    "name": "fashion-mnist",
+    "queries": 2000,
+    "queries_sha256": "d777d78cd336604433301677e756429f9fd5ee74bf747f042b3ebb913b18bcbf",
+    "sha256": "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    "source": "https://ann-benchmarks.com/fashion-mnist-784-euclidean.hdf5",
+    "subset": "first 60000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.22145849652588367,
+     "p95_ms": 0.4332249518483876,
+     "qps": 3935.095167526571,
+     "queries": 2000,
+     "recall": 0.96795
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.3119164612144232,
+     "p95_ms": 0.7116806693375111,
+     "qps": 2628.627391508602,
+     "queries": 2000,
+     "recall": 0.9917
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.5014170310460031,
+     "p95_ms": 1.044726703548804,
+     "qps": 1685.0017740717458,
+     "queries": 2000,
+     "recall": 0.9977
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.7538959616795182,
+     "p95_ms": 1.473335496848449,
+     "qps": 1162.9000673144415,
+     "queries": 2000,
+     "recall": 0.999
+    },
+    {
+     "ef": 256,
+     "p50_ms": 1.059417030774057,
+     "p95_ms": 2.2323181328829373,
+     "qps": 809.830819371604,
+     "queries": 2000,
+     "recall": 0.9996
+    },
+    {
+     "ef": 512,
+     "p50_ms": 1.4255624846555293,
+     "p95_ms": 2.051956212380901,
+     "qps": 670.9480281375068,
+     "queries": 2000,
+     "recall": 0.99985
+    }
+   ],
+   "rep": 1,
+   "system": "hnswlib 0.8.0"
+  },
+  {
+   "build_s": 5.576528083067387,
+   "dataset": {
+    "base_sha256": "f6dbbc68019e1afed449c7e2130a3c1080565792ee36a6e205901fae1ff56d3b",
+    "dim": 784,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "7863279808a0cdaf285634574162096fcb54e0920847388b91d80e1c0f5644ee",
+    "metric": "l2",
+    "n": 60000,
+    "name": "fashion-mnist",
+    "queries": 2000,
+    "queries_sha256": "d777d78cd336604433301677e756429f9fd5ee74bf747f042b3ebb913b18bcbf",
+    "sha256": "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    "source": "https://ann-benchmarks.com/fashion-mnist-784-euclidean.hdf5",
+    "subset": "first 60000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.0780625268816948,
+     "p95_ms": 0.10429316898807883,
+     "qps": 12604.266051535453,
+     "queries": 2000,
+     "recall": 0.969
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.12660445645451546,
+     "p95_ms": 0.18071430968120694,
+     "qps": 7667.8749899928,
+     "queries": 2000,
+     "recall": 0.99245
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.1869789557531476,
+     "p95_ms": 0.26905564591288567,
+     "qps": 5149.989058917815,
+     "queries": 2000,
+     "recall": 0.99715
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.25085394736379385,
+     "p95_ms": 0.3304316138383001,
+     "qps": 3921.7547754077464,
+     "queries": 2000,
+     "recall": 0.9989
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.4119579680263996,
+     "p95_ms": 0.510556559311226,
+     "qps": 2414.313803966656,
+     "queries": 2000,
+     "recall": 0.9995
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.770999991800636,
+     "p95_ms": 0.9638327406719327,
+     "qps": 1276.5165150136584,
+     "queries": 2000,
+     "recall": 0.99965
+    }
+   ],
+   "rep": 1,
+   "system": "Faiss 1.16.1 HNSW"
+  },
+  {
+   "build_s": 17.492086624959484,
+   "dataset": {
+    "base_sha256": "f6dbbc68019e1afed449c7e2130a3c1080565792ee36a6e205901fae1ff56d3b",
+    "dim": 784,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "7863279808a0cdaf285634574162096fcb54e0920847388b91d80e1c0f5644ee",
+    "metric": "l2",
+    "n": 60000,
+    "name": "fashion-mnist",
+    "queries": 2000,
+    "queries_sha256": "d777d78cd336604433301677e756429f9fd5ee74bf747f042b3ebb913b18bcbf",
+    "sha256": "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    "source": "https://ann-benchmarks.com/fashion-mnist-784-euclidean.hdf5",
+    "subset": "first 60000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.33981300657615066,
+     "p95_ms": 1.393602084135636,
+     "qps": 1880.3618427810143,
+     "queries": 2000,
+     "recall": 0.96775
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.4802494659088552,
+     "p95_ms": 1.33409735863097,
+     "qps": 1671.1692833904856,
+     "queries": 2000,
+     "recall": 0.99045
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.564479036256671,
+     "p95_ms": 1.2405065819621084,
+     "qps": 1509.3988162350718,
+     "queries": 2000,
+     "recall": 0.99615
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.6099165184423327,
+     "p95_ms": 1.270971162011847,
+     "qps": 1403.9765757499429,
+     "queries": 2000,
+     "recall": 0.9978
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.9430004865862429,
+     "p95_ms": 1.8757253128569573,
+     "qps": 950.534563014537,
+     "queries": 2000,
+     "recall": 0.9984
+    },
+    {
+     "ef": 512,
+     "p50_ms": 1.3775204424746335,
+     "p95_ms": 2.1788381214719266,
+     "qps": 691.6024493048443,
+     "queries": 2000,
+     "recall": 0.99855
+    }
+   ],
+   "rep": 2,
+   "system": "USearch 2.26.6"
+  },
+  {
+   "build_s": 7.391283291974105,
+   "dataset": {
+    "base_sha256": "f6dbbc68019e1afed449c7e2130a3c1080565792ee36a6e205901fae1ff56d3b",
+    "dim": 784,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "7863279808a0cdaf285634574162096fcb54e0920847388b91d80e1c0f5644ee",
+    "metric": "l2",
+    "n": 60000,
+    "name": "fashion-mnist",
+    "queries": 2000,
+    "queries_sha256": "d777d78cd336604433301677e756429f9fd5ee74bf747f042b3ebb913b18bcbf",
+    "sha256": "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    "source": "https://ann-benchmarks.com/fashion-mnist-784-euclidean.hdf5",
+    "subset": "first 60000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.07677054964005947,
+     "p95_ms": 0.11045800056308508,
+     "qps": 12537.630416295302,
+     "queries": 2000,
+     "recall": 0.969
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.11531240306794643,
+     "p95_ms": 0.16188339213840663,
+     "qps": 8428.910642801642,
+     "queries": 2000,
+     "recall": 0.99245
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.16508303815498948,
+     "p95_ms": 0.24650416453368962,
+     "qps": 5807.849100827449,
+     "queries": 2000,
+     "recall": 0.99715
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.2353334566578269,
+     "p95_ms": 0.30958502320572734,
+     "qps": 4173.229618346403,
+     "queries": 2000,
+     "recall": 0.9989
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.37793751107528806,
+     "p95_ms": 0.4855208215303719,
+     "qps": 2611.0231975338065,
+     "queries": 2000,
+     "recall": 0.9995
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.8718540193513036,
+     "p95_ms": 1.4064252958633006,
+     "qps": 1069.5589190461342,
+     "queries": 2000,
+     "recall": 0.99965
+    }
+   ],
+   "rep": 2,
+   "system": "Faiss 1.16.1 HNSW"
+  },
+  {
+   "build_s": 10.191,
+   "dataset": {
+    "base_sha256": "f6dbbc68019e1afed449c7e2130a3c1080565792ee36a6e205901fae1ff56d3b",
+    "dim": 784,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "7863279808a0cdaf285634574162096fcb54e0920847388b91d80e1c0f5644ee",
+    "metric": "l2",
+    "n": 60000,
+    "name": "fashion-mnist",
+    "queries": 2000,
+    "queries_sha256": "d777d78cd336604433301677e756429f9fd5ee74bf747f042b3ebb913b18bcbf",
+    "sha256": "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    "source": "https://ann-benchmarks.com/fashion-mnist-784-euclidean.hdf5",
+    "subset": "first 60000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.119,
+     "p95_ms": 0.176,
+     "qps": 8128.759551292473,
+     "queries": 2000,
+     "recall": 0.9932
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.121,
+     "p95_ms": 0.172,
+     "qps": 8078.196946441554,
+     "queries": 2000,
+     "recall": 0.9932
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.189,
+     "p95_ms": 0.313,
+     "qps": 4983.305925150746,
+     "queries": 2000,
+     "recall": 0.9981
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.322,
+     "p95_ms": 0.524,
+     "qps": 2921.584667523665,
+     "queries": 2000,
+     "recall": 0.9995
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.497,
+     "p95_ms": 0.733,
+     "qps": 1947.38174524352,
+     "queries": 2000,
+     "recall": 0.9998
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.75,
+     "p95_ms": 1.173,
+     "qps": 1258.9543125479977,
+     "queries": 2000,
+     "recall": 1.0
+    }
+   ],
+   "rep": 2,
+   "system": "Aster 1.1.0"
+  },
+  {
+   "build_s": 14.74223133304622,
+   "dataset": {
+    "base_sha256": "f6dbbc68019e1afed449c7e2130a3c1080565792ee36a6e205901fae1ff56d3b",
+    "dim": 784,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "7863279808a0cdaf285634574162096fcb54e0920847388b91d80e1c0f5644ee",
+    "metric": "l2",
+    "n": 60000,
+    "name": "fashion-mnist",
+    "queries": 2000,
+    "queries_sha256": "d777d78cd336604433301677e756429f9fd5ee74bf747f042b3ebb913b18bcbf",
+    "sha256": "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    "source": "https://ann-benchmarks.com/fashion-mnist-784-euclidean.hdf5",
+    "subset": "first 60000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.17668749205768108,
+     "p95_ms": 0.3047687991056591,
+     "qps": 5267.176361939226,
+     "queries": 2000,
+     "recall": 0.9678
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.23235444677993655,
+     "p95_ms": 0.3248749999329448,
+     "qps": 4177.208387141642,
+     "queries": 2000,
+     "recall": 0.9917
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.35791652044281363,
+     "p95_ms": 0.5202505679335445,
+     "qps": 2682.8052336897194,
+     "queries": 2000,
+     "recall": 0.9977
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.6546255317516625,
+     "p95_ms": 1.2051889323629434,
+     "qps": 1393.936266968434,
+     "queries": 2000,
+     "recall": 0.999
+    },
+    {
+     "ef": 256,
+     "p50_ms": 1.2952705146744847,
+     "p95_ms": 2.0986710966099054,
+     "qps": 737.4890568185932,
+     "queries": 2000,
+     "recall": 0.9996
+    },
+    {
+     "ef": 512,
+     "p50_ms": 2.0745834917761385,
+     "p95_ms": 3.126926807453856,
+     "qps": 465.22890845674567,
+     "queries": 2000,
+     "recall": 0.99985
+    }
+   ],
+   "rep": 2,
+   "system": "hnswlib 0.8.0"
+  },
+  {
+   "build_s": 24.879,
+   "dataset": {
+    "base_sha256": "f6dbbc68019e1afed449c7e2130a3c1080565792ee36a6e205901fae1ff56d3b",
+    "dim": 784,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "7863279808a0cdaf285634574162096fcb54e0920847388b91d80e1c0f5644ee",
+    "metric": "l2",
+    "n": 60000,
+    "name": "fashion-mnist",
+    "queries": 2000,
+    "queries_sha256": "d777d78cd336604433301677e756429f9fd5ee74bf747f042b3ebb913b18bcbf",
+    "sha256": "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    "source": "https://ann-benchmarks.com/fashion-mnist-784-euclidean.hdf5",
+    "subset": "first 60000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "points": [
+    {
+     "ef": 16,
+     "p50_ms": 0.101,
+     "p95_ms": 0.161,
+     "qps": 9441.979038806534,
+     "queries": 2000,
+     "recall": 0.9932
+    },
+    {
+     "ef": 32,
+     "p50_ms": 0.09,
+     "p95_ms": 0.143,
+     "qps": 10500.89257586895,
+     "queries": 2000,
+     "recall": 0.9932
+    },
+    {
+     "ef": 64,
+     "p50_ms": 0.116,
+     "p95_ms": 0.162,
+     "qps": 8397.010664203543,
+     "queries": 2000,
+     "recall": 0.9981
+    },
+    {
+     "ef": 128,
+     "p50_ms": 0.174,
+     "p95_ms": 0.227,
+     "qps": 5666.043401892458,
+     "queries": 2000,
+     "recall": 0.9995
+    },
+    {
+     "ef": 256,
+     "p50_ms": 0.304,
+     "p95_ms": 0.428,
+     "qps": 3205.8474657775782,
+     "queries": 2000,
+     "recall": 0.9998
+    },
+    {
+     "ef": 512,
+     "p50_ms": 0.502,
+     "p95_ms": 0.688,
+     "qps": 1935.1717464925011,
+     "queries": 2000,
+     "recall": 1.0
+    }
+   ],
+   "rep": 2,
+   "system": "Aster 1.2.0"
+  }
+ ],
+ "run_id": "engine-1.2.0",
+ "schema": 1
+}

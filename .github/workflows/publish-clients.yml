@@ -134,7 +134,7 @@ jobs:
         if: env.NODE_AUTH_TOKEN != ''
         working-directory: clients/javascript
         run: |
-          if [ "$(npm view "@aster-db/client@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
+          if [ "$(npm view "@asterdb/client@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
             echo "$VERSION is already on npm"
             exit 0
           fi
@@ -158,7 +158,7 @@ jobs:
         run: |
           if [ -z "$MAVEN_CENTRAL_USERNAME" ] || [ -z "$MAVEN_CENTRAL_PASSWORD" ] || [ -z "$MAVEN_GPG_KEY" ]; then
             echo "::warning::Maven Central secrets are not set; Maven Central skipped"
-          elif curl -fsI "https://repo1.maven.org/maven2/io/github/cenkcorapci/aster-client/$VERSION/" >/dev/null; then
+          elif curl -fsI "https://repo1.maven.org/maven2/dev/asterdb/aster-client/$VERSION/" >/dev/null; then
             echo "$VERSION is already on Maven Central"
           else
             echo "publish=true" >> "$GITHUB_OUTPUT"

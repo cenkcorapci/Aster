@@ -1,4 +1,4 @@
-package io.github.cenkcorapci.aster;
+package dev.asterdb;
 
 import java.util.List;
 

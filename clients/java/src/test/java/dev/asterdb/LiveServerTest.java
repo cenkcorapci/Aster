@@ -1,4 +1,4 @@
-package io.github.cenkcorapci.aster;
+package dev.asterdb;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;

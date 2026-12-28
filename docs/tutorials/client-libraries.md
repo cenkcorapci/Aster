@@ -52,11 +52,11 @@ hits = products.search(query, top_k=10, ef_search=128)
 ## JavaScript / TypeScript
 
 ```bash
-npm install @aster-db/client
+npm install @asterdb/client
 ```
 
 ```ts
-import { AsterClient } from "@aster-db/client";
+import { AsterClient } from "@asterdb/client";
 
 const client = new AsterClient({ url: "http://127.0.0.1:8080" });
 const products = await client.createCollection("products", { dimension: 384 });
@@ -110,7 +110,7 @@ Java 17 or newer.
 
 ```xml
 <dependency>
-  <groupId>io.github.cenkcorapci</groupId>
+  <groupId>dev.asterdb</groupId>
   <artifactId>aster-client</artifactId>
   <version>1.2.0</version>
 </dependency>
@@ -130,11 +130,11 @@ List<Hit> hits = products.search(query, SearchOptions.topK(10).withEfSearch(128)
 Built with 2.13, usable from Scala 3. Wraps the Java client in `Future`s.
 
 ```scala
-libraryDependencies += "io.github.cenkcorapci" % "aster-client-scala_2.13" % "1.2.0"
+libraryDependencies += "dev.asterdb" % "aster-client-scala_2.13" % "1.2.0"
 ```
 
 ```scala
-import io.github.cenkcorapci.aster.scaladsl._
+import dev.asterdb.scaladsl._
 
 val client = AsterClient("http://127.0.0.1:8080")
 for {

@@ -23,6 +23,7 @@ bazel run //aster/cli:aster -- serve --data-dir /tmp/aster-data --port 8080
 | `PUT` | `/v1/collections/{name}` | Create (`dimension`, `metric`) |
 | `GET` | `/v1/collections/{name}` | Describe |
 | `DELETE` | `/v1/collections/{name}` | Drop collection and delete its data dir |
+| `POST` | `/v1/collections/{name}/docs` | Upsert many documents (1.2.0 or newer) |
 | `PUT` | `/v1/collections/{name}/docs/{id}` | Upsert document |
 | `GET` | `/v1/collections/{name}/docs/{id}` | Get document |
 | `DELETE` | `/v1/collections/{name}/docs/{id}` | Tombstone delete |
@@ -56,6 +57,31 @@ curl -s "${KEY[@]}" -X POST "$BASE/v1/collections/products/search" \
 
 curl -s "${KEY[@]}" "$BASE/v1/usage"
 ```
+
+## Batch writes
+
+One request can carry up to 10,000 documents within the 16 MiB body limit:
+
+```bash
+curl -s "${KEY[@]}" -X POST "$BASE/v1/collections/products/docs" \
+  -H 'Content-Type: application/json' \
+  -d '{"docs":[
+        {"id":"sku-1","vector":[0.1,0.2,0.3],"tags":["sale"]},
+        {"id":"sku-2","vector":[0.3,0.1,0.2],"metadata":"blue"}]}'
+# {"status":"ok","upserted":2}
+```
+
+An invalid document, or an id that occurs twice, rejects the whole request with 400
+and writes nothing. For loading data this is much faster than single writes.
+
+## Connections
+
+The server speaks HTTP/1.1 and keeps connections open, so reuse them: a new
+connection per request can cost more than the search. Idle connections close after
+60 seconds. Up to 256 connections are served at the same time, and further ones
+wait. Send a `Content-Length`; chunked request bodies get 411.
+
+There is no TLS. Put a proxy in front of the server outside a trusted network.
 
 ## On-disk layout
 

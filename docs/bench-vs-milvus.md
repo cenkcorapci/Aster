@@ -1,5 +1,11 @@
 # Aster vs Milvus (kind + MinIO)
 
+> **Historical.** These are smoke runs of older versions. They compare a
+> client-side sharded Aster with one competitor process, load Aster one row per
+> request, and report agreement between two approximate indexes, not recall. For
+> comparisons at equal recall and equal resources see the
+> [performance lab](benchmarks/README.md).
+
 Head-to-head on a laptop kind cluster: Aster multi-shard `serve` + MinIO sync
 vs Milvus standalone (rocksmq) on the same external MinIO. Shared deterministic
 corpus (seed `42`), cosine / IP on L2-normalized vectors, HNSW `M=16`,

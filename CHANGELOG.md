@@ -3,6 +3,43 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
+## [1.2.0] - 2026-12-28
+
+### Performance
+- Serve HTTP requests concurrently over keep-alive connections, up to 256 at a
+  time. 1.1.0 handled one request at a time and closed every connection.
+- Prefetch the whole vector during graph search instead of its first cache line.
+  Recall is unchanged.
+- Parse vectors in JSON bodies faster, with results identical to `strtof`.
+- Together these raise HTTP throughput with 16 clients on 4 cores from 2,395 to
+  10,937 searches/s on GloVe 100k and from 1,028 to 8,266 on 768 dimensions, at
+  the same recall. Loading 100,000 rows takes 0.4 s with batches, 9.5 s without.
+  In-process GloVe search did not get measurably faster. See the
+  [results](docs/benchmarks/results.md).
+
+### Added
+- `POST /v1/collections/{name}/docs` writes up to 10,000 documents in one request.
+- Working HTTP clients for Rust, JavaScript/TypeScript, Go, Java, Scala and C++.
+  They were stubs before. The Python client gains `upsert_batch`.
+- Release tags publish the clients to PyPI, crates.io, npm and Maven Central and
+  tag the Go module; see [publishing](docs/publishing.md).
+- A [performance lab](docs/benchmarks/README.md): recall against exact ground
+  truth, equal resource limits, pinned datasets, checked in CI.
+
+### Changed
+- Package names: `@asterdb/client` on npm, and `dev.asterdb:aster-client` and
+  `dev.asterdb:aster-client-scala_2.13` for the JVM, with the package
+  `dev.asterdb`. Nothing had been published under the earlier names.
+- The HTTP server answers 411 to chunked request bodies and rejects conflicting
+  `Content-Length` headers.
+
+### Fixed
+- Dropping a collection waits for requests that still use it, and its name can be
+  reused only after its files are gone.
+- Registering metrics from several threads could corrupt the registry.
+- Stopping the Thrift server could crash when a client was disconnecting.
+- An exception in a request handler returns 500 instead of ending the server.
+
 ## [1.1.0] - 2026-12-22
 
 ### Performance

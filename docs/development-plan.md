@@ -44,6 +44,12 @@ release work, most distribution work, tenancy, and hardening. M2 and M3 are
 not unstarted: their recorded implementation work is complete, while their
 milestone gates still need evidence.
 
+## Performance work
+
+The [performance lab](benchmarks/README.md) measures Aster against other engines
+at equal recall and equal resources. Not yet run: memory capacity at 1 GiB, data
+larger than RAM, many collections, restart time, x86, and a small rented server.
+
 ## Milestones
 
 ### M0 — Foundation (done)
@@ -86,13 +92,14 @@ ASan/TSan clean.
 
 ### M5 — Client libraries: transport + protocol (~6 weeks)
 
-Bazel Thrift codegen for all seven languages; pooling/retries/failover;
-conformance suite. Depends on the M4 server gate and the frozen IDL.
+HTTP clients for all seven languages are done and tested against a live server
+in CI. Remaining: Thrift transport, retries/failover, conformance suite. Depends on the M4 server gate and the frozen IDL.
 
 ### M6 — Release engineering (~3 weeks)
 
-Language rulesets in `MODULE.bazel`; publish PyPI / crates.io / Maven /
-npm / Go tags / Docker Hub from `vX.Y.Z`. Depends on M5 package outputs. See
+The publish workflow uploads to PyPI, crates.io, npm and Maven Central and tags
+the Go module from `vX.Y.Z`; it still needs registry credentials and a first
+upload. Images go to GHCR. See [publishing.md](publishing.md) and
 [versioning.md](versioning.md).
 
 ### M7 — Distribution (~10 weeks)

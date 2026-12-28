@@ -7,9 +7,9 @@ One client per language, all over the HTTP JSON API of `aster serve`. Examples:
 | --- | --- | --- |
 | `python/` | `aster-client` | PyPI |
 | `rust/` | `aster-client` | crates.io |
-| `javascript/` | `@aster-db/client` | npm |
-| `java/` | `io.github.cenkcorapci:aster-client` | Maven Central |
-| `scala/` | `io.github.cenkcorapci:aster-client-scala_2.13` | Maven Central |
+| `javascript/` | `@asterdb/client` | npm |
+| `java/` | `dev.asterdb:aster-client` | Maven Central |
+| `scala/` | `dev.asterdb:aster-client-scala_2.13` | Maven Central |
 | `go/` | `github.com/cenkcorapci/Aster/clients/go` | Git tag `clients/go/vX.Y.Z` |
 | `cpp/` | `//clients/cpp:aster_client` | none; build with Bazel |
 

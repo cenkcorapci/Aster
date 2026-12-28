@@ -131,7 +131,10 @@ Status ThriftServer::Listen() {
         std::make_shared<att::TFramedTransportFactory>();
     auto protocol_factory = std::make_shared<atp::TBinaryProtocolFactory>();
     auto processor = std::make_shared<AsterProcessor>(handler_);
-    auto thread_factory = std::make_shared<atc::ThreadFactory>();
+    // Joinable, so serve() returns only after every client thread has left the
+    // server. Detached threads could still be using it when it is destroyed.
+    auto thread_factory =
+        std::make_shared<atc::ThreadFactory>(/*detached=*/false);
 
     server_ = std::make_shared<ats::TThreadedServer>(
         processor, server_socket_, transport_factory, protocol_factory,

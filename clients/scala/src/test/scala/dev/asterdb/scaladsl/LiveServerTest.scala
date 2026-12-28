@@ -1,4 +1,4 @@
-package io.github.cenkcorapci.aster.scaladsl
+package dev.asterdb.scaladsl
 
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.Test

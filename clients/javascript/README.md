@@ -1,14 +1,14 @@
-# @aster-db/client
+# @asterdb/client
 
 Client for the [Aster](https://github.com/cenkcorapci/Aster) vector database over the HTTP JSON API of
 `aster serve`. Uses the built-in `fetch`; Node 18 or newer, no dependencies.
 
 ```bash
-npm install @aster-db/client
+npm install @asterdb/client
 ```
 
 ```ts
-import { AsterClient } from "@aster-db/client";
+import { AsterClient } from "@asterdb/client";
 
 const client = new AsterClient({ url: "http://127.0.0.1:8080" });
 const products = await client.createCollection("products", { dimension: 384 });

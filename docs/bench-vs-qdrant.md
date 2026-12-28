@@ -1,5 +1,11 @@
 # Aster vs Qdrant (kind + MinIO)
 
+> **Historical.** These are smoke runs of older versions. They compare a
+> client-side sharded Aster with one competitor process, load Aster one row per
+> request, and report agreement between two approximate indexes, not recall. For
+> comparisons at equal recall and equal resources see the
+> [performance lab](benchmarks/README.md).
+
 The Qdrant comparison reuses the Aster benchmark corpus and query workload so
 that both engines receive the same deterministic, L2-normalized vectors and
 queries. Aster runs as multiple shards with MinIO synchronization; Qdrant runs

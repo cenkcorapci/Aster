@@ -1,4 +1,4 @@
-package io.github.cenkcorapci.aster.scaladsl
+package dev.asterdb.scaladsl
 
 import java.time.{Duration => JavaDuration}
 
@@ -7,7 +7,7 @@ import scala.concurrent.{blocking, ExecutionContext, Future}
 import scala.jdk.CollectionConverters._
 import scala.jdk.OptionConverters._
 
-import io.github.cenkcorapci.{aster => java}
+import dev.{asterdb => java}
 
 /** A stored vector. The newest timestamp (microseconds) wins; None means now. */
 final case class Document(

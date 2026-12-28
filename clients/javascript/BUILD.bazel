@@ -1,4 +1,4 @@
-# Published to npm as @aster-db/client.
+# Published to npm as @asterdb/client.
 # Release pipeline: .github/workflows/publish-clients.yml.
 load("//tools/thrift:thrift.bzl", "aster_thrift_stubs")
 

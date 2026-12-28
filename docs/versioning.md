@@ -14,8 +14,9 @@ semver: a release is one `vX.Y.Z` that moves all artifacts together.
 | Python | `version` in [`clients/python/pyproject.toml`](../clients/python/pyproject.toml) |
 | Rust | `version` in [`clients/rust/Cargo.toml`](../clients/rust/Cargo.toml) |
 | JavaScript | `version` in [`clients/javascript/package.json`](../clients/javascript/package.json) |
-| Go | module version is the git tag (`vX.Y.Z`); no separate file bump |
-| Java / Scala / C++ client | follow the same release tag; packaging metadata lands with M6 publish jobs |
+| Go | the tag `clients/go/vX.Y.Z`, pushed by the publish workflow; no file to edit |
+| Java / Scala | passed to Maven by the publish workflow (`-Drevision=X.Y.Z`); no file to edit |
+| C++ client | built from the repository at the release tag |
 
 `scripts/bump-version.sh` keeps `VERSION`, `aster/core/version.h`, and the known
 package fields above in sync. Do not edit those fields by hand unless you also

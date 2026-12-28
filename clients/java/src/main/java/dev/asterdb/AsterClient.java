@@ -1,4 +1,4 @@
-package io.github.cenkcorapci.aster;
+package dev.asterdb;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
