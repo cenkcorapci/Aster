@@ -8,7 +8,7 @@ use std::str::FromStr;
 #[derive(Debug, PartialEq)]
 pub enum Json<'a> {
     Null,
-    Bool,
+    Bool(bool),
     /// As written, so that integers keep every digit.
     Number(&'a str),
     String(Cow<'a, str>),
@@ -34,6 +34,13 @@ impl Json<'_> {
     pub fn str(&self) -> Option<&str> {
         match self {
             Json::String(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn bool(&self) -> Option<bool> {
+        match self {
+            Json::Bool(value) => Some(*value),
             _ => None,
         }
     }
@@ -151,8 +158,8 @@ impl<'a> Parser<'a> {
                 Some(Json::Array(items))
             }
             b'"' => self.string().map(Json::String),
-            b't' => self.eat("true").then_some(Json::Bool),
-            b'f' => self.eat("false").then_some(Json::Bool),
+            b't' => self.eat("true").then_some(Json::Bool(true)),
+            b'f' => self.eat("false").then_some(Json::Bool(false)),
             b'n' => self.eat("null").then_some(Json::Null),
             _ => {
                 let start = self.at;

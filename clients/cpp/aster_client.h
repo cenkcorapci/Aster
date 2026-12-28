@@ -133,6 +133,43 @@ struct Hit {
   double score = 0.0;  // higher is better for every metric
 };
 
+// The configuration of a collection. A limit of 0 means unlimited. Aster Cloud
+// and servers before 1.6.0 do not report the settings, which are then 0.
+struct CollectionInfo {
+  std::string name;
+  uint32_t dimension = 0;
+  std::string metric;
+  uint32_t hnsw_m = 0;
+  uint32_t hnsw_ef_construction = 0;
+  uint32_t hnsw_ef_search = 0;  // of searches that give none
+  int64_t max_vectors = 0;
+  int64_t memory_budget_bytes = 0;  // for writes that are not on disk yet
+  int64_t max_qps = 0;              // searches per second
+  int64_t storage_quota_bytes = 0;  // count x dimension x 4 bytes
+
+  bool operator==(const CollectionInfo&) const = default;
+};
+
+// Live numbers of a collection. Aster Cloud reports only the first two.
+struct CollectionStats {
+  int64_t vectors = 0;  // with deleted and replaced documents until compacted
+  int64_t segments = 0;
+  int64_t buffered_documents = 0;  // not in a segment yet
+  int64_t write_memory_bytes = 0;
+  int64_t compaction_backlog = 0;  // segments above the number aimed for
+  bool merge_pending = false;      // segments will be merged once writes pause
+};
+
+// Totals of a server. The operations are counted since it started.
+struct ServerUsage {
+  int64_t collections = 0;
+  int64_t vectors = 0;
+  int64_t upserts = 0;
+  int64_t deletes = 0;
+  int64_t searches = 0;
+  int64_t gets = 0;
+};
+
 namespace detail {
 
 // ---- JSON -----------------------------------------------------------------
@@ -193,7 +230,7 @@ inline void AppendDocument(std::string& out, const Document& d) {
 struct Json {
   enum class Kind { kNull, kBool, kNumber, kString, kArray, kObject };
   Kind kind = Kind::kNull;
-  std::string text;               // a string, or a number as it was written
+  std::string text;               // a string; a number or bool as it was written
   std::vector<std::string> keys;  // of an object, one for each item
   std::vector<Json> items;
 
@@ -216,6 +253,11 @@ struct Json {
       s.replace(dot, 1, point);
     }
     return std::strtod(s.c_str(), nullptr);
+  }
+  // An integer member, or 0 if there is none.
+  int64_t Integer(std::string_view key) const {
+    const Json* v = Find(key);
+    return v != nullptr && v->kind == Kind::kNumber ? v->Integer() : 0;
   }
   int64_t Integer() const {
     int64_t v = 0;
@@ -273,9 +315,12 @@ class JsonParser {
       out.kind = Json::Kind::kString;
       return String(out.text);
     }
-    if (Eat("true") || Eat("false")) {
-      out.kind = Json::Kind::kBool;
-      return true;
+    for (const std::string_view word : {"true", "false"}) {
+      if (Eat(word)) {
+        out.kind = Json::Kind::kBool;
+        out.text = word;
+        return true;
+      }
     }
     if (Eat("null")) return true;
     const size_t n = std::min(rest_.find_first_not_of("0123456789+-.eE"), rest_.size());
@@ -703,6 +748,59 @@ class Transport {
   std::vector<std::unique_ptr<Connection>> idle_;
 };
 
+inline CollectionInfo ReadInfo(const Json& json) {
+  CollectionInfo info;
+  info.name = json.String("name");
+  info.dimension = static_cast<uint32_t>(json.Integer("dimension"));
+  info.metric = json.String("metric");
+  info.hnsw_m = static_cast<uint32_t>(json.Integer("hnsw_m"));
+  info.hnsw_ef_construction = static_cast<uint32_t>(json.Integer("hnsw_ef_construction"));
+  info.hnsw_ef_search = static_cast<uint32_t>(json.Integer("hnsw_ef_search"));
+  info.max_vectors = json.Integer("max_vectors");
+  info.memory_budget_bytes = json.Integer("memory_budget_bytes");
+  info.max_qps = json.Integer("max_qps");
+  info.storage_quota_bytes = json.Integer("storage_quota_bytes");
+  return info;
+}
+
+// The settings that can change while a collection is in use, for the builder
+// T. Limits default to 0, which means unlimited; requests over a limit fail
+// with status 429.
+template <typename T>
+class SettingsBuilder {
+ public:
+  // EfSearch of searches that give none. Default 64.
+  T& HnswEfSearch(uint32_t ef) { return Set("hnsw_ef_search", ef); }
+  // Most documents the collection may hold.
+  T& MaxVectors(int64_t count) { return Set("max_vectors", count); }
+  // Most memory for writes that are not on disk yet.
+  T& MemoryBudgetBytes(int64_t bytes) { return Set("memory_budget_bytes", bytes); }
+  // Most searches per second.
+  T& MaxQps(int64_t searches) { return Set("max_qps", searches); }
+  // Largest size of the vectors: count x dimension x 4 bytes.
+  T& StorageQuotaBytes(int64_t bytes) { return Set("storage_quota_bytes", bytes); }
+
+ protected:
+  T& Set(std::string_view name, int64_t value) {
+    std::erase_if(settings_, [&](const auto& s) { return s.first == name; });
+    settings_.emplace_back(name, value);
+    return static_cast<T&>(*this);
+  }
+  // Without braces: "a":1,"b":2
+  std::string Settings() const {
+    std::string out;
+    for (const auto& [name, value] : settings_) {
+      if (!out.empty()) out += ',';
+      AppendString(out, name);
+      out += ':' + std::to_string(value);
+    }
+    return out;
+  }
+
+ private:
+  std::vector<std::pair<std::string_view, int64_t>> settings_;
+};
+
 template <typename F>
 auto Async(F f) {
   return std::async(std::launch::async, std::move(f));
@@ -711,6 +809,7 @@ auto Async(F f) {
 }  // namespace detail
 
 class Query;
+class Configuration;
 
 // Handle to one collection. Cheap to copy, safe for concurrent use. The Async
 // functions copy their arguments. Like every future of std::async, theirs wait
@@ -801,12 +900,45 @@ class Collection {
   std::future<void> FlushAsync() const {
     return detail::Async([self = *this] { self.Flush(); });
   }
+
+  CollectionInfo Info() const { return detail::ReadInfo(transport_->Call("GET", path_)); }
+  std::future<CollectionInfo> InfoAsync() const {
+    return detail::Async([self = *this] { return self.Info(); });
+  }
+  // Starts a change of the running collection's settings (server 1.6.0 or
+  // newer): Configure().MaxVectors(2'000'000).HnswEfSearch(128).Apply(). Those
+  // not given stay as they are.
+  Configuration Configure() const;
+  CollectionStats Stats() const {
+    const detail::Json json = transport_->Call("GET", path_ + "/stats");
+    const detail::Json* pending = json.Find("idle_merge_pending");
+    return {.vectors = json.Integer("vectors_estimate"),
+            .segments = json.Integer("segment_count"),
+            .buffered_documents = json.Integer("memtable_rows"),
+            .write_memory_bytes = json.Integer("write_memory_bytes"),
+            .compaction_backlog = json.Integer("compaction_backlog"),
+            .merge_pending = pending != nullptr && pending->text == "true"};
+  }
+  std::future<CollectionStats> StatsAsync() const {
+    return detail::Async([self = *this] { return self.Stats(); });
+  }
+  // Merges all segments and reclaims the space of deleted documents. Flush first
+  // to include recent ones. Raise the client's timeout for large collections;
+  // after a timeout the server still finishes the work.
+  void Compact() const { transport_->Call("POST", path_ + "/compact"); }
+  std::future<void> CompactAsync() const {
+    return detail::Async([self = *this] { self.Compact(); });
+  }
   // Deletes the collection and its data.
   void Drop() const { transport_->Call("DELETE", path_); }
+  std::future<void> DropAsync() const {
+    return detail::Async([self = *this] { self.Drop(); });
+  }
 
  private:
   friend class Client;
   friend class CollectionBuilder;
+  friend class Configuration;
   Collection(std::shared_ptr<detail::Transport> transport, const std::string& name)
       : transport_(std::move(transport)), path_("/v1/collections/" + detail::EscapePath(name)) {}
 
@@ -856,7 +988,28 @@ inline Query Collection::Query(std::vector<float> vector) const {
   return client::Query(*this, std::move(vector));
 }
 
-class CollectionBuilder {
+// Changes to a running collection, from Collection::Configure.
+class Configuration : public detail::SettingsBuilder<Configuration> {
+ public:
+  // Applies the changes and returns the new configuration.
+  CollectionInfo Apply() const {
+    return detail::ReadInfo(
+        collection_.transport_->Call("PATCH", collection_.path_, '{' + Settings() + '}'));
+  }
+  std::future<CollectionInfo> ApplyAsync() const {
+    return detail::Async([self = *this] { return self.Apply(); });
+  }
+
+ private:
+  friend class Collection;
+  explicit Configuration(Collection collection) : collection_(std::move(collection)) {}
+
+  Collection collection_;
+};
+
+inline Configuration Collection::Configure() const { return Configuration(*this); }
+
+class CollectionBuilder : public detail::SettingsBuilder<CollectionBuilder> {
  public:
   CollectionBuilder& Dimension(uint32_t dimension) {
     dimension_ = dimension;
@@ -867,10 +1020,17 @@ class CollectionBuilder {
     metric_ = std::move(metric);
     return *this;
   }
-  // Creates the collection, or returns the existing one of that name.
+  // Links per node of the search graph. Default 16. Fixed once the collection
+  // exists.
+  CollectionBuilder& HnswM(uint32_t links) { return Set("hnsw_m", links); }
+  // Effort of building the search graph. Default 128. Fixed once the collection
+  // exists.
+  CollectionBuilder& HnswEfConstruction(uint32_t ef) { return Set("hnsw_ef_construction", ef); }
+  // Creates the collection, or returns the existing one of that name unchanged.
   Collection Create() const {
     std::string body = "{\"dimension\":" + std::to_string(dimension_) + ",\"metric\":";
     detail::AppendString(body, metric_);
+    if (const std::string settings = Settings(); !settings.empty()) body += ',' + settings;
     collection_.transport_->Call("PUT", collection_.path_, body + '}');
     return collection_;
   }
@@ -905,6 +1065,29 @@ class Client {
   Collection CreateCollection(const std::string& name, uint32_t dimension,
                               const std::string& metric = "cosine") const {
     return NewCollection(name).Dimension(dimension).Metric(metric).Create();
+  }
+  // Describes every collection.
+  std::vector<CollectionInfo> ListCollections() const {
+    const detail::Json json = transport_->Call("GET", "/v1/collections");
+    std::vector<CollectionInfo> out;
+    if (const detail::Json* found = json.Find("collections"); found != nullptr) {
+      for (const detail::Json& item : found->items) out.push_back(detail::ReadInfo(item));
+    }
+    return out;
+  }
+  // Totals of the server.
+  ServerUsage Usage() const {
+    const detail::Json json = transport_->Call("GET", "/v1/usage");
+    return {.collections = json.Integer("collections"),
+            .vectors = json.Integer("vectors_estimate"),
+            .upserts = json.Integer("upserts"),
+            .deletes = json.Integer("deletes"),
+            .searches = json.Integer("searches"),
+            .gets = json.Integer("gets")};
+  }
+  // Flushes every collection, for example before a shutdown. Returns how many.
+  int64_t FlushAll() const {
+    return transport_->Call("POST", "/v1/admin/drain").Integer("collections_flushed");
   }
   // Performs no I/O.
   Collection OpenCollection(const std::string& name) const { return {transport_, name}; }

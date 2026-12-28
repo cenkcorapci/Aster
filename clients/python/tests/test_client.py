@@ -70,7 +70,7 @@ class _Stub(BaseHTTPRequestHandler):
             return self._reply(200, {})
         return self._reply(200, {"status": "ok", "hits": []})
 
-    do_GET = do_PUT = do_POST = do_DELETE = _handle
+    do_GET = do_PUT = do_POST = do_PATCH = do_DELETE = _handle
 
 
 class StubServerTests(unittest.TestCase):
@@ -391,6 +391,43 @@ class LiveServerTests(unittest.TestCase):
         self.assertIn("# TYPE aster_build_info gauge", text)
         self.assertRegex(text, r'aster_build_info\{version="[^"]+"\} 1')
         self.assertRegex(text, r"(?m)^aster_gets_total [1-9]")
+        col.drop()
+
+    def test_configuration_and_management(self):
+        col = (
+            self.client.new_collection("managed")
+            .dimension(2)
+            .hnsw(m=8, ef_construction=50)
+            .limits(max_vectors=1)
+            .create()
+        )
+        info = col.info()
+        self.assertEqual(
+            [info[k] for k in ("dimension", "metric", "hnsw_m", "hnsw_ef_construction",
+                               "hnsw_ef_search", "max_vectors", "max_qps")],
+            [2, "cosine", 8, 50, 64, 1, 0],
+        )
+        self.assertIn(info, self.client.list_collections())
+
+        col.upsert("a", [1, 0])
+        with self.assertRaises(AsterError) as cm:
+            col.upsert("b", [0, 1])
+        self.assertEqual(cm.exception.status, 429)
+        changed = col.configure(max_vectors=0, hnsw_ef_search=100)
+        self.assertEqual(changed, {**info, "max_vectors": 0, "hnsw_ef_search": 100,
+                                   "hnsw_ef_search_default": 100})
+        self.assertEqual(changed, col.info())
+        col.upsert("b", [0, 1])
+        with self.assertRaises(AsterError):
+            col.configure()
+
+        self.assertGreaterEqual(self.client.flush_all(), 1)
+        self.assertEqual(col.stats()["memtable_rows"], 0)
+        col.delete("a")
+        col.flush()
+        col.compact()
+        stats = col.stats()
+        self.assertEqual((stats["vectors_estimate"], stats["segment_count"]), (1, 1))
         col.drop()
 
     def test_validation_errors(self):

@@ -7,7 +7,8 @@ public final class AsterException extends RuntimeException {
   /** The HTTP status, or 0. */
   private final int status;
 
-  AsterException(int status, String message, Throwable cause) {
+  /** For tests of code that uses this client; {@code cause} may be null. */
+  public AsterException(int status, String message, Throwable cause) {
     super(message, cause);
     this.status = status;
   }

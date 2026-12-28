@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
@@ -78,6 +79,48 @@ class IntegrationTest {
         col.upsertAll(docs)
         val found = docs.map { async { col.search(it.vector) { topK = 1 } } }.awaitAll()
         assertEquals(docs.map { it.id }, found.map { it.single().id })
+    }
+
+    @Test
+    fun configurationAndManagement() = runBlocking {
+        val col =
+            aster.createCollection("kotlin-managed", dimension = 2, metric = Metric.L2) {
+                hnswM = 8
+                hnswEfConstruction = 50
+                maxVectors = 1
+            }
+        try {
+            val info = CollectionInfo("kotlin-managed", 2, Metric.L2, 8, 50, 64, 1, 0, 0, 0)
+            assertEquals(info, col.info())
+            assertTrue(info in aster.listCollections())
+
+            col.upsert("a", floatArrayOf(1f, 0f))
+            assertStatus(429) { col.upsert("b", floatArrayOf(0f, 1f)) }
+            val changed = col.configure {
+                maxVectors = 0
+                maxQps = 1000
+                memoryBudgetBytes = 100_000_000
+                storageQuotaBytes = 1_000_000
+                hnswEfSearch = 100
+            }
+            val expected =
+                CollectionInfo(
+                    "kotlin-managed", 2, Metric.L2, 8, 50, 100, 0, 100_000_000, 1000, 1_000_000)
+            assertEquals(expected, changed)
+            col.upsert("b", floatArrayOf(0f, 1f))
+            assertStatus(400) { col.configure {} }
+
+            assertTrue(aster.flushAll() >= 1)
+            assertEquals(0, col.stats().bufferedDocuments)
+            col.delete("a")
+            col.flush()
+            col.compact()
+            val stats = col.stats()
+            assertEquals(1L to 1L, stats.vectors to stats.segments)
+            assertTrue(aster.usage().upserts >= 2)
+        } finally {
+            col.drop()
+        }
     }
 
     @Test

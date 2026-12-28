@@ -721,6 +721,7 @@ TEST(HttpApi, StorageModeAndIsolationOnCreate) {
       "PUT", "/v1/collections/warm", "",
       R"({"dimension":2,"metric":"cosine","storage_mode":"warm"})", ""});
   EXPECT_EQ(warm_without_s3.status, 400);
+  EXPECT_FALSE(cat.value()->GetCollection("warm").has_value());
 
   auto created = handler.Handle(HttpRequest{
       "PUT", "/v1/collections/hot", "",
@@ -732,6 +733,149 @@ TEST(HttpApi, StorageModeAndIsolationOnCreate) {
   EXPECT_EQ(info->storage_mode, StorageMode::kHot);
   EXPECT_EQ(info->resource_limits.isolation, IsolationLevel::kDedicated);
 }
+
+TEST(HttpApi, DescribesAndChangesCollections) {
+  const std::string dir = TempDir("aster_http_configure");
+  Catalog::Options opt;
+  opt.data_dir = dir;
+  opt.wal_sync = SyncPolicy::kNever;
+  auto cat = Catalog::Open(opt);
+  ASSERT_TRUE(cat.ok());
+  const std::string path = "/v1/collections/c";
+  const auto call = [&](const char* method, const std::string& target,
+                        const std::string& body = "") {
+    return ApiHandler(cat.value().get())
+        .Handle(HttpRequest{method, target, "", body, ""});
+  };
+  const auto setting = [&](const char* key) {
+    return json::GetInt(call("GET", path).body, key).value_or(-1);
+  };
+  const auto put_doc = [&](const char* id) {
+    return call("PUT", path + "/docs/" + id, R"({"vector":[1,0]})").status;
+  };
+
+  ASSERT_EQ(call("PUT", path, R"({"dimension":2,"max_vectors":1})").status, 201);
+  EXPECT_EQ(setting("max_vectors"), 1);
+  EXPECT_EQ(setting("max_qps"), 0);
+#if ASTER_ENABLE_HNSW
+  EXPECT_EQ(setting("hnsw_m"), 16);
+  EXPECT_EQ(setting("hnsw_ef_construction"), 128);
+  EXPECT_EQ(setting("hnsw_ef_search"), 64);
+#endif
+  // The list has the same descriptions.
+  EXPECT_NE(call("GET", "/v1/collections").body.find(call("GET", path).body),
+            std::string::npos);
+
+  // A change takes effect at once and leaves the other settings alone.
+  EXPECT_EQ(put_doc("a"), 200);
+  EXPECT_EQ(put_doc("b"), 429);
+  auto changed = call("PATCH", path, R"({"max_vectors":2})");
+  EXPECT_EQ(changed.status, 200);
+  EXPECT_EQ(changed.body, call("GET", path).body);
+  EXPECT_EQ(put_doc("b"), 200);
+  EXPECT_EQ(put_doc("c"), 429);
+  EXPECT_EQ(call("PATCH", path, R"({"max_qps":7})").status, 200);
+  EXPECT_EQ(setting("max_vectors"), 2);
+  EXPECT_EQ(call("PATCH", path, R"({"max_vectors":0})").status, 200);
+  EXPECT_EQ(put_doc("c"), 200);
+#if ASTER_ENABLE_HNSW
+  EXPECT_EQ(call("PATCH", path, R"({"hnsw_ef_search":200})").status, 200);
+#endif
+
+  const std::string before = call("GET", path).body;
+  for (const char* bad :
+       {"{}", R"({"dimension":3})", R"({"metric":"l2"})", R"({"hnsw_m":8})",
+        R"({"max_qps":4294967296})", R"({"max_vectors":-1})",
+        R"({"max_qps":1,"isolation":"none"})"}) {
+    EXPECT_EQ(call("PATCH", path, bad).status, 400) << bad;
+  }
+  EXPECT_EQ(call("PATCH", "/v1/collections/none", R"({"max_qps":1})").status,
+            404);
+  EXPECT_EQ(call("GET", path).body, before);
+
+  // Changes survive a restart.
+  cat.value().reset();
+  cat = Catalog::Open(opt);
+  ASSERT_TRUE(cat.ok());
+  EXPECT_EQ(call("GET", path).body, before);
+  EXPECT_EQ(setting("max_qps"), 7);
+}
+
+#if ASTER_ENABLE_HNSW
+TEST(HttpApi, RejectsUnusableGraphSettings) {
+  const std::string dir = TempDir("aster_http_graph_settings");
+  Catalog::Options opt;
+  opt.data_dir = dir;
+  opt.wal_sync = SyncPolicy::kNever;
+  auto cat = Catalog::Open(opt);
+  ASSERT_TRUE(cat.ok());
+  ApiHandler handler(cat.value().get());
+  for (const char* bad :
+       {"\"hnsw_m\":1", "\"hnsw_m\":4294967296", "\"hnsw_ef_construction\":0",
+        "\"hnsw_ef_construction\":4294967295", "\"hnsw_ef_search\":0"}) {
+    const std::string body = std::string("{\"dimension\":2,") + bad + "}";
+    EXPECT_EQ(
+        handler.Handle(HttpRequest{"PUT", "/v1/collections/c", "", body, ""})
+            .status,
+        400)
+        << bad;
+  }
+  EXPECT_TRUE(cat.value()->ListCollections().empty());
+}
+
+TEST(Catalog, ChangedSearchDefaultAppliesToExistingGraphs) {
+  const std::string dir = TempDir("aster_catalog_ef_change");
+  Catalog::Options opt;
+  opt.data_dir = dir;
+  opt.wal_sync = SyncPolicy::kNever;
+  auto cat = Catalog::Open(opt);
+  ASSERT_TRUE(cat.ok());
+  CollectionInfo info;
+  info.name = "c";
+  info.dimension = 32;
+  info.hnsw_m = 4;
+  info.hnsw_ef_construction = 16;
+  info.hnsw_ef_search_default = 1;
+  ASSERT_TRUE(cat.value()->CreateCollection(info).ok());
+  std::mt19937 rng(7);
+  std::normal_distribution<float> normal;
+  const auto random_vector = [&] {
+    std::vector<float> v(32);
+    for (float& x : v) x = normal(rng);
+    return v;
+  };
+  std::vector<Row> rows(3000);
+  for (size_t i = 0; i < rows.size(); ++i) {
+    rows[i].id = std::to_string(i);
+    rows[i].vector = random_vector();
+    rows[i].timestamp = 1;
+  }
+  ASSERT_TRUE(cat.value()->UpsertBatch("c", rows).ok());
+  ASSERT_TRUE(cat.value()->Flush("c").ok());
+
+  // The default must behave like the same value given with every search.
+  const auto hits_match = [&](uint32_t ef) {
+    size_t same = 0;
+    for (uint32_t q = 0; q < 50; ++q) {
+      SearchRequest by_default;
+      by_default.vector = random_vector();
+      by_default.top_k = 1;
+      SearchRequest given = by_default;
+      given.ef_search = ef;
+      const auto a = cat.value()->Search("c", by_default);
+      const auto b = cat.value()->Search("c", given);
+      same += a.value().at(0).id == b.value().at(0).id;
+    }
+    return same;
+  };
+  EXPECT_EQ(hits_match(1), 50u);
+  ASSERT_LT(hits_match(500), 50u);  // the graph is poor enough to tell
+  CollectionChanges changes;
+  changes.hnsw_ef_search_default = 500;
+  ASSERT_TRUE(cat.value()->UpdateCollection("c", changes).ok());
+  EXPECT_EQ(hits_match(500), 50u);
+}
+#endif
 
 std::string RawHttpRequest(uint16_t port, const std::string& request) {
   const int fd = ::socket(AF_INET, SOCK_STREAM, 0);

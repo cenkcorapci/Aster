@@ -29,6 +29,29 @@ await Promise.all(documents.map(products.upsert));
 
 Uses the built-in `fetch`: Node 18 or newer, Deno, Bun and browsers.
 
+## Configure and manage
+
+```ts
+import { efSearch, hnswEfConstruction, hnswM, maxVectors } from "@asterdb/client";
+
+const products = await aster.createCollection(
+  "products", 384, "cosine", hnswM(32), hnswEfConstruction(200), maxVectors(1_000_000));
+
+await products.configure(maxVectors(2_000_000), efSearch(128)); // while it is in use
+const { dimension, hnswM: links } = await products.info();
+const { vectors, segments } = await products.stats();
+await products.flush();
+await products.compact();
+
+await aster.listCollections();
+await aster.usage();
+await aster.flushAll();
+```
+
+The settings and their limits are in the
+[client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
+Changing a collection needs server 1.6.0 or newer.
+
 ## API key and errors
 
 Pass a key with `connect(url, { apiKey })`. Failures are a rejection with `AsterError`, which has the HTTP `status`; network failures reject as `fetch` does.

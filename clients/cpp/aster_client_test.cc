@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <future>
 #include <memory>
@@ -151,6 +152,62 @@ TEST_F(ClientTest, BuildersAndFutures) {
   EXPECT_FALSE(col.Get("ok"));
   EXPECT_THROW(col.Query({NAN, 0}).RunAsync().get(), Error);
   col.Drop();
+}
+
+TEST_F(ClientTest, ConfigurationAndManagement) {
+  const Client client({.port = port_, .api_key = "key"});
+  const Collection col = client.NewCollection("cpp-managed")
+                             .Dimension(2)
+                             .Metric("l2")
+                             .HnswM(8)
+                             .HnswEfConstruction(50)
+                             .MaxVectors(5)
+                             .MaxVectors(1)
+                             .Create();
+  CollectionInfo expected{.name = "cpp-managed", .dimension = 2, .metric = "l2", .hnsw_m = 8,
+                          .hnsw_ef_construction = 50, .hnsw_ef_search = 64, .max_vectors = 1};
+  EXPECT_EQ(col.Info(), expected);
+  const auto all = client.ListCollections();
+  EXPECT_NE(std::find(all.begin(), all.end(), expected), all.end());
+
+  col.Upsert({.id = "a", .vector = {1, 0}});
+  try {
+    col.Upsert({.id = "b", .vector = {0, 1}});
+    ADD_FAILURE();
+  } catch (const Error& e) {
+    EXPECT_EQ(e.status(), 429);
+  }
+  expected.max_vectors = 0;
+  expected.max_qps = 1000;
+  expected.memory_budget_bytes = 100'000'000;
+  expected.storage_quota_bytes = 1'000'000;
+  expected.hnsw_ef_search = 100;
+  EXPECT_EQ(col.Configure()
+                .MaxVectors(0)
+                .MaxQps(1000)
+                .MemoryBudgetBytes(100'000'000)
+                .StorageQuotaBytes(1'000'000)
+                .HnswEfSearch(100)
+                .Apply(),
+            expected);
+  EXPECT_EQ(col.InfoAsync().get(), expected);
+  col.Upsert({.id = "b", .vector = {0, 1}});
+  EXPECT_THROW(col.Configure().ApplyAsync().get(), Error);
+
+  EXPECT_GE(client.FlushAll(), 1);
+  EXPECT_EQ(col.Stats().buffered_documents, 0);
+  col.Delete("a");
+  col.Flush();
+  col.CompactAsync().get();
+  const CollectionStats stats = col.StatsAsync().get();
+  EXPECT_EQ(stats.vectors, 1);
+  EXPECT_EQ(stats.segments, 1);
+  EXPECT_FALSE(stats.merge_pending);
+  const ServerUsage usage = client.Usage();
+  EXPECT_GE(usage.collections, 1);
+  EXPECT_GE(usage.upserts, 2);
+  col.DropAsync().get();
+  EXPECT_THROW(col.Info(), Error);
 }
 
 TEST(ClientBuilderTest, ChecksTheUrl) {

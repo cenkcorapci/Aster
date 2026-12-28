@@ -8,7 +8,7 @@ Java 17 or newer.
 <dependency>
   <groupId>dev.asterdb</groupId>
   <artifactId>aster-client</artifactId>
-  <version>1.5.0</version>
+  <version>1.6.0</version>
 </dependency>
 ```
 
@@ -29,6 +29,32 @@ Every operation has an `Async` twin that returns a `CompletableFuture`:
 ```java
 products.query(vector).topK(5).runAsync().thenAccept(hits -> hits.forEach(System.out::println));
 ```
+
+## Configure and manage
+
+```java
+Collection products =
+    aster.newCollection("products")
+        .dimension(384)
+        .hnswM(32)
+        .hnswEfConstruction(200)
+        .maxVectors(1_000_000)
+        .create();
+
+products.configure().maxVectors(2_000_000).hnswEfSearch(128).apply(); // while it is in use
+CollectionInfo info = products.info();
+CollectionStats stats = products.stats();
+products.flush();
+products.compact();
+
+List<CollectionInfo> all = aster.listCollections();
+Usage usage = aster.usage();
+aster.flushAll();
+```
+
+The settings and their limits are in the
+[client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
+Changing a collection needs server 1.6.0 or newer.
 
 ## API key and errors
 

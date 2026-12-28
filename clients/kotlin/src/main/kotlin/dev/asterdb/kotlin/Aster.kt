@@ -1,6 +1,7 @@
 package dev.asterdb.kotlin
 
 import dev.asterdb.AsterClient
+import dev.asterdb.SettingsBuilder
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import kotlin.coroutines.resume
@@ -21,6 +22,15 @@ public typealias Metric = dev.asterdb.Metric
 
 /** A request that failed. `status()` is the HTTP status, or 0 when no answer arrived. */
 public typealias AsterException = dev.asterdb.AsterException
+
+/** The configuration of a collection. */
+public typealias CollectionInfo = dev.asterdb.CollectionInfo
+
+/** Live numbers of a collection. */
+public typealias CollectionStats = dev.asterdb.CollectionStats
+
+/** Totals of a server. */
+public typealias Usage = dev.asterdb.Usage
 
 @DslMarker
 @Target(AnnotationTarget.CLASS)
@@ -70,15 +80,40 @@ public class Aster internal constructor(private val client: AsterClient) {
         client.healthAsync().await()
     }
 
-    /** Creates the collection, or returns the existing one of that name. */
+    /** Creates the collection, or returns the existing one of that name unchanged. */
     public suspend fun createCollection(
         name: String,
         dimension: Int,
         metric: Metric = Metric.COSINE,
-    ): AsterCollection =
-        AsterCollection(
-            client.newCollection(name).dimension(dimension).metric(metric).createAsync().await()
-        )
+    ): AsterCollection = createCollection(name, dimension, metric) {}
+
+    /**
+     * Creates the collection with settings, or returns the existing one of that name unchanged:
+     * `createCollection("products", dimension = 384) { hnswM = 32; maxVectors = 1_000_000 }`.
+     */
+    public suspend fun createCollection(
+        name: String,
+        dimension: Int,
+        metric: Metric = Metric.COSINE,
+        settings: CollectionSettings.() -> Unit,
+    ): AsterCollection {
+        val chosen = CollectionSettings().apply(settings)
+        val builder = client.newCollection(name).dimension(dimension).metric(metric)
+        chosen.hnswM?.let(builder::hnswM)
+        chosen.hnswEfConstruction?.let(builder::hnswEfConstruction)
+        chosen.applyTo(builder)
+        return AsterCollection(builder.createAsync().await())
+    }
+
+    /** Describes every collection. */
+    public suspend fun listCollections(): List<CollectionInfo> =
+        client.listCollectionsAsync().await()
+
+    /** Totals of the server. */
+    public suspend fun usage(): Usage = client.usageAsync().await()
+
+    /** Flushes every collection, for example before a shutdown. Returns how many. */
+    public suspend fun flushAll(): Long = client.flushAllAsync().await()
 
     /** A handle to an existing collection; performs no I/O. */
     public fun collection(name: String): AsterCollection = AsterCollection(client.collection(name))
@@ -125,6 +160,30 @@ internal constructor(private val collection: dev.asterdb.Collection) {
         return query.runAsync().await()
     }
 
+    /** The configuration. */
+    public suspend fun info(): CollectionInfo = collection.infoAsync().await()
+
+    /**
+     * Changes settings of the running collection and returns the new configuration (server 1.6.0 or
+     * newer): `configure { maxVectors = 2_000_000; hnswEfSearch = 128 }`.
+     */
+    public suspend fun configure(change: ChangeableSettings.() -> Unit): CollectionInfo {
+        val changes = ChangeableSettings().apply(change)
+        return collection.configure().also(changes::applyTo).applyAsync().await()
+    }
+
+    /** Live numbers. */
+    public suspend fun stats(): CollectionStats = collection.statsAsync().await()
+
+    /**
+     * Merges all segments and reclaims the space of deleted documents. Flush first to include
+     * recent ones. Raise the `timeout` for large collections; after a timeout the server still
+     * finishes the work.
+     */
+    public suspend fun compact() {
+        collection.compactAsync().await()
+    }
+
     /** Seals recent writes and waits for their index. */
     public suspend fun flush() {
         collection.flushAsync().await()
@@ -134,6 +193,46 @@ internal constructor(private val collection: dev.asterdb.Collection) {
     public suspend fun drop() {
         collection.dropAsync().await()
     }
+}
+
+/**
+ * Settings that can change while a collection is in use. Null keeps the default or the current
+ * value. Limits default to 0, which means unlimited; requests over a limit fail with status 429.
+ */
+@AsterDsl
+public open class ChangeableSettings internal constructor() {
+    /** `efSearch` of searches that give none. Default 64. */
+    public var hnswEfSearch: Int? = null
+
+    /** Most documents the collection may hold. */
+    public var maxVectors: Long? = null
+
+    /** Most memory for writes that are not on disk yet. */
+    public var memoryBudgetBytes: Long? = null
+
+    /** Most searches per second. */
+    public var maxQps: Long? = null
+
+    /** Largest size of the vectors: count x dimension x 4 bytes. */
+    public var storageQuotaBytes: Long? = null
+
+    internal fun applyTo(builder: SettingsBuilder<*>) {
+        hnswEfSearch?.let(builder::hnswEfSearch)
+        maxVectors?.let(builder::maxVectors)
+        memoryBudgetBytes?.let(builder::memoryBudgetBytes)
+        maxQps?.let(builder::maxQps)
+        storageQuotaBytes?.let(builder::storageQuotaBytes)
+    }
+}
+
+/** All settings, for a new collection. */
+@AsterDsl
+public class CollectionSettings internal constructor() : ChangeableSettings() {
+    /** Links per node of the search graph. Default 16. Fixed once the collection exists. */
+    public var hnswM: Int? = null
+
+    /** Effort of building the search graph. Default 128. Fixed once the collection exists. */
+    public var hnswEfConstruction: Int? = null
 }
 
 /** A document: `document("sku-1", vector) { tag("sale"); metadata = "Lamp" }`. */

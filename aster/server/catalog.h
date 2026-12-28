@@ -32,6 +32,21 @@ struct CollectionInfo {
 #endif
 };
 
+// Settings that can change while a collection is in use. Unset fields keep
+// their value.
+struct CollectionChanges {
+  std::optional<uint64_t> max_vectors;
+  std::optional<size_t> memory_budget_bytes;
+  std::optional<uint32_t> max_qps;
+  std::optional<uint64_t> storage_quota_bytes;
+  std::optional<IsolationLevel> isolation;
+#if ASTER_ENABLE_HNSW
+  std::optional<uint32_t> hnsw_ef_search_default;
+#endif
+
+  void ApplyTo(CollectionInfo* info) const;
+};
+
 struct UsageStats {
   uint64_t upserts = 0;
   uint64_t deletes = 0;
@@ -102,6 +117,10 @@ class Catalog {
 
   // Backwards compatible: single-call create+configure (used by HTTP API).
   Status CreateCollection(const CollectionInfo& info);
+  // Applies the changes to the running collection and persists them. Returns
+  // the new configuration.
+  Result<CollectionInfo> UpdateCollection(const std::string& name,
+                                          const CollectionChanges& changes);
   // Removes the collection from the catalog and deletes data_dir/<name>/.
   Status DropCollection(const std::string& name);
   std::vector<CollectionInfo> ListCollections() const;
@@ -134,6 +153,9 @@ class Catalog {
   std::string CollectionDir(const std::string& name) const;
 
   Options options_;
+  // Serializes UpdateCollection, so that the last change persisted is also the
+  // last one applied. Taken before mu_.
+  std::mutex update_mu_;
   mutable std::mutex mu_;
   std::unordered_map<std::string, CollectionInfo> infos_;
   std::unordered_map<std::string, std::shared_ptr<Db>> dbs_;

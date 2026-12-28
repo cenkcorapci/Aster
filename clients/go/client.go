@@ -123,14 +123,111 @@ func (c *Client) Health(ctx context.Context) error {
 	return c.do(ctx, http.MethodGet, "/health", nil, nil)
 }
 
+// A Setting configures a collection, in CreateCollection or Configure. Limits
+// default to 0, which means unlimited; requests over a limit fail with status 429.
+type Setting struct {
+	name  string
+	value int64
+}
+
+// HNSWM sets the links per node of the search graph. The default is 16. It is
+// fixed once the collection exists.
+func HNSWM(n int) Setting { return Setting{"hnsw_m", int64(n)} }
+
+// HNSWEfConstruction sets the effort of building the search graph. The default is
+// 128. It is fixed once the collection exists.
+func HNSWEfConstruction(n int) Setting { return Setting{"hnsw_ef_construction", int64(n)} }
+
+// HNSWEfSearch sets EfSearch for queries that give none. The default is 64.
+func HNSWEfSearch(n int) Setting { return Setting{"hnsw_ef_search", int64(n)} }
+
+// MaxVectors limits how many documents the collection may hold.
+func MaxVectors(n int64) Setting { return Setting{"max_vectors", n} }
+
+// MemoryBudgetBytes limits the memory for writes that are not on disk yet.
+func MemoryBudgetBytes(n int64) Setting { return Setting{"memory_budget_bytes", n} }
+
+// MaxQPS limits the searches per second.
+func MaxQPS(n int64) Setting { return Setting{"max_qps", n} }
+
+// StorageQuotaBytes limits the size of the vectors: count x dimension x 4 bytes.
+func StorageQuotaBytes(n int64) Setting { return Setting{"storage_quota_bytes", n} }
+
+// CollectionInfo is the configuration of a collection. A limit of 0 means
+// unlimited. Aster Cloud and servers before 1.6.0 do not report the settings,
+// which are then 0.
+type CollectionInfo struct {
+	Name               string `json:"name"`
+	Dimension          int    `json:"dimension"`
+	Metric             string `json:"metric"`
+	HNSWM              int    `json:"hnsw_m"`
+	HNSWEfConstruction int    `json:"hnsw_ef_construction"`
+	HNSWEfSearch       int    `json:"hnsw_ef_search"`
+	MaxVectors         int64  `json:"max_vectors"`
+	MemoryBudgetBytes  int64  `json:"memory_budget_bytes"`
+	MaxQPS             int64  `json:"max_qps"`
+	StorageQuotaBytes  int64  `json:"storage_quota_bytes"`
+}
+
+// CollectionStats are live numbers of a collection. Aster Cloud reports only
+// Vectors and Segments.
+type CollectionStats struct {
+	// Vectors includes deleted and replaced documents until they are compacted.
+	Vectors  int64 `json:"vectors_estimate"`
+	Segments int   `json:"segment_count"`
+	// BufferedDocuments are not in a segment yet.
+	BufferedDocuments int64 `json:"memtable_rows"`
+	WriteMemoryBytes  int64 `json:"write_memory_bytes"`
+	// CompactionBacklog counts segments above the number the server aims for.
+	CompactionBacklog int `json:"compaction_backlog"`
+	// MergePending tells whether segments will be merged once writes pause.
+	MergePending bool `json:"idle_merge_pending"`
+}
+
+// Usage holds totals of a server. The operations are counted since it started.
+type Usage struct {
+	Collections int   `json:"collections"`
+	Vectors     int64 `json:"vectors_estimate"`
+	Upserts     int64 `json:"upserts"`
+	Deletes     int64 `json:"deletes"`
+	Searches    int64 `json:"searches"`
+	Gets        int64 `json:"gets"`
+}
+
+// ListCollections describes every collection.
+func (c *Client) ListCollections(ctx context.Context) ([]CollectionInfo, error) {
+	var out struct{ Collections []CollectionInfo }
+	err := c.do(ctx, http.MethodGet, "/v1/collections", nil, &out)
+	return out.Collections, err
+}
+
+// Usage returns totals of the server.
+func (c *Client) Usage(ctx context.Context) (Usage, error) {
+	var out Usage
+	err := c.do(ctx, http.MethodGet, "/v1/usage", nil, &out)
+	return out, err
+}
+
+// FlushAll flushes every collection, for example before a shutdown, and returns
+// how many.
+func (c *Client) FlushAll(ctx context.Context) (int, error) {
+	var out struct {
+		Flushed int `json:"collections_flushed"`
+	}
+	err := c.do(ctx, http.MethodPost, "/v1/admin/drain", nil, &out)
+	return out.Flushed, err
+}
+
 // CreateCollection creates a collection, or returns the existing one of that
-// name. metric is Cosine, L2 or Dot.
-func (c *Client) CreateCollection(ctx context.Context, name string, dimension int, metric string) (*Collection, error) {
+// name unchanged. metric is Cosine, L2 or Dot.
+//
+//	client.CreateCollection(ctx, "products", 384, aster.Cosine, aster.MaxVectors(1_000_000))
+func (c *Client) CreateCollection(ctx context.Context, name string, dimension int, metric string, settings ...Setting) (*Collection, error) {
 	col := c.Collection(name)
-	in := struct {
-		Dimension int    `json:"dimension"`
-		Metric    string `json:"metric"`
-	}{dimension, metric}
+	in := map[string]any{"dimension": dimension, "metric": metric}
+	for _, s := range settings {
+		in[s.name] = s.value
+	}
 	if err := c.do(ctx, http.MethodPut, col.path, in, nil); err != nil {
 		return nil, err
 	}
@@ -307,6 +404,41 @@ func (c *Collection) Search(ctx context.Context, vector []float32, opts SearchOp
 	}
 	err := c.client.do(ctx, http.MethodPost, c.path+"/search", in, &out)
 	return out.Hits, err
+}
+
+// Info returns the configuration.
+func (c *Collection) Info(ctx context.Context) (CollectionInfo, error) {
+	var out CollectionInfo
+	err := c.client.do(ctx, http.MethodGet, c.path, nil, &out)
+	return out, err
+}
+
+// Configure changes settings of the running collection and returns the new
+// configuration (server 1.6.0 or newer). Settings not given stay as they are.
+//
+//	products.Configure(ctx, aster.MaxVectors(2_000_000), aster.HNSWEfSearch(128))
+func (c *Collection) Configure(ctx context.Context, settings ...Setting) (CollectionInfo, error) {
+	in := map[string]int64{}
+	for _, s := range settings {
+		in[s.name] = s.value
+	}
+	var out CollectionInfo
+	err := c.client.do(ctx, http.MethodPatch, c.path, in, &out)
+	return out, err
+}
+
+// Stats returns live numbers.
+func (c *Collection) Stats(ctx context.Context) (CollectionStats, error) {
+	var out CollectionStats
+	err := c.client.do(ctx, http.MethodGet, c.path+"/stats", nil, &out)
+	return out, err
+}
+
+// Compact merges all segments and reclaims the space of deleted documents. Flush
+// first to include recent ones. It can take longer than the default timeout of 30
+// seconds, see WithHTTPClient; the server finishes the work regardless.
+func (c *Collection) Compact(ctx context.Context) error {
+	return c.client.do(ctx, http.MethodPost, c.path+"/compact", nil, nil)
 }
 
 // Flush seals recent writes and waits for their index.

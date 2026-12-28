@@ -20,7 +20,8 @@ public final class Collection {
     return path + "/docs/" + AsterClient.escape(id);
   }
 
-  CompletableFuture<Collection> create(int dimension, Metric metric) {
+  CompletableFuture<Collection> create(
+      int dimension, Metric metric, Map<String, Long> settings) {
     return client
         .send(
             "PUT",
@@ -28,15 +29,72 @@ public final class Collection {
             () -> {
               StringBuilder body = new StringBuilder("{\"dimension\":").append(dimension);
               body.append(",\"metric\":\"");
-              body.append(
-                  switch (metric) {
-                    case COSINE -> "cosine";
-                    case L2 -> "l2";
-                    case DOT -> "dot";
-                  });
-              return body.append("\"}").toString();
+              body.append(metric.wireName()).append('"');
+              settings.forEach((name, value) -> append(body.append(','), name, value));
+              return body.append('}').toString();
             })
         .thenApply(answer -> this);
+  }
+
+  private static void append(StringBuilder body, String name, long value) {
+    body.append('"').append(name).append("\":").append(value);
+  }
+
+  CompletableFuture<CollectionInfo> change(Map<String, Long> settings) {
+    return client
+        .send(
+            "PATCH",
+            path,
+            () -> {
+              StringBuilder body = new StringBuilder("{");
+              settings.forEach(
+                  (name, value) -> append(body.append(body.length() > 1 ? "," : ""), name, value));
+              return body.append('}').toString();
+            })
+        .thenApply(CollectionInfo::of);
+  }
+
+  /** The configuration. */
+  public CollectionInfo info() {
+    return AsterClient.await(infoAsync());
+  }
+
+  /** The configuration. */
+  public CompletableFuture<CollectionInfo> infoAsync() {
+    return client.send("GET", path, () -> "").thenApply(CollectionInfo::of);
+  }
+
+  /**
+   * Starts a change of the running collection's settings (server 1.6.0 or newer): {@code
+   * configure().maxVectors(2_000_000).hnswEfSearch(128).apply()}. Settings not given stay as they
+   * are.
+   */
+  public Configuration configure() {
+    return new Configuration(this);
+  }
+
+  /** Live numbers. */
+  public CollectionStats stats() {
+    return AsterClient.await(statsAsync());
+  }
+
+  /** Live numbers. */
+  public CompletableFuture<CollectionStats> statsAsync() {
+    return client.send("GET", path + "/stats", () -> "").thenApply(CollectionStats::of);
+  }
+
+  /**
+   * Merges all segments and reclaims the space of deleted documents. Flush first to include recent
+   * ones. Raise the client's timeout for large collections; after a timeout the server still
+   * finishes the work.
+   */
+  public void compact() {
+    AsterClient.await(compactAsync());
+  }
+
+  /** Like {@link #compact}. */
+  public CompletableFuture<Void> compactAsync() {
+    return client.send("POST", path + "/compact", () -> "").thenApply(answer -> null);
   }
 
   /** Inserts or replaces one document. */

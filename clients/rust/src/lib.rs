@@ -158,6 +158,142 @@ pub struct Hit {
     pub score: f64,
 }
 
+/// Settings of a collection, for [`CreateCollection::settings`] and
+/// [`Collection::configure`]. Those not set keep their default or current value.
+///
+/// Limits default to 0, which means unlimited. Requests over a limit fail with
+/// status 429.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[must_use]
+pub struct Settings(Vec<(&'static str, u64)>);
+
+impl Settings {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn set(mut self, name: &'static str, value: u64) -> Self {
+        self.0.retain(|(n, _)| *n != name);
+        self.0.push((name, value));
+        self
+    }
+
+    /// Links per node of the search graph. Default 16. Fixed once the collection
+    /// exists.
+    pub fn hnsw_m(self, links: u32) -> Self {
+        self.set("hnsw_m", links.into())
+    }
+
+    /// Effort of building the search graph. Default 128. Fixed once the
+    /// collection exists.
+    pub fn hnsw_ef_construction(self, ef: u32) -> Self {
+        self.set("hnsw_ef_construction", ef.into())
+    }
+
+    /// [`Search::ef_search`] of searches that give none. Default 64.
+    pub fn hnsw_ef_search(self, ef: u32) -> Self {
+        self.set("hnsw_ef_search", ef.into())
+    }
+
+    /// Most documents the collection may hold.
+    pub fn max_vectors(self, count: u64) -> Self {
+        self.set("max_vectors", count)
+    }
+
+    /// Most memory for writes that are not on disk yet.
+    pub fn memory_budget_bytes(self, bytes: u64) -> Self {
+        self.set("memory_budget_bytes", bytes)
+    }
+
+    /// Most searches per second.
+    pub fn max_qps(self, searches: u32) -> Self {
+        self.set("max_qps", searches.into())
+    }
+
+    /// Largest size of the vectors: count x dimension x 4 bytes.
+    pub fn storage_quota_bytes(self, bytes: u64) -> Self {
+        self.set("storage_quota_bytes", bytes)
+    }
+
+    fn fields(&self) -> String {
+        let fields: Vec<_> = self.0.iter().map(|(n, v)| format!("\"{n}\":{v}")).collect();
+        fields.join(",")
+    }
+}
+
+/// The configuration of a collection. A limit of 0 means unlimited. Aster Cloud
+/// and servers before 1.6.0 do not report the settings, which are then 0.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CollectionInfo {
+    pub name: String,
+    pub dimension: u32,
+    pub metric: Metric,
+    pub hnsw_m: u32,
+    pub hnsw_ef_construction: u32,
+    pub hnsw_ef_search: u32,
+    pub max_vectors: u64,
+    pub memory_budget_bytes: u64,
+    pub max_qps: u32,
+    pub storage_quota_bytes: u64,
+}
+
+impl CollectionInfo {
+    fn read(json: &Json) -> Option<Self> {
+        Some(Self {
+            name: json.get("name")?.str()?.to_string(),
+            dimension: json.get("dimension")?.number()?,
+            metric: match json.get("metric")?.str()? {
+                "cosine" => Metric::Cosine,
+                "l2" => Metric::L2,
+                "dot" => Metric::Dot,
+                _ => return None,
+            },
+            hnsw_m: number(json, "hnsw_m"),
+            hnsw_ef_construction: number(json, "hnsw_ef_construction"),
+            hnsw_ef_search: number(json, "hnsw_ef_search"),
+            max_vectors: number(json, "max_vectors"),
+            memory_budget_bytes: number(json, "memory_budget_bytes"),
+            max_qps: number(json, "max_qps"),
+            storage_quota_bytes: number(json, "storage_quota_bytes"),
+        })
+    }
+}
+
+/// Live numbers of a collection. Aster Cloud reports only `vectors` and
+/// `segments`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CollectionStats {
+    /// Includes deleted and replaced documents until they are compacted.
+    pub vectors: u64,
+    pub segments: u64,
+    /// Documents that are not in a segment yet.
+    pub buffered_documents: u64,
+    pub write_memory_bytes: u64,
+    /// Segments above the number the server aims for.
+    pub compaction_backlog: u64,
+    /// Whether segments will be merged once writes pause.
+    pub merge_pending: bool,
+}
+
+/// Totals of a server. The operations are counted since it started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Usage {
+    pub collections: u64,
+    pub vectors: u64,
+    pub upserts: u64,
+    pub deletes: u64,
+    pub searches: u64,
+    pub gets: u64,
+}
+
+/// A number, or 0 if the server does not report it.
+fn number<T: std::str::FromStr + Default>(json: &Json, key: &str) -> T {
+    json.get(key).and_then(Json::number).unwrap_or_default()
+}
+
 /// Cheap to clone; clones share one connection pool.
 #[derive(Clone)]
 pub struct Client {
@@ -212,9 +348,42 @@ impl Client {
         Request::new(self, "GET", "/health".into(), Ok(String::new()), |_| Some(()))
     }
 
-    /// Creates a collection, or returns the existing one of that name.
+    /// Creates a collection, or returns the existing one of that name unchanged.
     pub fn create_collection(&self, name: &str, dimension: u32) -> CreateCollection {
-        CreateCollection { collection: self.collection(name), dimension, metric: Metric::Cosine }
+        CreateCollection {
+            collection: self.collection(name),
+            dimension,
+            metric: Metric::Cosine,
+            settings: Settings::new(),
+        }
+    }
+
+    /// Describes every collection.
+    pub fn list_collections(&self) -> Request<Vec<CollectionInfo>> {
+        Request::new(self, "GET", "/v1/collections".into(), Ok(String::new()), |json| {
+            json.get("collections")?.items()?.iter().map(CollectionInfo::read).collect()
+        })
+    }
+
+    /// Totals of the server.
+    pub fn usage(&self) -> Request<Usage> {
+        Request::new(self, "GET", "/v1/usage".into(), Ok(String::new()), |json| {
+            Some(Usage {
+                collections: json.get("collections")?.number()?,
+                vectors: number(json, "vectors_estimate"),
+                upserts: number(json, "upserts"),
+                deletes: number(json, "deletes"),
+                searches: number(json, "searches"),
+                gets: number(json, "gets"),
+            })
+        })
+    }
+
+    /// Flushes every collection, for example before a shutdown. Returns how many.
+    pub fn flush_all(&self) -> Request<u64> {
+        Request::new(self, "POST", "/v1/admin/drain".into(), Ok(String::new()), |json| {
+            json.get("collections_flushed")?.number()
+        })
     }
 
     /// A handle; performs no I/O.
@@ -280,6 +449,7 @@ pub struct CreateCollection {
     collection: Collection,
     dimension: u32,
     metric: Metric,
+    settings: Settings,
 }
 
 impl CreateCollection {
@@ -289,13 +459,24 @@ impl CreateCollection {
         self
     }
 
+    /// `.settings(Settings::new().hnsw_m(32).max_vectors(1_000_000))`
+    pub fn settings(mut self, settings: Settings) -> Self {
+        self.settings = settings;
+        self
+    }
+
     pub fn send(self) -> Result<Collection> {
         let metric = match self.metric {
             Metric::Cosine => "cosine",
             Metric::L2 => "l2",
             Metric::Dot => "dot",
         };
-        let body = format!("{{\"dimension\":{},\"metric\":\"{metric}\"}}", self.dimension);
+        let mut body = format!("{{\"dimension\":{},\"metric\":\"{metric}\"", self.dimension);
+        if !self.settings.0.is_empty() {
+            body.push(',');
+            body.push_str(&self.settings.fields());
+        }
+        body.push('}');
         self.collection.request("PUT", "", Ok(body), |_| Some(())).send()?;
         Ok(self.collection)
     }
@@ -374,6 +555,47 @@ impl Collection {
             ef_search: None,
             tags: Vec::new(),
         }
+    }
+
+    /// The configuration.
+    pub fn info(&self) -> Request<CollectionInfo> {
+        self.request("GET", "", Ok(String::new()), CollectionInfo::read)
+    }
+
+    /// Changes settings of the running collection and returns the new
+    /// configuration (server 1.6.0 or newer).
+    ///
+    /// ```no_run
+    /// # use aster_client::{Collection, Settings};
+    /// # fn f(products: Collection) -> aster_client::Result<()> {
+    /// products.configure(Settings::new().max_vectors(2_000_000).hnsw_ef_search(128)).send()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn configure(&self, settings: Settings) -> Request<CollectionInfo> {
+        let body = format!("{{{}}}", settings.fields());
+        self.request("PATCH", "", Ok(body), CollectionInfo::read)
+    }
+
+    /// Live numbers.
+    pub fn stats(&self) -> Request<CollectionStats> {
+        self.request("GET", "/stats", Ok(String::new()), |json| {
+            Some(CollectionStats {
+                vectors: json.get("vectors_estimate")?.number()?,
+                segments: json.get("segment_count")?.number()?,
+                buffered_documents: number(json, "memtable_rows"),
+                write_memory_bytes: number(json, "write_memory_bytes"),
+                compaction_backlog: number(json, "compaction_backlog"),
+                merge_pending: json.get("idle_merge_pending").and_then(Json::bool).unwrap_or(false),
+            })
+        })
+    }
+
+    /// Merges all segments and reclaims the space of deleted documents. Flush
+    /// first to include recent ones. Raise the client's timeout for large
+    /// collections; after a timeout the server still finishes the work.
+    pub fn compact(&self) -> Request<()> {
+        self.request("POST", "/compact", Ok(String::new()), |_| Some(()))
     }
 
     /// Seals recent writes and waits for their index.

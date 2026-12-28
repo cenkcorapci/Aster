@@ -26,13 +26,19 @@ class CatsIntegrationTest {
       _ <- col.upsertAll(docs)
       found <- docs.parTraverse(d => col.search(Query(d.vector).top(1).tagged("all")))
       stored <- col.get("d7")
+      changed <- col.configure(Settings().withMaxVectors(500))
+      listed <- aster.listCollections
       _ <- col.flush
+      stats <- col.stats
       _ <- col.delete("d7")
       gone <- col.get("d7")
     } yield {
       assertEquals(docs.map(_.id), found.map(_.head.id))
       assertEquals(Some(docs(7).vector), stored.map(_.vector))
       assertEquals(None, gone)
+      assertEquals(Some(500L), changed.settings.maxVectors)
+      assertTrue(listed.contains(changed))
+      assertEquals((100L, 0L), (stats.vectors, stats.bufferedDocuments))
     }
   }
 

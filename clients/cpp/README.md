@@ -9,7 +9,7 @@ use CMake:
 ```cmake
 include(FetchContent)
 FetchContent_Declare(aster GIT_REPOSITORY https://github.com/cenkcorapci/Aster
-                     GIT_TAG v1.5.0 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
+                     GIT_TAG v1.6.0 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
 FetchContent_MakeAvailable(aster)
 target_link_libraries(app PRIVATE aster::client)
 ```
@@ -38,6 +38,31 @@ std::future<std::vector<Hit>> hits = products.Query(vector).TopK(5).RunAsync();
 C++ has no TLS, so `https://` URLs need OpenSSL: set `ASTER_CLIENT_TLS=ON` in
 CMake, or define `ASTER_CLIENT_TLS` and link `-lssl -lcrypto`. In Bazel the
 target is `//clients/cpp:aster_client`.
+
+## Configure and manage
+
+```cpp
+Collection products = aster.NewCollection("products")
+                          .Dimension(384)
+                          .HnswM(32)
+                          .HnswEfConstruction(200)
+                          .MaxVectors(1'000'000)
+                          .Create();
+
+products.Configure().MaxVectors(2'000'000).HnswEfSearch(128).Apply();  // while it is in use
+CollectionInfo info = products.Info();
+CollectionStats stats = products.Stats();
+products.Flush();
+products.Compact();
+
+std::vector<CollectionInfo> all = aster.ListCollections();
+ServerUsage usage = aster.Usage();
+aster.FlushAll();
+```
+
+The settings and their limits are in the
+[client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
+Changing a collection needs server 1.6.0 or newer.
 
 ## API key and errors
 

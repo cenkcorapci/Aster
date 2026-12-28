@@ -2,7 +2,22 @@
 // With ASTER_AUTH_URL and ASTER_AUTH_KEY also against one that needs a key.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AsterError, connect, document, efSearch, metadata, tagged, topK, writtenAt } from "../dist/index.js";
+import {
+  AsterError,
+  connect,
+  document,
+  efSearch,
+  hnswEfConstruction,
+  hnswM,
+  maxQps,
+  maxVectors,
+  memoryBudgetBytes,
+  metadata,
+  storageQuotaBytes,
+  tagged,
+  topK,
+  writtenAt,
+} from "../dist/index.js";
 
 const url = process.env.ASTER_URL;
 const authUrl = process.env.ASTER_AUTH_URL;
@@ -60,6 +75,40 @@ test("errors", live, () =>
     await assert.rejects(connect(url).collection("js-none").search([1]), status(404));
     await assert.rejects(connect("http://127.0.0.1:1").health());
   }));
+
+test("configuration and management", live, async () => {
+  const aster = connect(url);
+  const col = await aster.createCollection(
+    "js-managed", 2, "l2", hnswM(8), hnswEfConstruction(50), maxVectors(1), storageQuotaBytes(1e6));
+  try {
+    const info = {
+      name: "js-managed", dimension: 2, metric: "l2", hnswM: 8, hnswEfConstruction: 50, efSearch: 64,
+      maxVectors: 1, memoryBudgetBytes: 0, maxQps: 0, storageQuotaBytes: 1e6,
+    };
+    assert.deepEqual(await col.info(), info);
+    assert.deepEqual((await aster.listCollections()).find((c) => c.name === col.name), info);
+
+    await col.upsert(document("a", [1, 0]));
+    await assert.rejects(col.upsert(document("b", [0, 1])), (e) => e.status === 429);
+    const changed = await col.configure(maxVectors(0), maxQps(1000), memoryBudgetBytes(1e8), efSearch(100));
+    assert.deepEqual(changed, { ...info, maxVectors: 0, maxQps: 1000, memoryBudgetBytes: 1e8, efSearch: 100 });
+    assert.deepEqual(await col.info(), changed);
+    await col.upsert(document("b", [0, 1]));
+    await assert.rejects(col.configure(hnswM(16)), (e) => e.status === 400);
+
+    assert.ok((await aster.flushAll()) >= 1);
+    assert.equal((await col.stats()).bufferedDocuments, 0);
+    await col.remove("a");
+    await col.flush();
+    await col.compact();
+    const { vectors, segments } = await col.stats();
+    assert.deepEqual([vectors, segments], [1, 1]);
+    const usage = await aster.usage();
+    assert.ok(usage.collections >= 1 && usage.vectors >= 1 && usage.upserts >= 2);
+  } finally {
+    await col.drop();
+  }
+});
 
 test("many requests at once", live, () =>
   withCollection("js-concurrent", 2, "l2", async (col) => {

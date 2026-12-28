@@ -57,27 +57,87 @@ final class AsterClient[F[_]] private (underlying: java.AsterClient)(implicit F:
   /** Completes when the server answers. */
   def health: F[Unit] = F.async(() => underlying.healthAsync().thenApply(_ => ()))
 
-  /** Creates a collection, or returns the existing one of that name. */
+  /** Creates a collection, or returns the existing one of that name unchanged. */
   def createCollection(
       name: String,
       dimension: Int,
       metric: Metric = Metric.Cosine
+  ): F[Collection[F]] = createCollection(name, dimension, metric, Settings())
+
+  /** Creates a collection with settings, or returns the existing one of that
+    * name unchanged.
+    */
+  def createCollection(
+      name: String,
+      dimension: Int,
+      metric: Metric,
+      settings: Settings
   ): F[Collection[F]] = F.async { () =>
     val javaMetric = metric match {
       case Metric.Cosine => java.Metric.COSINE
       case Metric.L2 => java.Metric.L2
       case Metric.Dot => java.Metric.DOT
     }
-    underlying
-      .newCollection(name)
-      .dimension(dimension)
-      .metric(javaMetric)
-      .createAsync()
-      .thenApply(new Collection[F](_))
+    val builder = underlying.newCollection(name).dimension(dimension).metric(javaMetric)
+    settings.hnswM.foreach(builder.hnswM(_))
+    settings.hnswEfConstruction.foreach(builder.hnswEfConstruction(_))
+    ToJava.changeable(settings, builder)
+    builder.createAsync().thenApply(new Collection[F](_))
   }
+
+  /** Describes every collection. */
+  def listCollections: F[Seq[CollectionInfo]] =
+    F.async(() => underlying.listCollectionsAsync().thenApply(_.asScala.map(FromJava.info).toList))
+
+  /** Totals of the server. */
+  def usage: F[Usage] = F.async { () =>
+    underlying
+      .usageAsync()
+      .thenApply(u => Usage(u.collections, u.vectors, u.upserts, u.deletes, u.searches, u.gets))
+  }
+
+  /** Flushes every collection, for example before a shutdown. Returns how many. */
+  def flushAll: F[Long] = F.async(() => underlying.flushAllAsync().thenApply(_.longValue))
 
   /** A handle; performs no I/O. */
   def collection(name: String): Collection[F] = new Collection[F](underlying.collection(name))
+}
+
+private object ToJava {
+  def changeable(settings: Settings, builder: java.SettingsBuilder[_]): Unit = {
+    settings.hnswEfSearch.foreach(builder.hnswEfSearch(_))
+    settings.maxVectors.foreach(builder.maxVectors(_))
+    settings.memoryBudgetBytes.foreach(builder.memoryBudgetBytes(_))
+    settings.maxQps.foreach(builder.maxQps(_))
+    settings.storageQuotaBytes.foreach(builder.storageQuotaBytes(_))
+  }
+}
+
+private object FromJava {
+  def info(i: java.CollectionInfo): CollectionInfo = {
+    // The graph always has links, unless the server does not report settings.
+    val reported = i.hnswM > 0
+    def int(value: Int) = if (reported) Some(value) else None
+    def long(value: Long) = if (reported) Some(value) else None
+    CollectionInfo(
+      i.name,
+      i.dimension,
+      i.metric match {
+        case java.Metric.COSINE => Metric.Cosine
+        case java.Metric.L2 => Metric.L2
+        case java.Metric.DOT => Metric.Dot
+      },
+      Settings(
+        int(i.hnswM),
+        int(i.hnswEfConstruction),
+        int(i.hnswEfSearch),
+        long(i.maxVectors),
+        long(i.memoryBudgetBytes),
+        long(i.maxQps),
+        long(i.storageQuotaBytes)
+      )
+    )
+  }
 }
 
 object AsterClient {
@@ -154,6 +214,51 @@ final class Collection[F[_]] private[scaladsl] (underlying: java.Collection)(imp
       .runAsync()
       .thenApply(_.asScala.map(h => Hit(h.id, h.score)).toList)
   }
+
+  /** The configuration. */
+  def info: F[CollectionInfo] =
+    F.async(() => underlying.infoAsync().thenApply(FromJava.info(_)))
+
+  /** Changes settings of the running collection and returns the new
+    * configuration (server 1.6.0 or newer).
+    *
+    * {{{
+    * products.configure(Settings().withMaxVectors(2000000).withHnswEfSearch(128))
+    * }}}
+    */
+  def configure(changes: Settings): F[CollectionInfo] =
+    if (changes.hnswM.isEmpty && changes.hnswEfConstruction.isEmpty) F.async { () =>
+      val configuration = underlying.configure()
+      ToJava.changeable(changes, configuration)
+      configuration.applyAsync().thenApply(FromJava.info(_))
+    }
+    else
+      F.async { () =>
+        val message = "hnswM and hnswEfConstruction are fixed when a collection is created"
+        CompletableFuture.failedFuture(new java.AsterException(0, message, null))
+      }
+
+  /** Live numbers. */
+  def stats: F[CollectionStats] = F.async { () =>
+    underlying
+      .statsAsync()
+      .thenApply(s =>
+        CollectionStats(
+          s.vectors,
+          s.segments,
+          s.bufferedDocuments,
+          s.writeMemoryBytes,
+          s.compactionBacklog,
+          s.mergePending
+        )
+      )
+  }
+
+  /** Merges all segments and reclaims the space of deleted documents. Flush
+    * first to include recent ones. Raise the client's timeout for large
+    * collections; after a timeout the server still finishes the work.
+    */
+  def compact: F[Unit] = F.async(() => underlying.compactAsync().thenApply(_ => ()))
 
   /** Seals recent writes and waits for their index. */
   def flush: F[Unit] = F.async(() => underlying.flushAsync().thenApply(_ => ()))

@@ -15,6 +15,8 @@
 #include <chrono>
 #include <cstring>
 #include <exception>
+#include <limits>
+#include <optional>
 #include <sstream>
 #include <string_view>
 #include <system_error>
@@ -32,6 +34,9 @@ constexpr size_t kMaxBodyBytes = 16 * 1024 * 1024;  // 16 MiB JSON body cap
 constexpr uint32_t kMaxTopK = 1000;
 constexpr size_t kMaxDocIdLen = 512;
 constexpr size_t kMaxBatchDocs = 10'000;
+constexpr int64_t kMaxHnswM = 1024;
+constexpr int64_t kMaxEfConstruction = 10'000;
+constexpr int64_t kMaxEfSearch = 100'000;
 constexpr int kSocketTimeoutSec = 30;  // one recv or send without progress
 
 bool ConstantTimeEqual(const std::string& a, const std::string& b) {
@@ -128,6 +133,105 @@ bool ParseDocument(const std::string& body, Timestamp now, Row* row) {
   return true;
 }
 
+std::string Lower(std::string_view s) {
+  std::string out(s);
+  for (char& c : out) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  return out;
+}
+
+// Reads an optional integer setting. False when it is not within [min, max].
+template <typename T>
+bool ReadSetting(const std::string& body, const char* key, int64_t min,
+                 int64_t max, std::optional<T>* out) {
+  const auto value = json::GetInt(body, key);
+  if (!value) return true;
+  if (*value < min || *value > max) return false;
+  *out = static_cast<T>(*value);
+  return true;
+}
+
+HttpResponse BadSetting(const char* key, int64_t min, int64_t max) {
+  return JsonStatus(400, std::string(key) + " must be between " +
+                             std::to_string(min) + " and " +
+                             std::to_string(max));
+}
+
+// Reads the settings that can change while a collection is in use, for both
+// creating and changing one. Returns the answer for an invalid one. `any` tells
+// whether there was one.
+std::optional<HttpResponse> ParseChanges(const std::string& body,
+                                         CollectionChanges* changes,
+                                         bool* any = nullptr) {
+  constexpr int64_t kMax64 = std::numeric_limits<int64_t>::max();
+  constexpr int64_t kMax32 = std::numeric_limits<uint32_t>::max();
+  if (!ReadSetting(body, "max_vectors", 0, kMax64, &changes->max_vectors)) {
+    return BadSetting("max_vectors", 0, kMax64);
+  }
+  if (!ReadSetting(body, "memory_budget_bytes", 0, kMax64,
+                   &changes->memory_budget_bytes)) {
+    return BadSetting("memory_budget_bytes", 0, kMax64);
+  }
+  if (!ReadSetting(body, "max_qps", 0, kMax32, &changes->max_qps)) {
+    return BadSetting("max_qps", 0, kMax32);
+  }
+  if (!ReadSetting(body, "storage_quota_bytes", 0, kMax64,
+                   &changes->storage_quota_bytes)) {
+    return BadSetting("storage_quota_bytes", 0, kMax64);
+  }
+  if (auto isolation = json::GetString(body, "isolation")) {
+    changes->isolation = IsolationLevelFromString(*isolation);
+    if (!changes->isolation) return JsonStatus(400, "unknown isolation");
+  }
+  bool found = changes->max_vectors || changes->memory_budget_bytes ||
+               changes->max_qps || changes->storage_quota_bytes ||
+               changes->isolation;
+#if ASTER_ENABLE_HNSW
+  // The second name is the older one.
+  for (const char* key : {"hnsw_ef_search", "hnsw_ef_search_default"}) {
+    if (!ReadSetting(body, key, 1, kMaxEfSearch,
+                     &changes->hnsw_ef_search_default)) {
+      return BadSetting(key, 1, kMaxEfSearch);
+    }
+  }
+  found = found || changes->hnsw_ef_search_default;
+#endif
+  if (any != nullptr) *any = found;
+  return std::nullopt;
+}
+
+// The configuration in effect, with the names that PUT and PATCH take.
+std::string DescribeCollection(const CollectionInfo& info) {
+  const ResourceLimits& limits = info.resource_limits;
+  std::ostringstream os;
+  os << "{\"name\":\"" << json::Escape(info.name)
+     << "\",\"dimension\":" << info.dimension << ",\"metric\":\""
+     << Catalog::MetricToString(info.metric) << "\",\"storage_mode\":\""
+     << Lower(ToString(info.storage_mode)) << "\"";
+#if ASTER_ENABLE_HNSW
+  const HnswParams defaults;
+  const auto or_default = [](uint32_t value, uint32_t fallback) {
+    return value > 0 ? value : fallback;
+  };
+  os << ",\"hnsw_m\":" << or_default(info.hnsw_m, defaults.m)
+     << ",\"hnsw_ef_construction\":"
+     << or_default(info.hnsw_ef_construction, defaults.ef_construction)
+     << ",\"hnsw_ef_search\":"
+     << or_default(info.hnsw_ef_search_default, defaults.ef_search_default);
+  // The name before 1.6.0.
+  if (info.hnsw_ef_search_default > 0) {
+    os << ",\"hnsw_ef_search_default\":" << info.hnsw_ef_search_default;
+  }
+#endif
+  os << ",\"max_vectors\":" << limits.max_vectors
+     << ",\"memory_budget_bytes\":" << limits.memory_budget_bytes
+     << ",\"max_qps\":" << limits.max_qps
+     << ",\"storage_quota_bytes\":" << limits.storage_quota_bytes
+     << ",\"isolation\":\"" << Lower(ToString(limits.isolation)) << "\"}";
+  return os.str();
+}
+
 // Decodes %XX escapes (invalid escapes are kept verbatim). '+' is left as-is
 // because this is applied to path segments, not form data.
 std::string PercentDecode(const std::string& in) {
@@ -203,14 +307,6 @@ bool ReceiveSome(int fd, std::string* in) {
     in->append(buf, static_cast<size_t>(n));
     return true;
   }
-}
-
-std::string Lower(std::string_view s) {
-  std::string out(s);
-  for (char& c : out) {
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  }
-  return out;
 }
 
 struct RequestHead {
@@ -376,7 +472,9 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
     const auto cols = catalog_->ListCollections();
     size_t flushed = 0;
     for (const auto& c : cols) {
+      if (c.dimension == 0) continue;  // created but not configured: no data
       auto st = catalog_->Flush(c.name);
+      if (st.code() == StatusCode::kNotFound) continue;  // dropped meanwhile
       if (!st.ok()) {
         return JsonStatus(500, "drain flush failed: " + st.message());
       }
@@ -398,9 +496,7 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
       for (const auto& c : catalog_->ListCollections()) {
         if (!first) os << ',';
         first = false;
-        os << "{\"name\":\"" << json::Escape(c.name)
-           << "\",\"dimension\":" << c.dimension << ",\"metric\":\""
-           << Catalog::MetricToString(c.metric) << "\"}";
+        os << DescribeCollection(c);
       }
       os << "]}";
       return {200, "application/json", os.str()};
@@ -414,21 +510,23 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
     if (req.method == "GET") {
       auto info = catalog_->GetCollection(name);
       if (!info) return JsonStatus(404, "collection not found");
-      std::ostringstream os;
-      os << "{\"name\":\"" << json::Escape(info->name)
-         << "\",\"dimension\":" << info->dimension << ",\"metric\":\""
-         << Catalog::MetricToString(info->metric) << "\"";
-#if ASTER_ENABLE_HNSW
-      if (info->hnsw_m > 0) os << ",\"hnsw_m\":" << info->hnsw_m;
-      if (info->hnsw_ef_construction > 0) {
-        os << ",\"hnsw_ef_construction\":" << info->hnsw_ef_construction;
+      return {200, "application/json", DescribeCollection(*info)};
+    }
+    if (req.method == "PATCH") {
+      for (const char* key : {"dimension", "metric", "storage_mode", "hnsw_m",
+                              "hnsw_ef_construction"}) {
+        if (json::GetInt(req.body, key) || json::GetString(req.body, key)) {
+          return JsonStatus(400, std::string(key) +
+                                     " is fixed when a collection is created");
+        }
       }
-      if (info->hnsw_ef_search_default > 0) {
-        os << ",\"hnsw_ef_search_default\":" << info->hnsw_ef_search_default;
-      }
-#endif
-      os << "}";
-      return {200, "application/json", os.str()};
+      CollectionChanges changes;
+      bool any = false;
+      if (auto error = ParseChanges(req.body, &changes, &any)) return *error;
+      if (!any) return JsonStatus(400, "no setting to change");
+      auto updated = catalog_->UpdateCollection(name, changes);
+      if (!updated.ok()) return FromStatus(updated.status());
+      return {200, "application/json", DescribeCollection(updated.value())};
     }
     if (req.method == "PUT") {
       CollectionInfo info;
@@ -457,46 +555,20 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
           return JsonStatus(400, "unknown storage_mode");
         }
       }
-      if (auto mv = json::GetInt(req.body, "max_vectors")) {
-        if (*mv < 0) return JsonStatus(400, "max_vectors invalid");
-        info.resource_limits.max_vectors = static_cast<uint64_t>(*mv);
-      }
-      if (auto mb = json::GetInt(req.body, "memory_budget_bytes")) {
-        if (*mb < 0) return JsonStatus(400, "memory_budget_bytes invalid");
-        info.resource_limits.memory_budget_bytes = static_cast<size_t>(*mb);
-      }
-      if (auto qps = json::GetInt(req.body, "max_qps")) {
-        if (*qps < 0) return JsonStatus(400, "max_qps invalid");
-        info.resource_limits.max_qps = static_cast<uint32_t>(*qps);
-      }
-      if (auto sq = json::GetInt(req.body, "storage_quota_bytes")) {
-        if (*sq < 0) return JsonStatus(400, "storage_quota_bytes invalid");
-        info.resource_limits.storage_quota_bytes = static_cast<uint64_t>(*sq);
-      }
-      if (auto iso = json::GetString(req.body, "isolation")) {
-        auto level = IsolationLevelFromString(*iso);
-        if (!level) return JsonStatus(400, "unknown isolation");
-        info.resource_limits.isolation = *level;
-      }
+      CollectionChanges settings;
+      if (auto error = ParseChanges(req.body, &settings)) return *error;
+      settings.ApplyTo(&info);
 #if ASTER_ENABLE_HNSW
-      if (auto hm = json::GetInt(req.body, "hnsw_m")) {
-        if (*hm <= 0) return JsonStatus(400, "hnsw_m invalid");
-        info.hnsw_m = static_cast<uint32_t>(*hm);
+      std::optional<uint32_t> m, ef_construction;
+      if (!ReadSetting(req.body, "hnsw_m", 2, kMaxHnswM, &m)) {
+        return BadSetting("hnsw_m", 2, kMaxHnswM);
       }
-      if (auto hefc = json::GetInt(req.body, "hnsw_ef_construction")) {
-        if (*hefc <= 0) return JsonStatus(400, "hnsw_ef_construction invalid");
-        info.hnsw_ef_construction = static_cast<uint32_t>(*hefc);
+      if (!ReadSetting(req.body, "hnsw_ef_construction", 1, kMaxEfConstruction,
+                       &ef_construction)) {
+        return BadSetting("hnsw_ef_construction", 1, kMaxEfConstruction);
       }
-      if (auto hefs = json::GetInt(req.body, "hnsw_ef_search")) {
-        if (*hefs <= 0) return JsonStatus(400, "hnsw_ef_search invalid");
-        info.hnsw_ef_search_default = static_cast<uint32_t>(*hefs);
-      }
-      if (auto hefs = json::GetInt(req.body, "hnsw_ef_search_default")) {
-        if (*hefs <= 0) {
-          return JsonStatus(400, "hnsw_ef_search_default invalid");
-        }
-        info.hnsw_ef_search_default = static_cast<uint32_t>(*hefs);
-      }
+      info.hnsw_m = m.value_or(0);
+      info.hnsw_ef_construction = ef_construction.value_or(0);
 #endif
       auto st = catalog_->CreateCollection(info);
       if (!st.ok()) {
@@ -608,7 +680,7 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
         search.top_k = static_cast<uint32_t>(*k);
       }
       if (auto ef = json::GetInt(req.body, "ef_search")) {
-        if (*ef < 0 || *ef > 100000) {
+        if (*ef < 0 || *ef > kMaxEfSearch) {
           return JsonStatus(400, "ef_search out of range");
         }
         search.ef_search = static_cast<uint32_t>(*ef);

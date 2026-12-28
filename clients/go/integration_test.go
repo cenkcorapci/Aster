@@ -125,6 +125,72 @@ func TestErrors(t *testing.T) {
 	}
 }
 
+func TestConfigurationAndManagement(t *testing.T) {
+	url := os.Getenv("ASTER_URL")
+	if url == "" {
+		t.Skip("ASTER_URL not set")
+	}
+	client := aster.New(url)
+	col, err := client.CreateCollection(ctx, "go-managed", 2, aster.L2,
+		aster.HNSWM(8), aster.HNSWEfConstruction(50), aster.MaxVectors(1), aster.StorageQuotaBytes(1e6))
+	must(t, err)
+	defer func() { must(t, col.Drop(ctx)) }()
+
+	want := aster.CollectionInfo{Name: "go-managed", Dimension: 2, Metric: aster.L2,
+		HNSWM: 8, HNSWEfConstruction: 50, HNSWEfSearch: 64, MaxVectors: 1, StorageQuotaBytes: 1e6}
+	info, err := col.Info(ctx)
+	must(t, err)
+	if info != want {
+		t.Fatalf("got %+v, want %+v", info, want)
+	}
+	all, err := client.ListCollections(ctx)
+	must(t, err)
+	listed := false
+	for _, c := range all {
+		listed = listed || c == want
+	}
+	if !listed {
+		t.Fatalf("not listed: %+v", all)
+	}
+
+	must(t, col.Upsert(ctx, aster.Doc("a", 1, 0)))
+	var e *aster.Error
+	if err := col.Upsert(ctx, aster.Doc("b", 0, 1)); !errors.As(err, &e) || e.Status != 429 {
+		t.Fatalf("want 429, got %v", err)
+	}
+	want.MaxVectors, want.MaxQPS, want.MemoryBudgetBytes, want.HNSWEfSearch = 0, 1000, 1e8, 100
+	info, err = col.Configure(ctx, aster.MaxVectors(0), aster.MaxQPS(1000), aster.MemoryBudgetBytes(1e8), aster.HNSWEfSearch(100))
+	must(t, err)
+	if info != want {
+		t.Fatalf("got %+v, want %+v", info, want)
+	}
+	must(t, col.Upsert(ctx, aster.Doc("b", 0, 1)))
+	if _, err := col.Configure(ctx, aster.HNSWM(16)); !errors.As(err, &e) || e.Status != 400 {
+		t.Fatalf("want 400, got %v", err)
+	}
+
+	flushed, err := client.FlushAll(ctx)
+	must(t, err)
+	stats, err := col.Stats(ctx)
+	must(t, err)
+	if flushed < 1 || stats.BufferedDocuments != 0 {
+		t.Fatalf("flushed %d, %+v", flushed, stats)
+	}
+	must(t, col.Delete(ctx, "a"))
+	must(t, col.Flush(ctx))
+	must(t, col.Compact(ctx))
+	stats, err = col.Stats(ctx)
+	must(t, err)
+	if stats.Vectors != 1 || stats.Segments != 1 {
+		t.Fatalf("not compacted: %+v", stats)
+	}
+	usage, err := client.Usage(ctx)
+	must(t, err)
+	if usage.Collections < 1 || usage.Vectors < 1 || usage.Upserts < 2 {
+		t.Fatalf("unexpected usage %+v", usage)
+	}
+}
+
 func TestConcurrentSearches(t *testing.T) {
 	_, col := collection(t, 2, aster.L2)
 	docs := make([]aster.Document, 200)

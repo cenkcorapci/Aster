@@ -29,6 +29,32 @@ hits = await products.query(vector).top_k(5)
 Short forms do the same in one call: `products.upsert("sku-1", vector, tags=["sale"])`
 and `products.search(vector, top_k=5)`. Vectors may be NumPy arrays.
 
+## Configure and manage
+
+```python
+products = (
+    aster.new_collection("products")
+    .dimension(384)
+    .hnsw(m=32, ef_construction=200)
+    .limits(max_vectors=1_000_000)
+    .create()
+)
+
+products.configure(max_vectors=2_000_000, hnsw_ef_search=128)  # while it is in use
+products.info()   # {'name': 'products', 'dimension': 384, 'hnsw_m': 32, ...}
+products.stats()  # {'vectors_estimate': 0, 'segment_count': 0, ...}
+products.flush()
+products.compact()
+
+aster.list_collections()
+aster.usage()
+aster.flush_all()
+```
+
+The settings and their limits are in the
+[client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
+Changing a collection needs server 1.6.0 or newer.
+
 ## API key and errors
 
 Pass a key with `.api_key("...")` on the builder. Failures are `AsterError`, with `NotFoundError` and `AsterConnectionError` as special cases.

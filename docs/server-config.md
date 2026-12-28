@@ -5,6 +5,11 @@
 - `serve`
 - `serve-rpc`
 
+This file holds the settings of the whole server, read at startup. Settings of one
+collection, such as its limits, are changed while the server runs, with a
+[client library](tutorials/client-libraries.md#configuration-and-management) or the
+[HTTP API](tutorials/http-api.md#change-a-collection).
+
 When `--config` is provided, TOML fields override defaults and are used to
 configure the catalog (WAL sync + compaction knobs) and the server bind
 address.

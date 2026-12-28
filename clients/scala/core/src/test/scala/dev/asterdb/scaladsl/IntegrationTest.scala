@@ -65,6 +65,52 @@ class IntegrationTest {
     } yield assertEquals(docs.map(_.id), found.map(_.head.id))
   }
 
+  @Test def configurationAndManagement(): Unit = await {
+    val settings = Settings().withHnswM(8).withHnswEfConstruction(50).withMaxVectors(1)
+    def b(col: Collection[Future]) = col.upsert(Document("b", Seq(0f, 1f)))
+    for {
+      col <- aster.createCollection("scala-managed", 2, Metric.L2, settings)
+      result <- (for {
+        info <- col.info
+        listed <- aster.listCollections
+        _ <- col.upsert(Document("a", Seq(1f, 0f)))
+        full <- b(col).failed
+        changed <- col.configure(
+          Settings(maxVectors = Some(0), maxQps = Some(1000))
+            .withMemoryBudgetBytes(100000000)
+            .withStorageQuotaBytes(1000000)
+            .withHnswEfSearch(100)
+        )
+        after <- col.info
+        _ <- b(col)
+        fixed <- col.configure(settings).failed
+        flushed <- aster.flushAll
+        sealedStats <- col.stats
+        _ <- col.delete("a")
+        _ <- col.flush
+        _ <- col.compact
+        stats <- col.stats
+        usage <- aster.usage
+      } yield {
+        val some = Settings(Some(8), Some(50), Some(64), Some(1), Some(0), Some(0), Some(0))
+        assertEquals(CollectionInfo("scala-managed", 2, Metric.L2, some), info)
+        assertTrue(listed.contains(info))
+        assertEquals(429, full.asInstanceOf[AsterException].status)
+        assertEquals(
+          Settings(Some(8), Some(50), Some(100), Some(0), Some(100000000), Some(1000), Some(1000000)),
+          changed.settings
+        )
+        assertEquals(changed, after)
+        assertEquals(0, fixed.asInstanceOf[AsterException].status)
+        assertTrue(flushed >= 1)
+        assertEquals(0L, sealedStats.bufferedDocuments)
+        assertEquals((1L, 1L), (stats.vectors, stats.segments))
+        assertTrue(usage.upserts >= 2)
+      }).transform(Try(_))
+      _ <- col.drop
+    } yield result.get
+  }
+
   @Test def errors(): Unit = withCollection("scala-errors", 2, Metric.Cosine) { col =>
     val bad = Document("bad", Seq(1f))
     failsWith(400)(col.upsert(bad))

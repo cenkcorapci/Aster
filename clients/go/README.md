@@ -25,6 +25,28 @@ all, err := aster.SearchAll(ctx, products.Query(a...), products.Query(b...))
 result := products.Query(vector...).TopK(5).Async(ctx) // <-chan aster.Result
 ```
 
+## Configure and manage
+
+```go
+products, err := client.CreateCollection(ctx, "products", 384, aster.Cosine,
+	aster.HNSWM(32), aster.HNSWEfConstruction(200), aster.MaxVectors(1_000_000))
+
+// While it is in use:
+info, err := products.Configure(ctx, aster.MaxVectors(2_000_000), aster.HNSWEfSearch(128))
+info, err = products.Info(ctx)
+stats, err := products.Stats(ctx)
+err = products.Flush(ctx)
+err = products.Compact(ctx)
+
+all, err := client.ListCollections(ctx)
+usage, err := client.Usage(ctx)
+flushed, err := client.FlushAll(ctx)
+```
+
+The settings and their limits are in the
+[client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
+Changing a collection needs server 1.6.0 or newer.
+
 ## API key and errors
 
 Pass a key with `aster.New(url, aster.WithAPIKey("..."))`. Failures are `*aster.Error` with the HTTP status; `aster.IsNotFound(err)`.

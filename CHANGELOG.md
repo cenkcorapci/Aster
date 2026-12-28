@@ -3,6 +3,31 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
+## [1.6.0] - 2026-12-28
+
+All client libraries can now configure and manage the database. The storage format
+is unchanged.
+
+### Added
+- HTTP: `PATCH /v1/collections/{name}` changes limits and the default `ef_search`
+  while a collection is in use. `GET` on one collection or all returns every setting.
+- All eight clients: settings when creating a collection, `configure`, `info`,
+  `stats`, `compact`, and on the server list, `usage` and flush all.
+- Java: the constructor of `AsterException` is public, for tests.
+
+### Changed
+- HTTP: settings that cannot work are rejected with 400 when a collection is
+  created: `hnsw_m` outside 2 to 1024, `hnsw_ef_construction` above 10,000,
+  `hnsw_ef_search` above 100,000, and `max_qps` above 32 bits, which used to wrap
+  around.
+
+### Fixed
+- The default `ef_search` of a collection now also applies to graphs that were built
+  with an older default.
+- A collection that could not be created no longer stays in the list.
+- `POST /v1/admin/drain` no longer fails when a collection is dropped meanwhile.
+- A full disk can no longer replace the list of collections with a truncated one.
+
 ## [1.5.0] - 2026-12-28
 
 A Kotlin client. The server, the storage format and the other clients are

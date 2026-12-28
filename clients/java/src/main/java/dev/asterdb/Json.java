@@ -84,6 +84,11 @@ final class Json {
     }
   }
 
+  /** An integer member, or 0 if there is none. */
+  static long number(Map<?, ?> object, String key) {
+    return object.get(key) instanceof Literal number ? Long.parseLong(number.text) : 0;
+  }
+
   static Object parse(String text) {
     Json json = new Json(text);
     Object value = json.value(0);

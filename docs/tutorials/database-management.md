@@ -10,8 +10,9 @@ changes are announced in [`CHANGELOG.md`](../../CHANGELOG.md) and follow
 [versioning.md](../versioning.md) (version macros: `ASTER_VERSION_*` in
 `aster/core/version.h`).
 
-For many collections over the network, run `aster serve` and use the
-[HTTP API](http-api.md) or a [client library](client-libraries.md).
+For many collections over the network, run `aster serve`. To configure and manage
+those, use a [client library](client-libraries.md#configuration-and-management) or
+the [HTTP API](http-api.md).
 
 ## Prerequisites
 

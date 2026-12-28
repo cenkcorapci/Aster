@@ -5,9 +5,9 @@ Scala clients for the [Aster](https://github.com/cenkcorapci/Aster) vector datab
 For Scala 2.13 and 3. Pick the module for your effect:
 
 ```scala
-libraryDependencies += "dev.asterdb" %% "aster-client-scala" % "1.5.0" // Future
-libraryDependencies += "dev.asterdb" %% "aster-client-cats" % "1.5.0"  // cats-effect
-libraryDependencies += "dev.asterdb" %% "aster-client-zio" % "1.5.0"   // ZIO
+libraryDependencies += "dev.asterdb" %% "aster-client-scala" % "1.6.0" // Future
+libraryDependencies += "dev.asterdb" %% "aster-client-cats" % "1.6.0"  // cats-effect
+libraryDependencies += "dev.asterdb" %% "aster-client-zio" % "1.6.0"   // ZIO
 ```
 
 ```scala
@@ -31,6 +31,29 @@ val aster = AsterZio("http://127.0.0.1:8080")      // errors are typed as AsterE
 ```
 
 For ZIO there is also `AsterZio.layer(url)`.
+
+## Configure and manage
+
+```scala
+val settings = Settings().withHnswM(32).withHnswEfConstruction(200).withMaxVectors(1000000)
+
+for {
+  products <- aster.createCollection("products", 384, Metric.Cosine, settings)
+  // While it is in use:
+  _     <- products.configure(Settings().withMaxVectors(2000000).withHnswEfSearch(128))
+  info  <- products.info
+  stats <- products.stats
+  _     <- products.flush
+  _     <- products.compact
+  all   <- aster.listCollections
+  usage <- aster.usage
+  _     <- aster.flushAll
+} yield (info, stats, all, usage)
+```
+
+The settings and their limits are in the
+[client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
+Changing a collection needs server 1.6.0 or newer.
 
 ## API key and errors
 

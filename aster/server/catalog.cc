@@ -270,6 +270,9 @@ Status Catalog::PersistCatalog() const {
 #endif
           << '\n';
     }
+    // A full disk must not replace the catalog with a shortened one.
+    out.close();
+    if (!out) return Status::IoError("cannot write CATALOG.tmp");
   }
   if (std::rename(tmp.c_str(), path.c_str()) != 0) {
     return Status::IoError("cannot publish CATALOG");
@@ -369,15 +372,57 @@ Status Catalog::ConfigureCollection(const CollectionInfo& info) {
 Status Catalog::CreateCollection(const CollectionInfo& info) {
   // HTTP API historically used CreateCollection(info) as a single call.
   // Keep that contract by implementing it as create+configure.
-  auto st = CreateCollectionCreated(info.name);
-  if (!st.ok()) {
-    // If the collection already exists, it may be in phase 1 (dimension=0),
-    // in which case ConfigureCollection() should succeed.
-    if (st.message().find("already exists") == std::string::npos) return st;
-  } else {
-    // created successfully, now configure
+  const auto created = CreateCollectionCreated(info.name);
+  // If the collection already exists, it may be in phase 1 (dimension=0),
+  // in which case ConfigureCollection() should succeed.
+  if (!created.ok() &&
+      created.message().find("already exists") == std::string::npos) {
+    return created;
   }
-  return ConfigureCollection(info);
+  auto st = ConfigureCollection(info);
+  // Leave no unusable placeholder behind.
+  if (!st.ok() && created.ok()) (void)DropCollection(info.name);
+  return st;
+}
+
+void CollectionChanges::ApplyTo(CollectionInfo* info) const {
+  ResourceLimits& limits = info->resource_limits;
+  if (max_vectors) limits.max_vectors = *max_vectors;
+  if (memory_budget_bytes) limits.memory_budget_bytes = *memory_budget_bytes;
+  if (max_qps) limits.max_qps = *max_qps;
+  if (storage_quota_bytes) limits.storage_quota_bytes = *storage_quota_bytes;
+  if (isolation) limits.isolation = *isolation;
+#if ASTER_ENABLE_HNSW
+  if (hnsw_ef_search_default) {
+    info->hnsw_ef_search_default = *hnsw_ef_search_default;
+  }
+#endif
+}
+
+Result<CollectionInfo> Catalog::UpdateCollection(
+    const std::string& name, const CollectionChanges& changes) {
+  std::lock_guard update_lock(update_mu_);
+  std::shared_ptr<Db> db;
+  CollectionInfo updated;
+  {
+    std::lock_guard lock(mu_);
+    auto got = LookupDb(name);
+    if (!got.ok()) return got.status();
+    db = got.value();
+    CollectionInfo& info = infos_.at(name);
+    const CollectionInfo previous = info;
+    changes.ApplyTo(&info);
+    if (auto st = PersistCatalog(); !st.ok()) {
+      info = previous;
+      return st;
+    }
+    updated = info;
+  }
+  // Without mu_: this waits for writes in progress.
+  if (auto st = db->SetResourceLimits(updated.resource_limits); !st.ok()) {
+    return st;
+  }
+  return updated;
 }
 
 Status Catalog::DropCollection(const std::string& name) {
@@ -509,12 +554,22 @@ Result<std::optional<Row>> Catalog::Get(const std::string& collection,
 Result<std::vector<SearchHit>> Catalog::Search(
     const std::string& collection, const SearchRequest& request) const {
   std::shared_ptr<Db> db;
+  uint32_t default_ef = 0;
   {
     std::lock_guard lock(mu_);
     auto got = LookupDb(collection);
     if (!got.ok()) return got.status();
     db = got.value();
     ++usage_.searches;
+#if ASTER_ENABLE_HNSW
+    default_ef = infos_.at(collection).hnsw_ef_search_default;
+#endif
+  }
+  // Graphs keep the default they were built with, which may be an older one.
+  if (request.ef_search == 0 && default_ef > 0) {
+    SearchRequest with_default = request;
+    with_default.ef_search = default_ef;
+    return db->TrySearch(with_default);
   }
   return db->TrySearch(request);
 }

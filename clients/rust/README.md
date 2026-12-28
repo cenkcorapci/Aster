@@ -4,7 +4,7 @@ Rust client for the [Aster](https://github.com/cenkcorapci/Aster) vector databas
 
 ```toml
 [dependencies]
-aster-client = "1.5"
+aster-client = "1.6"
 ```
 
 ```rust
@@ -32,8 +32,32 @@ dependencies. Rust's standard library has no TLS, so `https://` URLs need a
 feature, which does bring in rustls:
 
 ```toml
-aster-client = { version = "1.5", features = ["tls"] }
+aster-client = { version = "1.6", features = ["tls"] }
 ```
+
+## Configure and manage
+
+```rust
+use aster_client::Settings;
+
+let settings = Settings::new().hnsw_m(32).hnsw_ef_construction(200).max_vectors(1_000_000);
+let products = aster.create_collection("products", 384).settings(settings).send()?;
+
+let changes = Settings::new().max_vectors(2_000_000).hnsw_ef_search(128);
+products.configure(changes).send()?; // while it is in use
+let info = products.info().send()?;
+let stats = products.stats().send()?;
+products.flush().send()?;
+products.compact().send()?;
+
+let all = aster.list_collections().send()?;
+let usage = aster.usage().send()?;
+aster.flush_all().send()?;
+```
+
+The settings and their limits are in the
+[client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
+Changing a collection needs server 1.6.0 or newer.
 
 ## API key and errors
 

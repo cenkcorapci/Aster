@@ -6,7 +6,7 @@ the [Java client](https://github.com/cenkcorapci/Aster/tree/main/clients/java) a
 JVM 17 or newer, Kotlin 2.1 or newer.
 
 ```kotlin
-implementation("dev.asterdb:aster-client-kotlin:1.5.0")
+implementation("dev.asterdb:aster-client-kotlin:1.6.0")
 ```
 
 ```kotlin
@@ -36,6 +36,33 @@ val results = vectors.map { async { products.search(it) } }.awaitAll()
 
 Write many documents at once with `products.upsertAll(listOf(document("sku-1", vector), ...))`.
 Embeddings that come as a `List<Float>` need `.toFloatArray()`.
+
+## Configure and manage
+
+```kotlin
+val products = aster.createCollection("products", dimension = 384) {
+    hnswM = 32
+    hnswEfConstruction = 200
+    maxVectors = 1_000_000
+}
+
+products.configure { // while it is in use
+    maxVectors = 2_000_000
+    hnswEfSearch = 128
+}
+val info = products.info()
+val stats = products.stats()
+products.flush()
+products.compact()
+
+val all = aster.listCollections()
+val usage = aster.usage()
+aster.flushAll()
+```
+
+The settings and their limits are in the
+[client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
+Changing a collection needs server 1.6.0 or newer.
 
 ## API key and errors
 

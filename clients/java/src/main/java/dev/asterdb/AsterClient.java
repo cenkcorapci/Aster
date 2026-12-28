@@ -7,6 +7,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -90,6 +91,41 @@ public final class AsterClient {
   /** Completes normally when the server answers. */
   public CompletableFuture<Void> healthAsync() {
     return send("GET", "/health", () -> "").thenApply(answer -> null);
+  }
+
+  /** Describes every collection. */
+  public List<CollectionInfo> listCollections() {
+    return await(listCollectionsAsync());
+  }
+
+  /** Describes every collection. */
+  public CompletableFuture<List<CollectionInfo>> listCollectionsAsync() {
+    return send("GET", "/v1/collections", () -> "")
+        .thenApply(
+            answer ->
+                ((List<?>) answer.get("collections"))
+                    .stream().map(item -> CollectionInfo.of((Map<?, ?>) item)).toList());
+  }
+
+  /** Totals of the server. */
+  public Usage usage() {
+    return await(usageAsync());
+  }
+
+  /** Totals of the server. */
+  public CompletableFuture<Usage> usageAsync() {
+    return send("GET", "/v1/usage", () -> "").thenApply(Usage::of);
+  }
+
+  /** Flushes every collection, for example before a shutdown. Returns how many. */
+  public long flushAll() {
+    return await(flushAllAsync());
+  }
+
+  /** Flushes every collection, for example before a shutdown. Completes with how many. */
+  public CompletableFuture<Long> flushAllAsync() {
+    return send("POST", "/v1/admin/drain", () -> "")
+        .thenApply(answer -> Json.number(answer, "collections_flushed"));
   }
 
   /** Starts a new collection: {@code newCollection("products").dimension(384).create()}. */

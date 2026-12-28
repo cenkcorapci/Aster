@@ -3,7 +3,7 @@ package dev.asterdb;
 import java.util.concurrent.CompletableFuture;
 
 /** Creates a collection; from {@link AsterClient#newCollection}. */
-public final class CollectionBuilder {
+public final class CollectionBuilder extends SettingsBuilder<CollectionBuilder> {
   private final Collection collection;
   private int dimension;
   private Metric metric = Metric.COSINE;
@@ -24,13 +24,23 @@ public final class CollectionBuilder {
     return this;
   }
 
-  /** Creates the collection, or returns the existing one of that name. */
+  /** Links per node of the search graph. Default 16. Fixed once the collection exists. */
+  public CollectionBuilder hnswM(int links) {
+    return set("hnsw_m", links);
+  }
+
+  /** Effort of building the search graph. Default 128. Fixed once the collection exists. */
+  public CollectionBuilder hnswEfConstruction(int ef) {
+    return set("hnsw_ef_construction", ef);
+  }
+
+  /** Creates the collection, or returns the existing one of that name unchanged. */
   public Collection create() {
     return AsterClient.await(createAsync());
   }
 
-  /** Creates the collection, or returns the existing one of that name. */
+  /** Creates the collection, or returns the existing one of that name unchanged. */
   public CompletableFuture<Collection> createAsync() {
-    return collection.create(dimension, metric);
+    return collection.create(dimension, metric, settings);
   }
 }

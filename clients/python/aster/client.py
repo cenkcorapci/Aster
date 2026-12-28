@@ -19,9 +19,11 @@ Endpoints used (see ``aster/server/http_api.cc``)::
     GET    /health
     GET    /metrics
     GET    /v1/usage
+    POST   /v1/admin/drain
     GET    /v1/collections
     PUT    /v1/collections/{name}
     GET    /v1/collections/{name}
+    PATCH  /v1/collections/{name}
     GET    /v1/collections/{name}/stats
     DELETE /v1/collections/{name}
     POST   /v1/collections/{name}/search
@@ -325,20 +327,52 @@ class Collection:
             hits = enriched
         return hits
 
-    def stats(self) -> Dict[str, Any]:
-        """Per-collection stats (vectors_estimate, segment_count, ...)."""
-        return self._c()._request("GET", self._path("stats"))
+    # -- management ---------------------------------------------------------
 
     def info(self) -> Dict[str, Any]:
+        """The configuration: ``dimension``, ``metric`` and every setting that
+        :meth:`configure` and :meth:`CollectionBuilder` take. A limit of 0 means
+        unlimited."""
         return self._c()._request("GET", self._path())
 
+    def configure(
+        self,
+        *,
+        hnsw_ef_search: Optional[int] = None,
+        max_vectors: Optional[int] = None,
+        memory_budget_bytes: Optional[int] = None,
+        max_qps: Optional[int] = None,
+        storage_quota_bytes: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Changes settings of the running collection (server 1.6.0 or newer).
+        What you leave out stays as it is; a limit of 0 means unlimited. Returns
+        the new :meth:`info`."""
+        settings = {
+            "hnsw_ef_search": hnsw_ef_search,
+            "max_vectors": max_vectors,
+            "memory_budget_bytes": memory_budget_bytes,
+            "max_qps": max_qps,
+            "storage_quota_bytes": storage_quota_bytes,
+        }
+        body = {k: int(v) for k, v in settings.items() if v is not None}
+        return self._c()._request("PATCH", self._path(), body)
+
+    def stats(self) -> Dict[str, Any]:
+        """Live numbers: ``vectors_estimate``, ``segment_count``, ..."""
+        return self._c()._request("GET", self._path("stats"))
+
     def flush(self) -> Dict[str, Any]:
+        """Seals recent writes and waits for their index."""
         return self._c()._request("POST", self._path("flush"))
 
     def compact(self) -> None:
+        """Merges all segments and reclaims the space of deleted documents. Flush
+        first to include recent ones. Raise the client's timeout for large
+        collections; after a timeout the server still finishes the work."""
         self._c()._request("POST", self._path("compact"))
 
     def drop(self) -> None:
+        """Deletes the collection and its data."""
         self._c()._request("DELETE", self._path())
 
 
@@ -387,8 +421,43 @@ class CollectionBuilder:
         self._metric = metric
         return self
 
+    def hnsw(
+        self,
+        *,
+        m: Optional[int] = None,
+        ef_construction: Optional[int] = None,
+        ef_search: Optional[int] = None,
+    ) -> "CollectionBuilder":
+        """The search graph. ``m`` (links per node, default 16) and
+        ``ef_construction`` (build effort, 128) are fixed once the collection
+        exists; ``ef_search`` (64) is for searches that give none."""
+        return self._set(
+            hnsw_m=m, hnsw_ef_construction=ef_construction, hnsw_ef_search=ef_search
+        )
+
+    def limits(
+        self,
+        *,
+        max_vectors: Optional[int] = None,
+        memory_budget_bytes: Optional[int] = None,
+        max_qps: Optional[int] = None,
+        storage_quota_bytes: Optional[int] = None,
+    ) -> "CollectionBuilder":
+        """What the collection may use. Requests over a limit fail with status
+        429. The default, 0, is unlimited."""
+        return self._set(
+            max_vectors=max_vectors,
+            memory_budget_bytes=memory_budget_bytes,
+            max_qps=max_qps,
+            storage_quota_bytes=storage_quota_bytes,
+        )
+
+    def _set(self, **settings: Optional[int]) -> "CollectionBuilder":
+        self._options.update({k: int(v) for k, v in settings.items() if v is not None})
+        return self
+
     def option(self, name: str, value: Any) -> "CollectionBuilder":
-        """A server setting such as ``hnsw_m``."""
+        """Any other setting of the server, by its name in the HTTP API."""
         self._options[name] = value
         return self
 
@@ -486,6 +555,7 @@ class Client:
         self._request("DELETE", f"/v1/collections/{_quote(name)}")
 
     def list_collections(self) -> List[Dict[str, Any]]:
+        """The :meth:`Collection.info` of every collection."""
         return self._request("GET", "/v1/collections").get("collections", [])
 
     # -- server -------------------------------------------------------------
@@ -498,7 +568,14 @@ class Client:
             return False
 
     def usage(self) -> Dict[str, Any]:
+        """Totals of the server: ``collections``, ``vectors_estimate``, and the
+        ``upserts``, ``deletes``, ``searches`` and ``gets`` since it started."""
         return self._request("GET", "/v1/usage")
+
+    def flush_all(self) -> int:
+        """Flushes every collection, for example before a shutdown or a backup.
+        Returns how many."""
+        return self._request("POST", "/v1/admin/drain").get("collections_flushed", 0)
 
     def metrics(self) -> str:
         """Raw Prometheus text exposition from ``/metrics``."""

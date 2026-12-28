@@ -1,7 +1,7 @@
 //! Against a running server: ASTER_URL=http://127.0.0.1:8080 cargo test
 //! With ASTER_AUTH_URL and ASTER_AUTH_KEY also against one that needs a key.
 
-use aster_client::{Client, Collection, Document, Error, Metric, Result};
+use aster_client::{Client, Collection, Document, Error, Metric, Result, Settings};
 use std::future::{Future, IntoFuture};
 use std::pin::pin;
 use std::sync::Arc;
@@ -112,6 +112,48 @@ fn everything_can_be_awaited() -> Result<()> {
             Ok(())
         })
     })
+}
+
+#[test]
+fn configuration_and_management() -> Result<()> {
+    let Ok(url) = std::env::var("ASTER_URL") else {
+        eprintln!("ASTER_URL not set; skipped");
+        return Ok(());
+    };
+    let client = Client::new(&url)?;
+    let settings = Settings::new().hnsw_m(8).hnsw_ef_construction(50).storage_quota_bytes(1_000_000);
+    let col = client
+        .create_collection("rust-managed", 2)
+        .metric(Metric::L2)
+        .settings(settings.max_vectors(5).max_vectors(1))
+        .send()?;
+
+    let info = col.info().send()?;
+    assert_eq!((info.name.as_str(), info.dimension, info.metric), ("rust-managed", 2, Metric::L2));
+    assert_eq!((info.hnsw_m, info.hnsw_ef_construction, info.hnsw_ef_search), (8, 50, 64));
+    assert_eq!((info.max_vectors, info.max_qps, info.storage_quota_bytes), (1, 0, 1_000_000));
+    assert!(client.list_collections().send()?.contains(&info));
+
+    col.upsert(&Document::new("a", [1.0, 0.0])).send()?;
+    assert_eq!(status(col.upsert(&Document::new("b", [0.0, 1.0])).send()), 429);
+    let changes = Settings::new().max_vectors(0).max_qps(1000).memory_budget_bytes(100_000_000);
+    let changed = col.configure(changes.hnsw_ef_search(100)).send()?;
+    assert_eq!((changed.max_vectors, changed.max_qps, changed.hnsw_ef_search), (0, 1000, 100));
+    assert_eq!((changed.memory_budget_bytes, changed.storage_quota_bytes), (100_000_000, 1_000_000));
+    assert_eq!(block_on(async { col.info().await })?, changed);
+    col.upsert(&Document::new("b", [0.0, 1.0])).send()?;
+    assert_eq!(status(col.configure(Settings::new().hnsw_m(16)).send()), 400);
+
+    assert!(client.flush_all().send()? >= 1);
+    assert_eq!(col.stats().send()?.buffered_documents, 0);
+    col.delete("a").send()?;
+    col.flush().send()?;
+    col.compact().send()?;
+    let stats = col.stats().send()?;
+    assert_eq!((stats.vectors, stats.segments), (1, 1));
+    let usage = client.usage().send()?;
+    assert!(usage.collections >= 1 && usage.vectors >= 1 && usage.upserts >= 2);
+    col.delete_collection().send()
 }
 
 #[test]

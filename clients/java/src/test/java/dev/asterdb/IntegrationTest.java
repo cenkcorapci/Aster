@@ -99,6 +99,56 @@ class IntegrationTest {
   }
 
   @Test
+  void configurationAndManagement() {
+    Collection col =
+        aster
+            .newCollection("java-managed")
+            .dimension(2)
+            .metric(Metric.L2)
+            .hnswM(8)
+            .hnswEfConstruction(50)
+            .maxVectors(1)
+            .storageQuotaBytes(1_000_000)
+            .create();
+    try {
+      CollectionInfo info =
+          new CollectionInfo("java-managed", 2, Metric.L2, 8, 50, 64, 1, 0, 0, 1_000_000);
+      assertEquals(info, col.info());
+      assertTrue(aster.listCollections().contains(info));
+
+      col.upsert(Document.builder("a").vector(1, 0).build());
+      Document second = Document.builder("b").vector(0, 1).build();
+      assertStatus(429, () -> col.upsert(second));
+      CollectionInfo changed =
+          col.configure()
+              .maxVectors(0)
+              .maxQps(1000)
+              .memoryBudgetBytes(100_000_000)
+              .hnswEfSearch(100)
+              .apply();
+      assertEquals(
+          new CollectionInfo(
+              "java-managed", 2, Metric.L2, 8, 50, 100, 0, 100_000_000, 1000, 1_000_000),
+          changed);
+      assertEquals(changed, col.infoAsync().join());
+      col.upsert(second);
+      assertStatus(400, () -> col.configure().apply());
+
+      assertTrue(aster.flushAll() >= 1);
+      assertEquals(0, col.stats().bufferedDocuments());
+      col.delete("a");
+      col.flush();
+      col.compact();
+      CollectionStats stats = col.stats();
+      assertEquals(List.of(1L, 1L), List.of(stats.vectors(), stats.segments()));
+      Usage usage = aster.usage();
+      assertTrue(usage.collections() >= 1 && usage.vectors() >= 1 && usage.upserts() >= 2);
+    } finally {
+      col.drop();
+    }
+  }
+
+  @Test
   void newestWriteWins() {
     withCollection(
         "java-newest",
