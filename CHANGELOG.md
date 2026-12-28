@@ -12,7 +12,10 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   background priority and gives way to explicit compactions.
   `idle_compaction_ms` changes the pause; 0 disables it.
 - Prefetch whole vectors while building graphs.
-@@NUMBERS@@
+- On 30,000 × 768 vectors, HTTP throughput with 16 clients on 4 cores rises from
+  6,474 to 13,214 searches/s and recall@10 goes from 0.999 to 0.997. Collections
+  that already had one segment search as fast as before. GloVe graphs build in
+  7.7 s instead of 10.7. See [the results](docs/benchmarks/results.md).
 
 ### Added
 - `idle_merge_pending` in the collection statistics, `Db::idle_merge_pending()`,

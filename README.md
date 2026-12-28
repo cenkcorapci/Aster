@@ -19,7 +19,7 @@ memory-mapped immutable segments.
 
 ```bash
 docker run -d --name aster -p 127.0.0.1:8080:8080 -v aster-data:/data \
-  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:1.2.0 \
+  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:1.3.0 \
   serve --host 0.0.0.0 --port 8080
 ```
 
@@ -65,16 +65,17 @@ multi-node cluster; the [status table](#feature-status) says what is missing.
 
 ## Performance at a glance
 
-Aster 1.2.0 on an Apple M4 laptop, medians of three runs, recall@10 against exact
+Aster 1.3.0 on an Apple M4 laptop, medians of three runs, recall@10 against exact
 ground truth:
 
-- **10,937 searches/s over HTTP** at recall 0.956 with 16 clients, on 4 cores and
-  2 GiB. Qdrant 1.16.3 reached 4,128 under the same limits
-  (GloVe, 100,000 × 100).
-- **96 MiB of memory** at the end of that run, page cache included. Qdrant held
-  286 MiB.
-- **8.0 times the throughput of Aster 1.1.0** on 768 dimensions: 8,266 against
-  1,028 searches/s with 16 clients (synthetic, 30,000 vectors).
+- **13,214 searches/s over HTTP** on 768 dimensions at recall 0.997 with 16
+  clients, on 4 cores and 2 GiB (synthetic, 30,000 vectors). Qdrant 1.16.3
+  reached 4,091 at recall 0.994 under the same limits. The laptop was busy: in an
+  earlier, quieter session Qdrant reached 10,605 (and Aster 1.2.0 8,266).
+- **Twice the throughput of Aster 1.2.0** in that test (6,474), because leftover
+  segments are now merged once writes pause.
+- **114 MiB of memory** at the end of that run, page cache included. Qdrant held
+  347 MiB.
 
 These are short runs on a laptop that was doing other work, so the
 [full tables](docs/benchmarks/results.md) show the range next to every median.
@@ -83,13 +84,14 @@ These are short runs on a laptop that was doing other work, so the
 
 | Question | Result |
 | --- | --- |
-| HTTP, GloVe 100k, recall ≥ 0.95, 16 clients | **Aster** 10,937/s, Qdrant 4,128/s |
-| HTTP, 768 dimensions, recall ≥ 0.95, 16 clients | **Qdrant** 10,605/s, Aster 8,266/s |
-| HTTP, 768 dimensions, recall ≥ 0.95, 1 client | **Aster** 4,564/s, Qdrant 2,567/s |
-| One core and 1 GiB, GloVe 100k, 8 clients | **Aster** 3,623/s, Qdrant 1,292/s |
-| Time until 100k GloVe rows are searchable by index | **Aster** 10.6 s, Qdrant 19.9 s |
-| In-process index build, GloVe 100k | **Faiss** 6.4 s, Aster 16.3 s |
-| In-process search, GloVe 100k, against Aster 1.1.0 | No measurable gain; ranges overlap |
+| HTTP, GloVe 100k, recall ≥ 0.95, 16 clients | **Aster** 8,383/s, Qdrant 4,374/s; Aster 1.2.0 9,959/s (noise, see results) |
+| HTTP, 768 dimensions, recall ≥ 0.95, 16 clients | **Aster** 13,214/s, Qdrant 4,091/s |
+| HTTP, 768 dimensions, recall ≥ 0.95, 1 client | **Aster** 4,188/s, Qdrant 1,932/s |
+| One core and 1 GiB, GloVe 100k, 8 clients | **Aster** 2,873/s, Qdrant 1,322/s |
+| Time until 100k GloVe rows are searchable by index | **Aster** 10.4 s, Qdrant 31.6 s |
+| In-process index build, GloVe 100k | **Faiss** 6.0 s, Aster 7.7 s |
+| In-process search, Fashion-MNIST, recall ≥ 0.95 | **Faiss** 11,674/s, Aster 9,680/s |
+| In-process search, all datasets, against Aster 1.2.0 | No measurable gain; ranges overlap |
 | Recall 0.99 on GloVe with `ef` up to 512 | Not reached by any engine |
 
 Not measured yet: more than 100,000 vectors in this suite, data larger than RAM,

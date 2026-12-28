@@ -70,7 +70,7 @@ const hits = await products.search(query, { topK: 10, efSearch: 128 });
 
 ```toml
 [dependencies]
-aster-client = "1.2"
+aster-client = "1.3"
 ```
 
 ```rust
@@ -112,7 +112,7 @@ Java 17 or newer.
 <dependency>
   <groupId>dev.asterdb</groupId>
   <artifactId>aster-client</artifactId>
-  <version>1.2.0</version>
+  <version>1.3.0</version>
 </dependency>
 ```
 
@@ -130,7 +130,7 @@ List<Hit> hits = products.search(query, SearchOptions.topK(10).withEfSearch(128)
 Built with 2.13, usable from Scala 3. Wraps the Java client in `Future`s.
 
 ```scala
-libraryDependencies += "dev.asterdb" % "aster-client-scala_2.13" % "1.2.0"
+libraryDependencies += "dev.asterdb" % "aster-client-scala_2.13" % "1.3.0"
 ```
 
 ```scala

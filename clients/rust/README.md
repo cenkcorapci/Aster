@@ -5,7 +5,7 @@ Client for the [Aster](https://github.com/cenkcorapci/Aster) vector database ove
 
 ```toml
 [dependencies]
-aster-client = "1.2"
+aster-client = "1.3"
 ```
 
 ```rust
