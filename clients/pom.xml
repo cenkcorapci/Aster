@@ -6,7 +6,7 @@
   <version>${revision}</version>
   <packaging>pom</packaging>
   <name>Aster JVM clients</name>
-  <description>Java and Scala clients for the Aster vector database</description>
+  <description>Java, Kotlin and Scala clients for the Aster vector database</description>
   <url>https://github.com/cenkcorapci/Aster</url>
   <licenses>
     <license>
@@ -27,6 +27,7 @@
 
   <modules>
     <module>java</module>
+    <module>kotlin</module>
     <module>scala</module>
   </modules>
 

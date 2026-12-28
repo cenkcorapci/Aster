@@ -3,6 +3,20 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
+## [1.5.0] - 2026-12-28
+
+A Kotlin client. The server, the storage format and the other clients are
+unchanged.
+
+### Added
+- Kotlin: `dev.asterdb:aster-client-kotlin`, with suspend functions and a small DSL
+  on top of the Java client. It needs only the Kotlin standard library.
+
+### Fixed
+- Docs: indexing, database, design and release pages now describe what the code
+  does. Among others, searches with tags are exact and do not use the graph.
+- The Maven Central upload leaves out the parent POMs, which it rejects.
+
 ## [1.4.0] - 2026-12-28
 
 New APIs for all client libraries. The server and the storage format are

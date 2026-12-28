@@ -22,7 +22,7 @@ aster/
 ├── bench/          soak / load / ram_efficiency_bench / ram_stress_bench / ann_raw_bench
 ├── qa/             kill-9 fuzz, write and latency benches, recall gate
 └── integration/    end-to-end tests
-clients/            client libraries in seven languages
+clients/            client libraries in eight languages
 benchmarks/         performance lab harness (Python)
 deploy/             Docker image, kind and MinIO harnesses, simulations
 docs/               design, tutorials, formats, roadmap

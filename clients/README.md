@@ -10,6 +10,7 @@ third-party dependencies. Examples:
 | `rust/` | `aster-client` | crates.io |
 | `javascript/` | `@asterdb/client` | npm |
 | `java/` | `dev.asterdb:aster-client` | Maven Central |
+| `kotlin/` | `dev.asterdb:aster-client-kotlin` | Maven Central |
 | `scala/` | `dev.asterdb:aster-client-{scala,cats,zio}_{2.13,3}` | Maven Central |
 | `go/` | `github.com/cenkcorapci/Aster/clients/go` | Git tag `clients/go/vX.Y.Z` |
 | `cpp/` | `aster_client.h` | none; one header, or CMake or Bazel |

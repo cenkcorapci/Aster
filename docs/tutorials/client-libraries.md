@@ -1,6 +1,6 @@
 # Tutorial: client libraries
 
-Client libraries for seven languages live in [`clients/`](../../clients). They
+Client libraries for eight languages live in [`clients/`](../../clients). They
 talk to `aster serve` over the [HTTP JSON API](http-api.md) and need nothing but
 the language's standard library. Each has its own style, but the operations are
 the same:
@@ -91,7 +91,7 @@ Uses the built-in `fetch`: Node 18 or newer, Deno, Bun and browsers.
 
 ```toml
 [dependencies]
-aster-client = "1.4"
+aster-client = "1.5"
 ```
 
 ```rust
@@ -119,7 +119,7 @@ dependencies. Rust's standard library has no TLS, so `https://` URLs need a
 feature, which does bring in rustls:
 
 ```toml
-aster-client = { version = "1.4", features = ["tls"] }
+aster-client = { version = "1.5", features = ["tls"] }
 ```
 
 ## Go
@@ -155,7 +155,7 @@ Java 17 or newer.
 <dependency>
   <groupId>dev.asterdb</groupId>
   <artifactId>aster-client</artifactId>
-  <version>1.4.0</version>
+  <version>1.5.0</version>
 </dependency>
 ```
 
@@ -177,14 +177,50 @@ Every operation has an `Async` twin that returns a `CompletableFuture`:
 products.query(vector).topK(5).runAsync().thenAccept(hits -> hits.forEach(System.out::println));
 ```
 
+## Kotlin
+
+JVM 17 or newer, Kotlin 2.1 or newer.
+
+```kotlin
+implementation("dev.asterdb:aster-client-kotlin:1.5.0")
+```
+
+```kotlin
+import dev.asterdb.kotlin.*
+
+val aster = Aster("http://127.0.0.1:8080")
+val products = aster.createCollection("products", dimension = 3, metric = Metric.COSINE)
+
+products.upsert("sku-1", floatArrayOf(0.1f, 0.2f, 0.3f)) {
+    tag("sale")
+    metadata = "Lamp"
+}
+
+val hits = products.search(floatArrayOf(0.1f, 0.2f, 0.3f)) {
+    topK = 5
+    tag("sale")
+}
+hits.forEach { println("${it.id} ${it.score}") }
+```
+
+Everything that talks to the server is a `suspend` function that never blocks a
+thread, so searches run at the same time with `async`:
+
+```kotlin
+val results = vectors.map { async { products.search(it) } }.awaitAll()
+```
+
+Write many documents at once with `products.upsertAll(listOf(document("sku-1", vector), ...))`.
+Embeddings that come as a `List<Float>` need `.toFloatArray()`.
+
 ## Scala
 
 For Scala 2.13 and 3. Pick the module for your effect:
 
 ```scala
-libraryDependencies += "dev.asterdb" %% "aster-client-scala" % "1.4.0" // Future
-libraryDependencies += "dev.asterdb" %% "aster-client-cats" % "1.4.0"  // cats-effect
-libraryDependencies += "dev.asterdb" %% "aster-client-zio" % "1.4.0"   // ZIO
+libraryDependencies += "dev.asterdb" %% "aster-client-scala" % "1.5.0" // Future
+libraryDependencies += "dev.asterdb" %% "aster-client-cats" % "1.5.0"  // cats-effect
+libraryDependencies += "dev.asterdb" %% "aster-client-zio" % "1.5.0"   // ZIO
 ```
 
 ```scala
@@ -218,7 +254,7 @@ use CMake:
 ```cmake
 include(FetchContent)
 FetchContent_Declare(aster GIT_REPOSITORY https://github.com/cenkcorapci/Aster
-                     GIT_TAG v1.4.0 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
+                     GIT_TAG v1.5.0 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
 FetchContent_MakeAvailable(aster)
 target_link_libraries(app PRIVATE aster::client)
 ```

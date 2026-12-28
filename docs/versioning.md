@@ -15,7 +15,7 @@ semver: a release is one `vX.Y.Z` that moves all artifacts together.
 | Rust | `version` in [`clients/rust/Cargo.toml`](../clients/rust/Cargo.toml) |
 | JavaScript | `version` in [`clients/javascript/package.json`](../clients/javascript/package.json) |
 | Go | the tag `clients/go/vX.Y.Z`, pushed by the publish workflow; no file to edit |
-| Java / Scala | passed to Maven by the publish workflow (`-Drevision=X.Y.Z`); no file to edit |
+| Java / Kotlin / Scala | passed to Maven by the publish workflow (`-Drevision=X.Y.Z`); no file to edit |
 | C++ client | `clients/cpp/aster_client.h` at the release tag; no file to edit |
 | Install snippets | README, client READMEs and the client tutorial; the bump script updates them |
 

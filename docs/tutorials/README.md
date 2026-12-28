@@ -8,7 +8,7 @@ engine API (`aster::Db`) is the stable in-process contract — see
 | --- | --- |
 | [Database management](database-management.md) | Embed or run the C++ engine: open, upsert, search, flush, compact, Docker |
 | [HTTP API](http-api.md) | Multi-collection JSON server (`aster serve`) |
-| [Client libraries](client-libraries.md) | Use `aster serve` from Python, JavaScript, Rust, Go, Java, Scala or C++ |
+| [Client libraries](client-libraries.md) | Use `aster serve` from Python, JavaScript, Rust, Go, Java, Kotlin, Scala or C++ |
 
 For architecture and roadmap, see [design](../design.md),
 [vector encodings](../vector-encoding.md), and the

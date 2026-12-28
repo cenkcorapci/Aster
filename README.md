@@ -19,7 +19,7 @@ memory-mapped immutable segments.
 
 ```bash
 docker run -d --name aster -p 127.0.0.1:8080:8080 -v aster-data:/data \
-  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:1.4.0 \
+  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:1.5.0 \
   serve --host 0.0.0.0 --port 8080
 ```
 
@@ -38,7 +38,8 @@ for hit in products.query([0.1, 0.2, 0.3]).top_k(5).tags("sale"):
     print(hit.id, hit.score)
 ```
 
-There are clients for Python, JavaScript/TypeScript, Rust, Go, Java, Scala and C++,
+There are clients for Python, JavaScript/TypeScript, Rust, Go, Java, Kotlin, Scala
+and C++,
 without third-party
 dependencies. HTTPS in Rust and C++, and the cats-effect and ZIO modules for Scala,
 are opt-in and bring in the libraries they need. The
@@ -162,7 +163,7 @@ search or rich metadata filtering. Aster filters by tags only.
 | float32, float16, int8, binary encodings | Available |
 | Tag filters | Available |
 | HTTP API: concurrent, keep-alive, batch writes, Prometheus metrics | Available |
-| Clients in seven languages, over HTTP | Available |
+| Clients in eight languages, over HTTP | Available |
 | Thrift RPC server | Available (`aster serve-rpc`); generated stubs only, no client library |
 | One API key per server | Available; no per-user keys or roles |
 | TLS on HTTP | Not available; terminate it in a proxy |

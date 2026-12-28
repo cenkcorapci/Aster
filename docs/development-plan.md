@@ -1,7 +1,7 @@
 # Aster development plan
 
 Roadmap for Aster: peer-to-peer, low-resource vector database in C++20
-(Bazel), shipped as server, embedded library, and seven clients from one
+(Bazel), shipped as server, embedded library, and clients in eight languages from one
 monorepo.
 
 Companion docs: [design](design.md), [code structure](code-structure.md),
@@ -33,7 +33,7 @@ not establish that the gate was met.
 | M2 — Segmented HNSW | Implementation tasks complete; gate pending verification | Recall and latency gate |
 | M3 — Embedded & profiles | Implementation tasks complete; gate pending verification | Edge-profile resource gate |
 | M4 — Server & observability | In progress | Soak, sanitizer, and image gate |
-| M5 — Client libraries | HTTP clients done in all seven languages | Thrift transport and seven-client conformance gate |
+| M5 — Client libraries | HTTP clients done in eight languages | Thrift transport and conformance gate |
 | M6 — Release engineering | Complete ([publishing](publishing.md)) | First upload to each registry: done with 1.4.0 |
 | M7 — Distribution | In progress | Five-node fault-tolerance gate |
 | M8 — Cloud & SaaS | In progress | S3 cold-start and cost-model gate |
@@ -92,7 +92,7 @@ ASan/TSan clean.
 
 ### M5 — Client libraries: transport + protocol (~6 weeks)
 
-HTTP clients for all seven languages are done and tested against a live server
+HTTP clients for eight languages are done and tested against a live server
 in CI. Remaining: Thrift transport, retries/failover, conformance suite. Depends on the M4 server gate and the frozen IDL.
 
 ### M6 — Release engineering (done)
