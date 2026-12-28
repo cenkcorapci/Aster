@@ -1,9 +1,10 @@
 # Tutorial: HTTP API
 
-JSON API over multi-collection durable storage. For planned delivery work, see
-the [development plan](../development-plan.md).
+JSON API over multi-collection durable storage. To call it from a program, use a
+[client library](client-libraries.md).
 
-Search uses per-segment HNSW indexes (exact for small data). Auth is an optional shared API key.
+Search uses one HNSW index per segment. Unindexed data and searches with tags are
+scanned exactly. Auth is an optional shared API key.
 
 ## Start the server
 
@@ -22,6 +23,7 @@ bazel run //aster/cli:aster -- serve --data-dir /tmp/aster-data --port 8080
 | `GET` | `/v1/collections` | List collections |
 | `PUT` | `/v1/collections/{name}` | Create (`dimension`, `metric`) |
 | `GET` | `/v1/collections/{name}` | Describe |
+| `GET` | `/v1/collections/{name}/stats` | Row estimate, segments, compaction backlog |
 | `DELETE` | `/v1/collections/{name}` | Drop collection and delete its data dir |
 | `POST` | `/v1/collections/{name}/docs` | Upsert many documents (1.2.0 or newer) |
 | `PUT` | `/v1/collections/{name}/docs/{id}` | Upsert document |
@@ -35,7 +37,22 @@ bazel run //aster/cli:aster -- serve --data-dir /tmp/aster-data --port 8080
 Header when `--api-key` is set: `X-Api-Key: secret` or `Authorization: Bearer secret`.
 
 Default bind is `127.0.0.1` (not public). Request bodies are capped (16 MiB);
-dimension ≤ 8192; `top_k` ≤ 1000. Document ids cannot contain `/` or `..`.
+dimension ≤ 8192; `top_k` ≤ 1000. Document ids have at most 512 bytes and
+cannot contain `/` or `\`.
+
+## Collection options
+
+`PUT /v1/collections/{name}` needs `dimension`. Everything else is optional:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `metric` | `cosine` | `cosine`, `l2` or `dot` |
+| `hnsw_m` | 16 | Links per graph node |
+| `hnsw_ef_construction` | 128 | Build quality |
+| `hnsw_ef_search` | 64 | Used when a search has no `ef_search` |
+| `max_vectors`, `memory_budget_bytes`, `max_qps`, `storage_quota_bytes` | 0 (unlimited) | Limits of the collection |
+
+If the collection exists, the request returns `"status":"exists"` and changes nothing.
 
 ## Example
 

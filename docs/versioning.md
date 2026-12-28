@@ -16,7 +16,8 @@ semver: a release is one `vX.Y.Z` that moves all artifacts together.
 | JavaScript | `version` in [`clients/javascript/package.json`](../clients/javascript/package.json) |
 | Go | the tag `clients/go/vX.Y.Z`, pushed by the publish workflow; no file to edit |
 | Java / Scala | passed to Maven by the publish workflow (`-Drevision=X.Y.Z`); no file to edit |
-| C++ client | built from the repository at the release tag |
+| C++ client | `clients/cpp/aster_client.h` at the release tag; no file to edit |
+| Install snippets | README, client READMEs and the client tutorial; the bump script updates them |
 
 `scripts/bump-version.sh` keeps `VERSION`, `aster/core/version.h`, and the known
 package fields above in sync. Do not edit those fields by hand unless you also
@@ -81,15 +82,17 @@ API (no WAL / SSTable).
 
 5. Review `CHANGELOG.md`, commit the bump + changelog (message should name
    the version), and open a PR if not releasing from `main` directly.
-6. After merge, create an annotated tag and push it:
+6. Once CI is green on `main`, create an annotated tag and push it:
 
    ```bash
    git tag -a "vX.Y.Z" -m "Aster vX.Y.Z"
    git push origin "vX.Y.Z"
    ```
 
-7. CI (M6 pipeline) publishes artifacts from that tag. Go modules are
-   consumed via the same `vX.Y.Z` tag on the default branch history.
+7. The tag publishes the container image to GHCR and the client libraries to
+   their registries, and pushes `clients/go/vX.Y.Z` for the Go module. See
+   [publishing](publishing.md).
+8. Create the GitHub release for the tag.
 
 ## Scripts
 

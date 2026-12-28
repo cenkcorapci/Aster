@@ -39,7 +39,9 @@ for hit in products.query([0.1, 0.2, 0.3]).top_k(5).tags("sale"):
 ```
 
 There are clients for Python, JavaScript/TypeScript, Rust, Go, Java, Scala and C++,
-all without third-party dependencies. The
+without third-party
+dependencies. HTTPS in Rust and C++, and the cats-effect and ZIO modules for Scala,
+are opt-in and bring in the libraries they need. The
 [client tutorial](docs/tutorials/client-libraries.md) shows each one. Every endpoint
 is in the [HTTP API tutorial](docs/tutorials/http-api.md).
 
@@ -160,7 +162,8 @@ search or rich metadata filtering. Aster filters by tags only.
 | float32, float16, int8, binary encodings | Available |
 | Tag filters | Available |
 | HTTP API: concurrent, keep-alive, batch writes, Prometheus metrics | Available |
-| HTTP clients in seven languages | Available; Thrift transport planned |
+| Clients in seven languages, over HTTP | Available |
+| Thrift RPC server | Available (`aster serve-rpc`); generated stubs only, no client library |
 | One API key per server | Available; no per-user keys or roles |
 | TLS on HTTP | Not available; terminate it in a proxy |
 | Object storage tiers | Engine code only, not reachable from `aster serve` |
@@ -304,7 +307,8 @@ building a real release.
 | Path | Contents |
 | --- | --- |
 | `aster/` | Core database, storage, index, RPC, CLI, and embedded targets |
-| `clients/` | Language client facades and wire conformance corpus |
+| `clients/` | Client libraries and the Thrift conformance corpus |
+| `benchmarks/` | Performance lab harness |
 | `deploy/` | kind, MinIO, comparison, scale, and simulation harnesses |
 | `docs/` | Tutorials, operational guides, architecture, and roadmap |
 | `tla/` | TLA+ specifications |

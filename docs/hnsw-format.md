@@ -1,6 +1,6 @@
 # Aster HNSW graph binary format
 
-**Status:** implemented for M2-T01 (insert/search land in M2-T02/T03)  
+**Status:** implemented  
 **Audience:** `aster/index/hnsw_graph.*`
 
 Normative on-disk layout for an Aster **immutable per-segment HNSW graph**
@@ -32,12 +32,12 @@ live in [`indexing.md`](indexing.md).
 | Item | Value |
 | --- | --- |
 | Extension | `.hnsw` |
-| Typical path | `<table>/index/seg_<id:06llu>.hnsw` |
+| Path | `<data_dir>/index/seg_<id:06llu>.hnsw` |
 | Header magic (`u32`) | `0x41535448` ASCII `"ASTH"` |
 | Footer magic (`u32`) | `0x41535447` ASCII `"ASTG"` |
 | Format version (`u16`) | `1` |
 | Endianness | Little-endian for every multi-byte integer |
-| CRC | CRC-32, IEEE 802.3 / ISO 3309 polynomial (`0xEDB88320` reflected), same algorithm as `aster::Crc32` in `aster/storage/wal.cc` |
+| CRC | CRC-32, IEEE 802.3 / ISO 3309 polynomial (`0xEDB88320` reflected), same algorithm as `aster::Crc32` in `aster/core/crc32.cc` |
 
 Writers MUST reject (or never produce) unsupported magic/version.
 Readers MUST treat unknown version as corrupt/unreadable.

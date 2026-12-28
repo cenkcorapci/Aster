@@ -1,9 +1,8 @@
 # Tutorial: database management
 
 Manage a single-node Aster database with the C++ `aster::Db` API (and the
-demo CLI / BusyBox image). This is the **supported in-process path** today:
-one collection per `Db`, exact (brute-force) search, durable SSTables + WAL
-when `data_dir` is set.
+demo CLI / BusyBox image). This is the in-process path: one collection per `Db`,
+one HNSW index per segment, and durable SSTables + WAL when `data_dir` is set.
 
 The public contract is [`aster/db/db.h`](../../aster/db/db.h). Link with
 Bazel dep [`//aster:embedded_lib`](../../aster/BUILD.bazel). Breaking
@@ -11,8 +10,8 @@ changes are announced in [`CHANGELOG.md`](../../CHANGELOG.md) and follow
 [versioning.md](../versioning.md) (version macros: `ASTER_VERSION_*` in
 `aster/core/version.h`).
 
-Remote multi-collection RPC is milestone M4/M5 — see
-[client libraries](client-libraries.md).
+For many collections over the network, run `aster serve` and use the
+[HTTP API](http-api.md) or a [client library](client-libraries.md).
 
 ## Prerequisites
 
@@ -93,7 +92,7 @@ row.id = "doc-1";
 row.vector = /* size == opt.dimension */;
 row.timestamp = 1;                    // LWW: higher timestamp wins
 row.tags = {"electronics", "sale"};
-row.metadata = /* opaque bytes for now */;
+row.metadata = /* opaque bytes */;
 
 if (!db->Upsert(std::move(row)).ok()) { /* … */ }
 
@@ -106,6 +105,7 @@ auto got = db->Get("doc-1");          // nullopt if missing or tombstoned
 aster::SearchRequest req;
 req.vector = query;
 req.top_k = 10;
+req.ef_search = 0;                    // 0 = hnsw_params.ef_search_default
 req.tags = {"electronics"};           // must have *all* listed tags
 auto hits = db->Search(req);          // higher score is always better
 ```
@@ -145,10 +145,13 @@ db->data_dir();
 
 ```bash
 ./scripts/docker-build.sh
-docker run --rm -v aster-data:/data aster:local
+docker run --rm -v aster-data:/data aster:local                      # demo
+docker run --rm -v aster-data:/data -e ASTER_MODE=serve \
+  -p 127.0.0.1:8080:8080 aster:local                                 # HTTP API
 ```
 
-The image runs the demo CLI with `ASTER_DATA_DIR=/data`. Mount a volume so
+Releases are on GHCR: `ghcr.io/cenkcorapci/aster`. Without arguments the image runs
+the demo CLI with `ASTER_DATA_DIR=/data`; `ASTER_MODE=serve` starts the server. Mount a volume so
 SSTables and WAL survive restarts. Do not run as root without the image
 entrypoint’s `su-exec` path.
 
@@ -178,17 +181,18 @@ Details: [deploy/sim-arduino/README.md](../../deploy/sim-arduino/README.md).
 ## Ops checklist
 
 1. Pick `dimension` and `metric` once; they are fixed for that DB directory.
-2. Use durable mode + `kAlways` (or group-commit later) for production data.
+2. Use durable mode. `kAlways` syncs before every acknowledgement; `kEveryMs` groups
+   syncs and can lose the last few milliseconds on power loss.
 3. Flush regularly; keep compaction thresholds modest (defaults are fine).
 4. Compact after heavy delete/update churn to reclaim space.
-5. Back up `data_dir` (manifest + `seg_*.ast` + `WAL`) as a consistent set
+5. Back up `data_dir` (`MANIFEST`, `seg_*.ast`, `index/` and all `WAL*` files) as a consistent set
    after a flush (or while the process is stopped).
 
 ## Limits
 
-- Multi-collection server / Thrift RPC (M4)
-- Filtered ANN with roaring post-filter (M2 remaining tasks) — search is
-  exact today unless HNSW is enabled in the build profile
-- S3 primary storage (M8)
+- One collection per `Db`. For more, open several directories or run `aster serve`.
+- A search with tags scans the matching rows exactly instead of using the graph.
+- Object storage (`storage_mode` WARM and COLD) needs an `object_store` that you
+  supply. Its requests are not signed with SigV4, so AWS S3 rejects them.
 
 Next: [client libraries](client-libraries.md).

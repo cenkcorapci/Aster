@@ -1,7 +1,7 @@
 # Aster code structure
 
 Layered C++20 monorepo: the kernel has no mandatory OS dependencies;
-platform backends plug in storage, clocks, and (later) networking.
+platform backends plug in storage and clocks.
 
 ## Source tree
 
@@ -11,18 +11,20 @@ aster/
 ├── storage/        WAL, memtable, SSTable, manifest, segment, storage_policy / page_cache
 ├── index/          distance kernels, bloom, exact index, packed encodings, HNSW (+ S3 upper-layer pin)
 ├── query/          top-k merge across segments / replicas
-├── distributed/    consistent-hash ring + vnodes
+├── distributed/    hash ring, gossip, replication, rebalancing (library code)
 ├── db/             hosted single-node Db (POSIX durable path)
 ├── server/         multi-collection catalog + HTTP JSON API
 ├── embedded/       Tiny in-memory Db (Arduino / bare metal)
-├── rpc/            aster.thrift (server = M4)
+├── rpc/            aster.thrift and the Thrift server (`aster serve-rpc`)
 ├── platform/       IStorageBackend: memory + POSIX + S3; MappedFile (mmap)
 ├── metrics/        counters / histograms (Prometheus)
-├── cli/            local demo binary
+├── cli/            the `aster` binary: serve, serve-rpc, demo
 ├── bench/          soak / load / ram_efficiency_bench / ram_stress_bench / ann_raw_bench
-├── qa/             kill-9 fuzz, write microbench, recall CI
+├── qa/             kill-9 fuzz, write and latency benches, recall gate
 └── integration/    end-to-end tests
-clients/            seven language facades
+clients/            client libraries in seven languages
+benchmarks/         performance lab harness (Python)
+deploy/             Docker image, kind and MinIO harnesses, simulations
 docs/               design, tutorials, formats, roadmap
 tla/                TLC-checked specs
 platforms/          Bazel platform constraints (CPU/OS/musl/baremetal)
@@ -42,8 +44,8 @@ cli / bench / embedded
    platform
 ```
 
-`distributed` is independent of storage today (ring only). Gossip and
-replication sit above `db` in M7.
+In `distributed`, the ring and gossip do not depend on storage; replication sits
+above `db`. Neither server uses this package yet.
 
 ## Profiles (`aster/core/features.h`)
 

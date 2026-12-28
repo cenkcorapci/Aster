@@ -239,34 +239,31 @@ merges:
 
 ```text
 NODE-SEARCH(q, k, ef, tags):
-  C ← []
-  C += scan(memtable live rows)               # exact, tiny
-  for s in segments:                          # parallel
-      C += s.READY ? s.hnsw.search(q, fetch_k, ef)
-                   : s.exact_scan(q, fetch_k)  # fetch_k = 2k + c (over-fetch)
-  merged ← merge_by_id_keep_best(C)           # dedupe: newest may shadow
+  view ← current immutable view               # memtables + live segments
+  want ← 2k + 16                              # over-fetch
+  for source in view:                         # segments in parallel if cores are idle
+      hits[source] ← memtable:        exact scan
+                     tags not empty:  exact scan of rows with all tags (section 7)
+                     segment READY:   s.hnsw.search(q, want, ef)
+                     otherwise:       s.exact_scan(q, want)
   results ← []
-  for hit in merged by score desc:
-      row ← reconcile(hit.id)                 # LWW across memtable+segments
-      if row.tombstone: continue              # deleted since indexed
-      if not tags ⊆ row.tags: continue        # post-filter (section 7)
-      results += (hit.id, score(q, row.vector))   # exact rerank on latest vector
+  for hit in merge(hits) by score desc:
+      if a newer version of hit.id is in a memtable: continue
+      results += (hit.id, hit.score)
       if |results| = k: break
+      if a source ran out of hits: want ← 4 · want there, fetch again, restart
   return results
 ```
 
 Two subtleties, both bugs-in-waiting if skipped:
 
-- **Reconcile before returning.** A segment graph may return a row that a
-  newer segment has deleted or moved. The hit must be validated against the
-  LWW-reconciled row, and the score recomputed from the *latest* vector
-  (the segment's copy may be stale). `aster/db/db.cc` implements exactly
-  this; `db_test.cc` (`DeleteHidesRowEvenIfIndexedInSegment`,
+- **Never return replaced rows.** A row that a newer segment replaced or deleted is
+  marked hidden in the older segment, so its search skips it. Rows replaced in a
+  memtable are checked during the merge. `aster/db/db_read.cc` implements this;
+  `db_test.cc` (`DeleteHidesRowEvenIfIndexedInSegment`,
   `UpdateInMemtableShadowsSegmentVersion`) pins it.
-- **Over-fetch.** Because reconciliation and tag filtering discard
-  candidates, each segment is queried for `fetch_k > k` results. Aster uses
-  `2k + 16` as the default and adapts upward when filters are selective
-  (section 7).
+- **Over-fetch.** The merge can discard candidates, so each source is asked for
+  `2k + 16` hits, and for four times as many whenever they run out.
 
 Cost model: with `S` segments the query does `S` graph searches of
 `O(ef · M · d)` each. Recall across the union of segments is at least the
@@ -305,10 +302,8 @@ concept:
 
 Space amplification from shadowed vectors is bounded by compaction (a
 shadowed or deleted vector still occupies graph nodes and gets visited by
-searches until its segment is compacted away). The metric
-`segment_shadowed_fraction` drives compaction prioritization: a segment
-where >30% of rows are shadowed/tombstoned is compacted preferentially,
-because it wastes both memory and `ef` budget.
+searches until its segment is compacted away). Compaction is triggered by segment
+count and size only; the share of shadowed rows is not a trigger yet.
 
 **Tombstone GC rule** (the classic LSM resurrection trap): a tombstone may
 only be dropped by a compaction whose input set covers *every* segment that
@@ -334,7 +329,7 @@ Size-tiered (Cassandra-style), per vnode:
 L0: flush-sized segments   (≈ memtable size)
 L1: ~4× L0
 L2: ~4× L1 ...
-trigger: ≥ T segments in a tier (default T=4), or shadowed_fraction > 0.3
+trigger: ≥ T segments in a tier (default T=4), or ≥ 8 segments in total
 ```
 
 **Idle merges.** The trigger leaves up to T−1 segments per tier, and each costs
@@ -355,7 +350,7 @@ live rows. Strategies, in order of implementation:
 | --- | --- | --- |
 | **Rebuild** (M2 default) | Build a fresh graph from scratch over merged rows | Always correct; cost `O(N log N)`; done off the hot path, so throughput not latency |
 | **Insert-into-largest** | Reuse the largest input graph; unlink rows that are gone, then insert the other inputs' live rows (standard HNSW inserts on the *private, not-yet-published* copy) | When one input dominates (e.g. L2 + small L0s). Lucene uses this trick for segment merges. Idle merges always use it; elsewhere it is off by default (`hnsw_compaction_insert_into_largest`). When more than `hnsw_compaction_staleness_debt_threshold` of that graph's nodes are gone (default 0.3), compaction rebuilds from the live rows instead |
-| **Connectivity-aware relayout** | During rebuild, order nodes by graph traversal locality (BFS from entry point) so adjacent nodes share pages | HDD/S3 tiers; turns random I/O into ~sequential (section 10.3) |
+| **Connectivity-aware relayout** (not implemented) | During rebuild, order nodes by graph traversal locality (BFS from entry point) so adjacent nodes share pages | HDD/S3 tiers; turns random I/O into ~sequential (section 10.3) |
 
 Compaction is atomic from the searcher's view: the new segment (rows +
 graph) is fully built and persisted, then the manifest swaps the input
@@ -377,34 +372,27 @@ worth it only when memtables are large.)
 
 ## 7. Filtered search
 
-Queries may carry tag predicates (`tags ⊆ row.tags`). Aster uses
-**post-filtering with adaptive over-fetch**, plus per-segment tag bitmaps:
+Queries may carry tag predicates (`tags ⊆ row.tags`). Each segment keeps a bitmap of
+rows per tag:
 
 ```text
-selectivity σ ← estimate from segment tag bitmaps (roaring)
-fetch_k ← clamp(k / max(σ, σ_min), 2k+16, ef_search)
-hits ← hnsw.search(q, fetch_k, ef) filtered by bitmap membership check
-if |filtered hits| < k:               # filter too selective for ANN
-    fall back to bitmap-driven exact scan of matching rows
+rows ← intersection of the bitmaps of all requested tags
+hits ← exact scan of rows, best fetch_k
 ```
 
-Rationale:
+A search with tags therefore never uses the graph: its recall is 1, `ef_search` has
+no effect, and its cost grows with the number of matching rows. That is cheap for
+selective tags. For a tag that most rows carry it is close to a full scan.
 
-- For mild filters (σ ≳ 10%), post-filtering with over-fetch preserves
-  recall at modest cost.
-- For harsh filters (σ ≪ 1%), *no* amount of over-fetch is reliable — the
-  graph may route entirely through non-matching regions. But a harsh filter
-  means few matching rows, so the exact scan over the bitmap's rows is
-  cheap. The crossover is decided per segment from the bitmap cardinality —
-  this is the same strategy Qdrant and Weaviate document for filtered HNSW.
-- Bitmap membership is checked *during* traversal result collection (not
-  after), so non-matching hits don't consume `fetch_k` slots.
-
-Filter-aware graph construction (extra links within frequent tag
-subgraphs, as in filtered-DiskANN) is a possible M8+ enhancement and out of
-scope here.
+Using the graph for unselective tags (over-fetch, then check the bitmap, as Qdrant
+and Weaviate document) and filter-aware graph construction are possible
+enhancements.
 
 ## 8. Distributed indexing and search
+
+This section describes the target. The ring, gossip, replication and rebalancing
+exist as library code in `aster/distributed`; scatter-gather search between nodes
+and anti-entropy repair do not, and neither server is distributed.
 
 Everything above is per node — in fact per **vnode**: each vnode's data is
 an independent LSM tree with independent segments and graphs. This is what
@@ -548,20 +536,18 @@ property of the graph — that is what the exact-baseline CI gate is for.
 
 All hot loops reduce to L2²/dot over contiguous float32. Per
 `design.md`: AVX2/AVX-512/NEON kernels behind runtime dispatch, 32-byte
-aligned vector blocks, scalar fallback everywhere (the current
-implementation). Compact encodings via `VectorEncoding` / `Db::Options::vector_encoding`
+aligned vector blocks, and a scalar fallback everywhere. Compact encodings via `VectorEncoding` / `Db::Options::vector_encoding`
 ([`vector-encoding.md`](vector-encoding.md)): float16 (~2×), int8 SQ (~4×),
 binary RaBitQ-style (~32×). Sealed segments **mmap** uncompressed vector
 blocks by default (`StoragePolicy::vectors = kCold`); anonymous heap for the
 payload is zero when file-backed. Exact / HNSW search scores packed codes
-(direct int8/binary kernels where possible); Cosine may decode to a scratch
-buffer. Optional float rerank remains a future knob.
+directly, for all metrics. Optional float rerank remains a future knob.
 
 ### 10.2 Memory layout
 
 Per segment (hot → cold): entry point + upper layers (tiny, always RAM);
-layer-0 adjacency (the bulk of the graph: `N · M0 · 4` bytes with delta +
-varint encoding); vector block (**mmap**; OS page cache is the cache;
+layer-0 adjacency (the bulk of the graph: up to `N · M0 · 4` bytes, in RAM today);
+vector block (**mmap**; OS page cache is the cache;
 `VectorHeapBytesUsed()` reports anonymous copies only); metadata (cold,
 never touched by traversal).
 
@@ -573,7 +559,7 @@ navigation state and query scratch — not the full vector corpus.
 
 HNSW traversal is random access; naive mmap on HDD/S3 collapses. Aster's
 mitigations, in order of leverage: (1) connectivity-aware node ordering at
-compaction — neighbors share pages, cutting page faults per hop;
+compaction (not implemented yet) — neighbors share pages, cutting page faults per hop;
 (2) upper layers + entry points always pinned in RAM; (3) S3: 16–128 MB
 immutable segment objects, range-GET for adjacency pages, local block
 cache (the same design DiskANN validated for SSD-resident graphs).
@@ -602,8 +588,8 @@ additional Range GETs) after `ClearCache`.
 
 Immutability does the heavy lifting: search takes no locks (refcounted
 manifest snapshot); graph build touches only a private segment; compaction
-publishes via atomic manifest swap. The only synchronized structure on the
-query path is the memtable (single-writer, RCU-style snapshot reads in M1).
+publishes via atomic manifest swap. A search holds one immutable view and reads each
+memtable at a fixed snapshot, so it never waits for writers.
 
 ### 10.5 Tuning cheat sheet
 
@@ -612,9 +598,9 @@ query path is the memtable (single-writer, RCU-style snapshot reads in M1).
 | Higher recall, same index | `ef_search` ↑ (per query — no rebuild) |
 | Higher recall ceiling | `M` ↑, `ef_construction` ↑ (rebuild; +memory, +build time) |
 | Lower memory | `vector_encoding=int8_sq` or `binary_rabitq`; keep `storage_policy.vectors=cold` (default mmap); `M` ↓; COLD storage mode |
-| Faster writes | bigger memtable, async indexing (default), LZ4 instead of Zstd |
+| Faster writes | batch upserts, bigger memtable, async indexing (default) |
 | Fewer per-query graph searches | more aggressive compaction (T ↓) |
-| Cheap harsh-filter queries | rely on bitmap fallback — do not raise `ef` |
+| Queries with tags | already exact; `ef` has no effect |
 
 ## 11. Parameter reference
 
@@ -624,11 +610,11 @@ query path is the memtable (single-writer, RCU-style snapshot reads in M1).
 | `ef_construction` | 128 | 32–1024 | Beam width at build. Quality of the graph |
 | `ef_search_default` | 64 | ≥ k | Beam width at query; per-request override |
 | `max_layers` | 16 | — | Hierarchy cap; `mL = 1/ln(M)` governs actual height |
-| `max_elements_per_segment` | 1M | — | Segment split threshold at compaction |
+| `max_segment_bytes` | 0 (4 GiB) | — | Largest segment file a compaction writes |
 | `memtable_flush_bytes` | 64 MB | — | Freshness-scan vs flush-rate trade |
 | `compaction_tier_threshold` | 4 | 2–8 | Segments per tier before merge |
-| `shadowed_compact_threshold` | 0.3 | — | Shadow/tombstone fraction forcing compaction |
-| `fetch_k` policy | `2k+16` | — | Per-segment over-fetch, adaptive with filters |
+| `max_segments_before_compact` | 8 | — | Total segments that force a full compaction; 0 disables |
+| Over-fetch | `2k+16` | — | Hits asked of each segment, more when they run out |
 
 Accuracy profiles (`AccuracyProfile` on `Db::Options`) map deterministically onto HNSW params:
 
@@ -668,4 +654,4 @@ When a caller leaves `SearchRequest.ef_search=0`, HNSW uses the stored
 7. P. O'Neil et al. *The Log-Structured Merge-Tree (LSM-Tree).* Acta
    Informatica 33, 1996. — memtable/segment/compaction lifecycle.
 8. Qdrant & Weaviate documentation on filtered vector search. — the
-   post-filter vs. filtered-scan crossover strategy in section 7.
+   post-filter vs. filtered-scan crossover mentioned in section 7.

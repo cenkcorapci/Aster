@@ -34,13 +34,13 @@ not establish that the gate was met.
 | M3 — Embedded & profiles | Implementation tasks complete; gate pending verification | Edge-profile resource gate |
 | M4 — Server & observability | In progress | Soak, sanitizer, and image gate |
 | M5 — Client libraries | HTTP clients done in all seven languages | Thrift transport and seven-client conformance gate |
-| M6 — Release engineering | Publish workflow in place ([publishing](publishing.md)) | First upload to each registry |
+| M6 — Release engineering | Complete ([publishing](publishing.md)) | First upload to each registry: done with 1.4.0 |
 | M7 — Distribution | In progress | Five-node fault-tolerance gate |
 | M8 — Cloud & SaaS | In progress | S3 cold-start and cost-model gate |
 | M9 — 1.0 hardening | Not started | Published targets, security review, and operations-doc gate |
 
-Open areas include remaining durable-engine evidence, client transports,
-release work, most distribution work, tenancy, and hardening. M2 and M3 are
+Open areas include remaining durable-engine evidence, the Thrift client
+transport, a server that uses the distribution code, tenancy, and hardening. M2 and M3 are
 not unstarted: their recorded implementation work is complete, while their
 milestone gates still need evidence.
 
@@ -95,22 +95,23 @@ ASan/TSan clean.
 HTTP clients for all seven languages are done and tested against a live server
 in CI. Remaining: Thrift transport, retries/failover, conformance suite. Depends on the M4 server gate and the frozen IDL.
 
-### M6 — Release engineering (~3 weeks)
+### M6 — Release engineering (done)
 
-The publish workflow uploads to PyPI, crates.io, npm and Maven Central and tags
-the Go module from `vX.Y.Z`; it still needs registry credentials and a first
-upload. Images go to GHCR. See [publishing.md](publishing.md) and
+Done. A `vX.Y.Z` tag publishes to PyPI, crates.io, npm and Maven Central, tags the
+Go module, and pushes the image to GHCR. See [publishing.md](publishing.md) and
 [versioning.md](versioning.md).
 
 ### M7 — Distribution (~10 weeks)
 
-Gossip, replication (ONE/QUORUM/ALL), read repair, hinted handoff,
-scatter-gather search, anti-entropy — match `tla/AsterReplication.tla`.
+Gossip, replication (ONE/QUORUM/ALL), read repair, hinted handoff and rebalancing
+exist as library code in `aster/distributed`. Remaining: a server that uses them
+over the network, and anti-entropy. Must match `tla/AsterReplication.tla`.
 Depends on the M2 gate and the M4 server interface.
 
 ### M8 — Cloud & SaaS (~8 weeks)
 
-S3 backend, HOT/WARM/COLD, accuracy profiles, multi-tenancy / quotas.
+S3 backend, HOT/WARM/COLD, accuracy profiles and per-collection quotas exist in the
+engine. Remaining: SigV4 signing, object storage in the servers, and tenancy.
 Depends on M7 distribution and M4 collection management.
 
 ### M9 — 1.0 hardening (~6 weeks)

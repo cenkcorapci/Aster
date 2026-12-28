@@ -10,17 +10,17 @@ still pass TLC.
 The prose companion is [`docs/indexing.md`](../docs/indexing.md); its
 section 9 maps properties P1–P6 to the definitions here.
 
-## Status (M7-T00)
+## Status
 
-**Done.** After M2-T04 wired `PENDING → BUILDING → READY` (plus
+Both specs are done and passed TLC on 2026-12-22 (see below). After M2-T04 wired `PENDING → BUILDING → READY` (plus
 `AbortIndexBuild`), both specs still cover those semantics; TLC is green
 with the bundled bounds. No new *replication* actions were required —
 SegState stays inside `AsterLsmIndex`. The only model extension was
 `AbortBuild` (bounded by `MaxAborts`) so mid-build abandon is an explicit
 action, not only implied by crash recovery.
 
-M7 protocol work (gossip, coordinator CL paths, repair) must extend
-`AsterReplication` (and re-run TLC) *before* coding those bits.
+Changes to the coordinator, hinted handoff or repair must extend
+`AsterReplication` and pass TLC before the code changes.
 
 ## The two specs and how they compose
 
@@ -146,5 +146,6 @@ state count grows roughly exponentially in `MaxWrites`.
 - Milestone M7 adds a Jepsen-style fault-injection suite; any anomaly it
   finds must be reproduced (or refuted) in these models before the fix
   ships (see `docs/development-plan.md`).
-- CI runs both TLC checks on every change under `tla/` (and on changes to
-  `aster/storage`, `aster/db`, or replication code once M7 lands).
+- CI does not run TLC. Run the commands above by hand after a change under `tla/`,
+  or to the lifecycle code in `aster/storage`, `aster/db` or
+  `aster/distributed/replication.*`.

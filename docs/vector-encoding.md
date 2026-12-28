@@ -34,8 +34,7 @@ scale = max |x_i| / 127
 code_i = round(clamp(x_i / scale, -127, 127))
 ```
 
-No training set. L2 / Dot score packed codes directly; Cosine still decodes to
-a scratch buffer for norms. Expect ~4× compression with high recall; raise
+No training set. All metrics score the packed codes directly. Expect ~4× compression with high recall; raise
 `ef_search` / over-fetch if needed.
 
 ### binary_rabitq
@@ -44,7 +43,7 @@ RaBitQ-inspired **1 bit/dim** (Gao & Long, SIGMOD 2024) without vendoring Faiss:
 
 1. Apply a fixed seeded ±1 diagonal (cheap JL-style preconditioner).
 2. Store sign bits + an `f32` scale so reconstructed energy matches `‖x‖₂`.
-3. Dot scores packed bits directly; other metrics decode to ±scale.
+3. All metrics score the packed bits directly, through a small table per query.
 
 Best extreme compression; recall is lower — prefer for cold tiers or when disk
 footprint is the hard constraint. Multi-bit RaBitQ / PQ are reserved for future

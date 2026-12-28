@@ -25,7 +25,7 @@ struct CollectionInfo {
   StorageMode storage_mode = StorageMode::kHot;
   ResourceLimits resource_limits{};
 #if ASTER_ENABLE_HNSW
-  // 0 = Db default (m=16, ef_construction=128, ef_search_default=128).
+  // 0 = Db default (m=16, ef_construction=128, ef_search_default=64).
   uint32_t hnsw_m = 0;
   uint32_t hnsw_ef_construction = 0;
   uint32_t hnsw_ef_search_default = 0;

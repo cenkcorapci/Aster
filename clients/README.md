@@ -34,12 +34,11 @@ bazel test //clients/cpp:aster_client_test
 `aster serve-rpc` (needs `thrift` 0.24: `brew install thrift` or
 `./scripts/ci-install-thrift.sh`). The clients above do not use them.
 
-## Wire compatibility contract (M5-T01)
+## Thrift compatibility
 
-All client languages in this repo are generated from the same Thrift IDL:
-`aster/rpc/aster.thrift`.
-
-Per `docs/versioning.md`, the wire protocol is frozen by the following policy:
+[`aster/rpc/aster.thrift`](../aster/rpc/aster.thrift) defines the binary protocol.
+It is frozen by the following policy, per
+[versioning](../docs/versioning.md):
 
 - Keep existing field IDs stable forever; never reuse them.
 - Prefer additive changes: add new OPTIONAL fields and enum values.

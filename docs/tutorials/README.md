@@ -1,6 +1,6 @@
 # Tutorials
 
-Practical guides for what works in Aster 1.0. The embedded
+Practical guides. The embedded
 engine API (`aster::Db`) is the stable in-process contract — see
 [database management](database-management.md) and [versioning](../versioning.md).
 
@@ -8,7 +8,7 @@ engine API (`aster::Db`) is the stable in-process contract — see
 | --- | --- |
 | [Database management](database-management.md) | Embed or run the C++ engine: open, upsert, search, flush, compact, Docker |
 | [HTTP API](http-api.md) | Multi-collection JSON server (`aster serve`) |
-| [Client libraries](client-libraries.md) | Use the seven language facades (API surface ready; transport lands in M5) |
+| [Client libraries](client-libraries.md) | Use `aster serve` from Python, JavaScript, Rust, Go, Java, Scala or C++ |
 
 For architecture and roadmap, see [design](../design.md),
 [vector encodings](../vector-encoding.md), and the

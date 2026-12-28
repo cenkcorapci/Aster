@@ -1,6 +1,6 @@
 # Aster SSTable binary format (RFC)
 
-**Status:** implemented for M1 (HNSW side-car still open)  
+**Status:** implemented  
 **Audience:** SSTable writer/reader in `aster/storage/sstable.*`
 
 This document is the normative on-disk layout for an Aster **immutable
@@ -10,7 +10,7 @@ tombstone and LWW rules in [`indexing.md`](indexing.md), and the in-memory
 `Segment` / `Row` model in `aster/storage` and `aster/core/types.h`.
 
 HNSW graphs are **not** stored in this file. They live beside the segment as
-derived data (`index/seg_NNNNNN.hnsw` per `code-structure.md`) and may be
+derived data (`index/seg_NNNNNN.hnsw`) and may be
 rebuilt from the vector block at any time.
 
 ---
@@ -21,7 +21,8 @@ rebuilt from the vector block at any time.
 
 - Single immutable file per flushed or compacted segment.
 - Point lookup by ID without a full scan (bloom → sparse index → ID index).
-- Independent per-block compression.
+- Independent per-block compression. The engine currently writes every block
+  uncompressed so that vectors can be memory-mapped.
 - Crash-safe publication via temp write + rename + manifest swap (see §10).
 - Byte-identical layout on every host: **little-endian throughout**.
 
@@ -38,11 +39,11 @@ rebuilt from the vector block at any time.
 | Item | Value |
 | --- | --- |
 | Extension | `.ast` |
-| Typical path | `<table>/segments/seg_<id:06llu>.ast` |
+| Path | `<data_dir>/seg_<id:06llu>.ast` |
 | Magic (`u32`) | `0x41535453` ASCII `"ASTS"` (distinct from WAL `"ASTR"` = `0x41535452`) |
 | Format version (`u16`) | `1` |
 | Endianness | Little-endian for every multi-byte integer and IEEE-754 float |
-| CRC | CRC-32, IEEE 802.3 / ISO 3309 polynomial (`0xEDB88320` reflected), same algorithm as `aster::Crc32` in `aster/storage/wal.cc` |
+| CRC | CRC-32, IEEE 802.3 / ISO 3309 polynomial (`0xEDB88320` reflected), same algorithm as `aster::Crc32` in `aster/core/crc32.cc` |
 
 Writers MUST reject (or never produce) a file whose magic or version is
 unsupported. Readers MUST treat unknown version as corrupt/unreadable.
@@ -371,7 +372,7 @@ repeated tag_count times:
   u16 tag_len;
   u8  tag_bytes[tag_len];     // UTF-8 tag string
   u32 roaring_len;
-  u8  roaring_blob[roaring_len];  // portable Roaring bitmap bytes
+  u8  roaring_blob[roaring_len];  // bitset, see below
 ```
 
 Bitmap membership is by **row ordinal** (position in the ID index), not by
@@ -380,8 +381,7 @@ Bitmap membership is by **row ordinal** (position in the ID index), not by
 
 **Roaring bytes:** dense little-endian bitset over row ordinals via the
 roaring-compatible API in `aster/index/tags.h` (M2-T07). Sparse in-memory
-`TagBitmap` / `TagIndex` power per-segment filtered search and adaptive
-`fetch_k`; SSTable payloads round-trip through `TagIndex::SerializePayload`
+`TagBitmap` / `TagIndex` power per-segment filtered search; SSTable payloads round-trip through `TagIndex::SerializePayload`
 / `ParsePayload`. A future drop-in may emit portable CRoaring bytes in the
 same `roaring_blob` field without changing the frame layout.
 

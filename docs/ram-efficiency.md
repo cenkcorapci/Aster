@@ -65,7 +65,7 @@ readers drop their segment ref).
 | Durable flush | Write SSTable then remap | Sealed in-memory segment matches disk residency immediately |
 | HNSW READY search | Score from packed/mmap store | Avoid a second full float32 corpus beside the segment |
 | Distance hot path | Direct int8 / binary kernels (L2/Dot) | mmap fixes residency; decode-to-float would burn CPU instead |
-| Cosine on packed | Decode to scratch when needed | Norm fidelity; keep kernels simple |
+| Cosine on packed | Score int8 and binary codes directly | No decoding on the hot path |
 | PQ / OPQ | Deferred | Encoding already compresses; PQ helps when the *traversal* working set itself must be tiny — after mmap |
 | Whole-segment compression | Not for vector/graph pages | Random ANN access; Zstd/LZ4 belong on metadata / cold blobs |
 | Graph layer-0 mmap | Planned after locality relayout | Cold random HNSW without page locality is a latency trap |
@@ -82,7 +82,7 @@ readers drop their segment ref).
 - `StoragePolicy` / `Residency` (`cold` / `cached` / `pinned`)
 - Bounded `PageCache` helper for hot-page promotion
 - Flush/Open handoff without heap-proportional vector payload
-- Packed HNSW scoring + direct int8/binary L2/Dot
+- Packed HNSW scoring; int8 and binary codes are scored directly for all metrics
 - `//aster/bench:ram_efficiency_bench` (asserts anonymous vector heap = 0 under cold)
 
 **Deferred (ordered)**

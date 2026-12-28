@@ -1,6 +1,6 @@
-# Server TOML config (M4-T05)
+# Server configuration
 
-`aster/cli:aster` supports an optional `--config PATH` flag for both:
+`aster` supports an optional `--config PATH` flag for both:
 
 - `serve`
 - `serve-rpc`
@@ -37,7 +37,8 @@ For each knob, precedence is:
 1) explicit CLI flags (e.g. `--host`, `--port`, `--data-dir`)
 2) `--config` TOML
 3) environment defaults (`ASTER_DATA_DIR`, etc.)
-4) built-in defaults (host/port defaults differ per command)
+4) built-in defaults: host `127.0.0.1`; port 8080 for `serve`, 9090 for `serve-rpc`;
+   `wal_sync` is `every_ms`
 
 ## Example
 

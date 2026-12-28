@@ -3,8 +3,11 @@
 Target architecture: Cassandra-style peer-to-peer vector database with LSM
 storage and **per-segment HNSW** indexes. C++20, Bazel, CPU-only search.
 
-For milestone status and delivery gates, see the
-[development plan](development-plan.md).
+This page describes the target, not only what ships. Today Aster is a single-node
+server and an embedded library: the cluster parts exist as library code that neither
+server uses. The README has a
+[feature status table](../README.md#feature-status), and the
+[development plan](development-plan.md) has the milestones.
 
 Normative indexing lifecycle: [indexing.md](indexing.md) + `tla/`.  
 On-disk format: [sstable-format.md](sstable-format.md).  
@@ -36,7 +39,8 @@ Client → any coordinator node
    background: gossip · compaction · repair · metrics
 ```
 
-- Hash: XXH3 or Murmur3 128-bit; default ~256 vnodes per physical node
+- Hash: XXH3-128 is the target; today a 64-bit FNV-1a variant. Default ~256 vnodes
+  per physical node
 - Partition key = hash(document id); RF clockwise on the ring
 - Gossip: liveness, token ownership, load, index/compaction generations
 - Failure detection: Phi Accrual
@@ -92,8 +96,8 @@ Ack when durability + replication requirements are met.
 
 ### Segment contents
 
-Each SSTable-style segment holds: sorted ID index, vector blob, compressed
-metadata, tag bitmaps, bloom filter, timestamps, and (M2+) HNSW graph.
+Each SSTable-style segment holds: sorted ID index, vector blob, metadata, tag
+bitmaps, bloom filter and timestamps. Its HNSW graph is a separate file.
 
 Immutability enables lock-free reads, sequential writes, concurrent indexing,
 and safe compaction. This is the core alternative to one mutable global graph.
@@ -106,8 +110,9 @@ Usually O(log n) over 1–2 segments after compaction.
 
 ### Metadata
 
-Prefer CBOR + Zstd (LZ4 optional for embedded). Optional tree/trie columns
-for hierarchical attributes.
+Opaque bytes; CBOR is the recommended encoding. The segment format supports Zstd and
+LZ4 blocks, but the engine writes them uncompressed today. Optional tree/trie
+columns for hierarchical attributes are a later idea.
 
 ## Data model
 
@@ -126,7 +131,7 @@ merges graphs by rebuilding the result segment.
 | Path | Behavior |
 | --- | --- |
 | Write | No global graph mutation — only the new segment’s index |
-| Search | Parallel per-segment ANN → merge top-k → tag filter → exact rerank |
+| Search | Parallel per-segment ANN → merge top-k; with tags, exact scan of the matching rows |
 | Compact | Merge rows + rebuild HNSW; drop old graphs |
 
 ### Parameters
@@ -140,9 +145,9 @@ merges graphs by rebuilding the result segment.
 
 ### Tag filter
 
-Per-segment `tag → roaring bitmap`. Flow: over-fetch ANN → bitmap AND →
-optional metadata predicates → rerank. Filter-aware entry points are optional
-later.
+Each segment maps every tag to a bitmap of rows. A search with tags intersects the
+bitmaps and scores the matching rows exactly; it does not use the graph. ANN with
+filters and metadata predicates are possible later.
 
 ### CPU
 
@@ -178,8 +183,8 @@ HDD / object store: upper layers pinned; locality-aware reorder on compact.
 
 ## Networking & ops
 
-- **RPC:** Apache Thrift over framed TCP (+ TLS later). HTTP JSON API already
-  exists for single-node (`aster serve`) — see tutorials.
+- **HTTP:** JSON API (`aster serve`), see the [tutorial](tutorials/http-api.md).
+- **RPC:** Apache Thrift over framed TCP, with optional TLS (`aster serve-rpc`).
 - **Metrics:** Prometheus `/metrics` (latency, recall samples, segments,
   compaction backlog, gossip, replication lag, vnode load).
 - **Threads:** pools for network, WAL, memtable, search, compaction, index
@@ -217,10 +222,10 @@ Worth exploring after the baseline works:
 | --- | --- |
 | Language / build | C++20 / Bazel |
 | RPC | Apache Thrift |
-| Compression | Zstd + LZ4 |
-| Hash | XXH3 / Murmur3 |
-| Metrics | prometheus-cpp (optional) |
-| I/O | mmap + optional direct I/O |
+| Compression | Zstd + LZ4, supported by the format but not used yet |
+| Hash | FNV-1a variant; XXH3 is the target |
+| Metrics | Own Prometheus text exporter |
+| I/O | mmap |
 
 ## Summary
 
