@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0">
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+    child.project.url.inherit.append.path="false">
   <modelVersion>4.0.0</modelVersion>
   <parent>
     <groupId>dev.asterdb</groupId>
@@ -10,6 +11,11 @@
   <packaging>pom</packaging>
   <name>Aster Scala clients</name>
   <description>Scala clients for the Aster vector database</description>
+  <scm child.scm.url.inherit.append.path="false"
+      child.scm.connection.inherit.append.path="false">
+    <url>https://github.com/cenkcorapci/Aster</url>
+    <connection>scm:git:https://github.com/cenkcorapci/Aster.git</connection>
+  </scm>
 
   <!-- One source tree each, built for Scala 2.13 and 3. -->
   <modules>
