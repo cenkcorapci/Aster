@@ -1,0 +1,202 @@
+name: Publish clients
+
+# Publishes the client libraries when a vX.Y.Z tag is pushed. A registry whose
+# secrets are missing, or that already has the version, is skipped, so a run
+# can be repeated: Actions > Publish clients > Run workflow, with the tag.
+#
+# Secrets: see docs/publishing.md.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag, e.g. v1.2.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-clients-${{ inputs.tag || github.ref_name }}
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - name: Check that every package has the tag's version
+        id: version
+        run: |
+          version="${TAG#v}"
+          ./scripts/bump-version.sh "$version"
+          git diff --exit-code || { echo "::error::package versions differ from $TAG"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: sudo apt-get update && sudo apt-get install -y libssl-dev
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: bazel-contrib/setup-bazel@0.19.0
+        with:
+          bazelisk-cache: true
+          disk-cache: publish-clients
+          repository-cache: true
+      - name: Test all clients against this version's server
+        run: |
+          bazel build //aster/cli:aster
+          bazel test //clients/cpp:aster_client_test --test_output=errors
+          ./scripts/test-clients.sh
+
+  pypi:
+    name: PyPI
+    needs: verify
+    runs-on: ubuntu-latest
+    env:
+      TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+    steps:
+      - if: env.TOKEN == ''
+        run: echo "::warning::PYPI_API_TOKEN is not set; PyPI skipped"
+      - uses: actions/checkout@v5
+        if: env.TOKEN != ''
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - name: Build
+        if: env.TOKEN != ''
+        run: pipx run build clients/python
+      - name: Publish
+        if: env.TOKEN != ''
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: clients/python/dist
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          skip-existing: true
+
+  crates:
+    name: crates.io
+    needs: verify
+    runs-on: ubuntu-latest
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - if: env.CARGO_REGISTRY_TOKEN == ''
+        run: echo "::warning::CARGO_REGISTRY_TOKEN is not set; crates.io skipped"
+      - uses: actions/checkout@v5
+        if: env.CARGO_REGISTRY_TOKEN != ''
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - name: Publish
+        if: env.CARGO_REGISTRY_TOKEN != ''
+        working-directory: clients/rust
+        run: |
+          if curl -fsS https://index.crates.io/as/te/aster-client | grep -qF "\"vers\":\"$VERSION\""; then
+            echo "$VERSION is already on crates.io"
+          else
+            cargo publish
+          fi
+
+  npm:
+    name: npm
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # provenance statement
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - if: env.NODE_AUTH_TOKEN == ''
+        run: echo "::warning::NPM_TOKEN is not set; npm skipped"
+      - uses: actions/checkout@v5
+        if: env.NODE_AUTH_TOKEN != ''
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - uses: actions/setup-node@v4
+        if: env.NODE_AUTH_TOKEN != ''
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+      - name: Publish
+        if: env.NODE_AUTH_TOKEN != ''
+        working-directory: clients/javascript
+        run: |
+          if [ "$(npm view "@aster-db/client@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
+            echo "$VERSION is already on npm"
+            exit 0
+          fi
+          npm install --no-package-lock
+          npm run build
+          case "$VERSION" in *-*) tag=next ;; *) tag=latest ;; esac
+          npm publish --provenance --access public --tag "$tag"
+
+  maven:
+    name: Maven Central
+    needs: verify
+    runs-on: ubuntu-latest
+    env:
+      MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+      MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+      MAVEN_GPG_KEY: ${{ secrets.MAVEN_GPG_KEY }}
+      MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - id: gate
+        run: |
+          if [ -z "$MAVEN_CENTRAL_USERNAME" ] || [ -z "$MAVEN_CENTRAL_PASSWORD" ] || [ -z "$MAVEN_GPG_KEY" ]; then
+            echo "::warning::Maven Central secrets are not set; Maven Central skipped"
+          elif curl -fsI "https://repo1.maven.org/maven2/io/github/cenkcorapci/aster-client/$VERSION/" >/dev/null; then
+            echo "$VERSION is already on Maven Central"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v5
+        if: steps.gate.outputs.publish == 'true'
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - uses: actions/setup-java@v4
+        if: steps.gate.outputs.publish == 'true'
+        with:
+          distribution: temurin
+          java-version: "17"
+          server-id: central
+          server-username: MAVEN_CENTRAL_USERNAME
+          server-password: MAVEN_CENTRAL_PASSWORD
+      - name: Sign and publish
+        if: steps.gate.outputs.publish == 'true'
+        run: mvn -B -f clients/pom.xml deploy -Prelease -Drevision="$VERSION"
+
+  go:
+    name: Go module tag
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      # Go finds a module in a subdirectory by a tag with that prefix.
+      - name: Tag clients/go
+        run: |
+          tag="clients/go/$TAG"
+          if git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null; then
+            echo "$tag exists"
+          else
+            git tag "$tag"
+            git push origin "refs/tags/$tag"
+          fi
+          curl -fsS "https://proxy.golang.org/github.com/cenkcorapci/!aster/clients/go/@v/$TAG.info" || true

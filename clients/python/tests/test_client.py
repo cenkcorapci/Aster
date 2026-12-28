@@ -216,6 +216,22 @@ class LiveServerTests(unittest.TestCase):
         # /health is unauthenticated
         self.assertTrue(Client(seeds=[f"127.0.0.1:{self.port}"]).health())
 
+    def test_upsert_batch(self):
+        col = self.client.create_collection("batch", 2, metric="l2")
+        col.upsert_batch(
+            [
+                {"id": "a", "vector": [1, 0], "tags": ["x"], "metadata": "m"},
+                {"id": "b", "vector": (0, 1), "timestamp": 7},
+            ]
+        )
+        self.assertEqual(col.get("a").metadata, "m")
+        self.assertEqual([h.id for h in col.search([0, 1], top_k=1)], ["b"])
+        with self.assertRaises(AsterError):  # rejected as a whole
+            col.upsert_batch(
+                [{"id": "c", "vector": [1, 1]}, {"id": "d", "vector": [1]}]
+            )
+        self.assertIsNone(col.get("c"))
+
     def test_crud_search_tags(self):
         col = self.client.create_collection("crud", 3, metric="cosine")
         # idempotent

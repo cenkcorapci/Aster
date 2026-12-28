@@ -1,5 +1,5 @@
-# Switches to rules_rust rust_library + crate publishing in milestone M6
-# (docs/development-plan.md).
+# Published to crates.io as aster-client.
+# Release pipeline: .github/workflows/publish-clients.yml.
 load("//tools/thrift:thrift.bzl", "aster_thrift_stubs")
 
 package(default_visibility = ["//visibility:public"])

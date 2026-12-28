@@ -3,7 +3,7 @@
 Python client for Aster over the HTTP JSON API (`aster serve`). Pure stdlib,
 no runtime dependencies.
 
-Tutorial: [docs/tutorials/client-libraries.md](../../docs/tutorials/client-libraries.md).
+Tutorial: [docs/tutorials/client-libraries.md](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md).
 
 ```python
 from aster import Client
@@ -13,6 +13,7 @@ assert client.health()
 
 products = client.create_collection("products", 384, metric="cosine")  # idempotent
 products.upsert("doc-1", vector, tags=["electronics"], metadata="free text")
+products.upsert_batch([{"id": "doc-2", "vector": vector2}])     # server >= 1.2.0
 hits = products.search(query_vector, top_k=10, ef_search=128, tags=["electronics"])
 for hit in hits:
     print(hit.id, hit.score)
@@ -29,7 +30,13 @@ failures / timeouts).
 ## Install / test
 
 ```bash
-pip install ./clients/python            # or: pip wheel clients/python
+pip install aster-client
+```
+
+From a checkout:
+
+```bash
+pip install ./clients/python
 bazel build //aster/cli:aster
 python -m unittest discover -s clients/python/tests -t clients/python
 ```

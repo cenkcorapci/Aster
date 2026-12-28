@@ -1,18 +1,30 @@
 {
   "name": "@aster-db/client",
   "version": "1.2.0",
-  "description": "JavaScript/TypeScript client for Aster, the peer-to-peer vector database",
+  "description": "JavaScript/TypeScript client for the Aster vector database",
+  "keywords": ["vector-database", "embeddings", "similarity-search", "hnsw"],
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
+  },
   "files": ["dist"],
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test test/live.test.mjs"
+  },
   "repository": {
     "type": "git",
-    "url": "https://github.com/aster-db/aster",
+    "url": "git+https://github.com/cenkcorapci/Aster.git",
     "directory": "clients/javascript"
   },
+  "publishConfig": { "access": "public" },
   "engines": {
     "node": ">=18"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
   }
 }

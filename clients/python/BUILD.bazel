@@ -1,5 +1,5 @@
-# Switches to rules_python py_library + py_wheel in milestone M6
-# (docs/development-plan.md); filegroup keeps package sources visible until then.
+# Published to PyPI as aster-client.
+# Release pipeline: .github/workflows/publish-clients.yml.
 load("//tools/thrift:thrift.bzl", "aster_thrift_stubs")
 
 package(default_visibility = ["//visibility:public"])

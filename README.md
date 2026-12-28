@@ -17,8 +17,8 @@ to your application.
 - **Deployment:** Linux and macOS, with server, edge and tiny build profiles.
 
 **Status:** single-node and embedded use are the current focus. Replication
-and gossip components exist, but a production multi-node cluster and
-published client packages are not yet available. See the
+and gossip components exist, but a production multi-node cluster is not yet
+available. See the
 [development plan](docs/development-plan.md) for milestones.
 
 [Get started](#choose-an-installation) · [Benchmark results](#benchmark-results) ·
@@ -226,13 +226,14 @@ documents writes, reads, filters, flushes, compaction, error handling, and
 thread-safety. The [versioning policy](docs/versioning.md) defines compatibility
 rules for this public API.
 
-## Clients and protocol
+## Clients
 
-The repository includes C++, Python, Go, Rust, Java, Scala, and JavaScript
-client facades. Their source-of-truth wire protocol is
-[`aster/rpc/aster.thrift`](aster/rpc/aster.thrift). Transport and generated package publishing are planned delivery work. See the
-[development plan](docs/development-plan.md) and
-[client libraries](clients/README.md) for the compatibility contract.
+Python, JavaScript/TypeScript, Rust, Go, Java, Scala and C++ clients talk to
+`aster serve` over HTTP. See the
+[client tutorial](docs/tutorials/client-libraries.md) for an example in each
+language and [client libraries](clients/README.md) for package names. A binary
+Thrift protocol ([`aster.thrift`](aster/rpc/aster.thrift)) is served by
+`aster serve-rpc`.
 
 ## Run benchmarks
 

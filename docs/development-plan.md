@@ -33,8 +33,8 @@ not establish that the gate was met.
 | M2 — Segmented HNSW | Implementation tasks complete; gate pending verification | Recall and latency gate |
 | M3 — Embedded & profiles | Implementation tasks complete; gate pending verification | Edge-profile resource gate |
 | M4 — Server & observability | In progress | Soak, sanitizer, and image gate |
-| M5 — Client libraries | In progress | Seven-client conformance gate |
-| M6 — Release engineering | In progress | Release dry-run gate |
+| M5 — Client libraries | HTTP clients done in all seven languages | Thrift transport and seven-client conformance gate |
+| M6 — Release engineering | Publish workflow in place ([publishing](publishing.md)) | First upload to each registry |
 | M7 — Distribution | In progress | Five-node fault-tolerance gate |
 | M8 — Cloud & SaaS | In progress | S3 cold-start and cost-model gate |
 | M9 — 1.0 hardening | Not started | Published targets, security review, and operations-doc gate |

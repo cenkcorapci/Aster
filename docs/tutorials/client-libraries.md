@@ -1,163 +1,169 @@
 # Tutorial: client libraries
 
-Aster ships seven language clients in `clients/`. They share one public
-shape (`connect` → `collection` → upsert / get / delete / search) and one
-wire protocol: [`aster/rpc/aster.thrift`](../../aster/rpc/aster.thrift).
-
-**Status (1.0):** the Python client has a working HTTP transport
-(`clients/python`). The other facades expose the API surface only; their
-transport is on the roadmap and data methods raise “not implemented” (or
-equivalent). Use the HTTP API or the
-[C++ engine tutorial](database-management.md) from those languages.
-
-## Packages
-
-| Language | Path | Package |
-| --- | --- | --- |
-| C++ | `clients/cpp/` | `aster::client` |
-| Python | `clients/python/` | `aster-client` |
-| Go | `clients/go/` | module under `clients/go` |
-| Rust | `clients/rust/` | `aster-client` |
-| Java | `clients/java/` | `io.aster:aster-client` |
-| Scala | `clients/scala/` | `io.aster:aster-client-scala` |
-| JavaScript | `clients/javascript/` | `@aster-db/client` |
-
-Details: [`clients/README.md`](../../clients/README.md).
-
-## Common pattern
+Seven clients live in [`clients/`](../../clients). They all talk to
+`aster serve` over the [HTTP JSON API](http-api.md) and share one shape:
 
 ```
-Client(seeds…)
-  └─ collection("name")
-        ├─ upsert(id, vector, tags?, metadata?)
-        ├─ get(id)
-        ├─ delete(id)
-        └─ search(vector, top_k?, ef_search?, tags?)
+client(url, api key?)
+  ├─ createCollection(name, dimension, metric)   existing one is returned
+  └─ collection(name)
+        ├─ upsert(id, vector, tags?, metadata?, timestamp?)
+        ├─ upsertBatch(documents)                 server 1.2.0 or newer
+        ├─ get(id) / delete(id)
+        ├─ search(vector, topK?, efSearch?, tags?)
+        └─ flush() / drop()
 ```
 
-- Any seed node can coordinate (Cassandra-style).
-- Scores are always **higher is better** for every metric.
-- `ef_search` is a per-query recall/latency knob (collection default when omitted).
-- `tags` on search are an AND filter (document must contain all listed tags).
-- Consistency (`ONE` / `QUORUM` / `ALL`) is accepted in the API for M7+;
-  single-node servers treat everything like `ONE`.
+- Scores are always **higher is better**, for every metric.
+- `efSearch` trades speed for recall; omitted, the collection's default applies.
+- `tags` on a search keep only documents that carry all of them.
+- A batch is limited to 16 MiB and 10,000 documents with distinct ids. It is
+  much faster than single writes: one request and one log write for all rows.
+
+Packages reach the registries with each release tag; see
+[publishing](../publishing.md). Until the first upload to a registry, build from
+the checkout.
+
+Start a server to try them:
+
+```bash
+aster serve --data-dir /tmp/aster-data --port 8080
+```
 
 ## Python
+
+```bash
+pip install aster-client
+```
 
 ```python
 from aster import Client
 
-client = Client(seeds=["127.0.0.1:7000"], tls=False, timeout_ms=5000)
-products = client.collection("products")
+client = Client(base_url="http://127.0.0.1:8080")
+products = client.create_collection("products", 384, metric="cosine")
 
-products.upsert(
-    "doc-1",
-    [0.1, 0.2, 0.3],
-    tags=["electronics"],
-    consistency="ONE",
-)
-hits = products.search([0.1, 0.2, 0.3], top_k=10, ef_search=128, tags=["electronics"])
-for hit in hits:
-    print(hit.id, hit.score)
+products.upsert("doc-1", vector, tags=["electronics"])
+products.upsert_batch([{"id": "doc-2", "vector": vector2}])
+hits = products.search(query, top_k=10, ef_search=128)
 ```
 
-Install path today: develop from the monorepo (`clients/python`). PyPI
-publish is milestone M6.
-
-## Go
-
-```go
-client, err := aster.Connect(aster.Options{
-    Seeds:     []string{"127.0.0.1:7000"},
-    TimeoutMs: 5000,
-})
-products := client.Collection("products")
-
-err = products.Upsert(ctx, "doc-1", vec, aster.WithTags("electronics"))
-hits, err := products.Search(ctx, query,
-    aster.TopK(10),
-    aster.EfSearch(128),
-    aster.WithTags("electronics"),
-)
-```
-
-## Rust
-
-```rust
-use aster_client::{Client, SearchOptions, UpsertOptions};
-
-let client = Client::connect(&["127.0.0.1:7000"]).await?;
-let products = client.collection("products");
-
-products
-    .upsert("doc-1", &vec, UpsertOptions { /* tags, … */ ..Default::default() })
-    .await?;
-let hits = products
-    .search(&query, SearchOptions { top_k: 10, ef_search: Some(128), ..Default::default() })
-    .await?;
-```
+`seeds=["host:8080", ...]` instead of `base_url` tries several servers in order.
 
 ## JavaScript / TypeScript
+
+```bash
+npm install @aster-db/client
+```
 
 ```ts
 import { AsterClient } from "@aster-db/client";
 
-const client = await AsterClient.connect({ seeds: ["127.0.0.1:7000"] });
-const products = client.collection("products");
+const client = new AsterClient({ url: "http://127.0.0.1:8080" });
+const products = await client.createCollection("products", { dimension: 384 });
 
-await products.upsert("doc-1", vector, { tags: ["electronics"] });
+await products.upsert({ id: "doc-1", vector, tags: ["electronics"] });
+await products.upsertBatch(documents);
 const hits = await products.search(query, { topK: 10, efSearch: 128 });
+```
+
+## Rust
+
+```toml
+[dependencies]
+aster-client = "1.2"
+```
+
+```rust
+use aster_client::{Client, Document, Metric, SearchOptions};
+
+let client = Client::new("http://127.0.0.1:8080");
+let products = client.create_collection("products", 384, Metric::Cosine)?;
+
+products.upsert(&Document {
+    tags: vec!["electronics".into()],
+    ..Document::new("doc-1", vector)
+})?;
+products.upsert_batch(&documents)?;
+let hits = products.search(&query, &SearchOptions { top_k: Some(10), ..Default::default() })?;
+```
+
+## Go
+
+```bash
+go get github.com/cenkcorapci/Aster/clients/go
+```
+
+```go
+import aster "github.com/cenkcorapci/Aster/clients/go"
+
+client := aster.New("http://127.0.0.1:8080")
+products, err := client.CreateCollection(ctx, "products", 384, "cosine")
+
+err = products.Upsert(ctx, aster.Document{ID: "doc-1", Vector: vec, Tags: []string{"electronics"}})
+err = products.UpsertBatch(ctx, documents)
+hits, err := products.Search(ctx, query, aster.SearchOptions{TopK: 10})
+```
+
+## Java
+
+Java 17 or newer.
+
+```xml
+<dependency>
+  <groupId>io.github.cenkcorapci</groupId>
+  <artifactId>aster-client</artifactId>
+  <version>1.2.0</version>
+</dependency>
+```
+
+```java
+AsterClient client = new AsterClient("http://127.0.0.1:8080");
+AsterClient.Collection products = client.createCollection("products", 384, "cosine");
+
+products.upsert(new Document("doc-1", vector, List.of("electronics"), "free text"));
+products.upsertBatch(documents);
+List<Hit> hits = products.search(query, SearchOptions.topK(10).withEfSearch(128));
+```
+
+## Scala
+
+Built with 2.13, usable from Scala 3. Wraps the Java client in `Future`s.
+
+```scala
+libraryDependencies += "io.github.cenkcorapci" % "aster-client-scala_2.13" % "1.2.0"
+```
+
+```scala
+import io.github.cenkcorapci.aster.scaladsl._
+
+val client = AsterClient("http://127.0.0.1:8080")
+for {
+  products <- client.createCollection("products", 384)
+  _        <- products.upsert(Document("doc-1", vector, tags = Seq("electronics")))
+  hits     <- products.search(query, topK = 10)
+} yield hits
 ```
 
 ## C++
 
 ```cpp
-#include "aster_client.h"
+#include "aster/client/aster_client.h"
 
-aster::client::Client client({{.seed_nodes = {"127.0.0.1:7000"}}});
-auto products = client.Collection("products");
+aster::client::Client client({.host = "127.0.0.1", .port = 8080});
+auto products = client.CreateCollection("products", 384);
 
-products.Upsert("doc-1", vec, {.tags = {"electronics"}});
-auto hits = products.Search(query, {.top_k = 10, .ef_search = 128});
+products.Upsert({.id = "doc-1", .vector = vec, .tags = {"electronics"}});
+products.UpsertBatch(documents);
+auto hits = products.Search(query, {.top_k = 10});
 ```
 
-Note: this is the **RPC client** facade (`aster::client`), not the embedded
-engine (`aster::Db`). For in-process use, see
-[database management](database-management.md).
+Bazel target `//clients/cpp:aster_client`. Plain sockets, no TLS. This is the
+remote client; to run the engine inside your process use
+[`aster::Db`](database-management.md).
 
-## Java / Scala
+## Thrift
 
-Same collection-centric surface:
-
-```java
-AsterClient client = AsterClient.connect(List.of("127.0.0.1:7000"));
-Collection products = client.collection("products");
-products.upsert("doc-1", vector, /* tags… */);
-List<Hit> hits = products.search(query, 10, 128);
-```
-
-```scala
-val client = AsterClient.connect(Seq("127.0.0.1:7000"))
-val products = client.collection("products")
-products.upsert("doc-1", vector, tags = Set("electronics"))
-val hits = products.search(query, topK = 10, efSearch = 128)
-```
-
-## Protocol reference
-
-Collections and RPCs are defined in Thrift:
-
-- `createCollection` / `dropCollection`
-- `upsert` / `get` / `remove` / `search`
-
-Accuracy profiles, HOT/WARM/COLD storage modes, and quotas are exposed on
-`aster::Db::Options` / the catalog HTTP API
-([database management](database-management.md), [HTTP API](http-api.md)).
-The Thrift IDL (`aster/rpc/aster.thrift`) is the wire source of truth.
-
-## Until the server ships
-
-1. Embed [`aster::Db`](database-management.md) or `aster::embedded::Db`.
-2. Keep client call sites against these facades — M5 fills in transport
-   without changing the examples above.
-3. Track progress in the [development plan](../development-plan.md) (M4 server, M5 clients).
+`aster serve-rpc` speaks the binary protocol in
+[`aster.thrift`](../../aster/rpc/aster.thrift).
+`bazel build //clients:thrift_stubs` generates stubs for it; the clients above
+do not use them.

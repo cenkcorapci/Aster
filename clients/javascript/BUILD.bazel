@@ -1,5 +1,5 @@
-# Switches to aspect_rules_js/ts + npm packaging in milestone M6
-# (docs/development-plan.md). Package: @aster-db/client.
+# Published to npm as @aster-db/client.
+# Release pipeline: .github/workflows/publish-clients.yml.
 load("//tools/thrift:thrift.bzl", "aster_thrift_stubs")
 
 package(default_visibility = ["//visibility:public"])

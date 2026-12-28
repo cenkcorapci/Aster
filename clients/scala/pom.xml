@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>io.github.cenkcorapci</groupId>
+    <artifactId>aster-client-parent</artifactId>
+    <version>${revision}</version>
+  </parent>
+  <!-- Built with 2.13; Scala 3 projects can use it too. -->
+  <artifactId>aster-client-scala_2.13</artifactId>
+  <name>Aster Scala client</name>
+  <description>Scala client for the Aster vector database</description>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.scala-lang</groupId>
+      <artifactId>scala-library</artifactId>
+      <version>2.13.18</version>
+    </dependency>
+    <dependency>
+      <groupId>io.github.cenkcorapci</groupId>
+      <artifactId>aster-client</artifactId>
+      <version>${project.version}</version>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <sourceDirectory>src/main/scala</sourceDirectory>
+    <testSourceDirectory>src/test/scala</testSourceDirectory>
+    <plugins>
+      <plugin>
+        <groupId>net.alchim31.maven</groupId>
+        <artifactId>scala-maven-plugin</artifactId>
+        <version>4.9.5</version>
+        <configuration>
+          <args>
+            <arg>-deprecation</arg>
+            <arg>-release:17</arg>
+          </args>
+        </configuration>
+        <executions>
+          <execution>
+            <goals>
+              <goal>compile</goal>
+              <goal>testCompile</goal>
+              <goal>doc-jar</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

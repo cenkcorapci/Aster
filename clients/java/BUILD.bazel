@@ -1,5 +1,4 @@
-# Switches to java_library + rules_jvm_external Maven publishing in
-# milestone M6 (docs/development-plan.md). Coordinates: io.aster:aster-client.
+# Built and published with Maven (clients/pom.xml).
 load("//tools/thrift:thrift.bzl", "aster_thrift_stubs")
 
 package(default_visibility = ["//visibility:public"])

@@ -102,3 +102,18 @@ deploy/sim-arduino/.venv/
 *.egg-info/
 __pycache__/
 build/
+
+# Client package builds
+clients/**/target/
+clients/**/.flattened-pom.xml
+clients/rust/Cargo.lock
+clients/python/dist/
+node_modules/
+clients/javascript/dist/
+clients/javascript/package-lock.json
+
+# Registry credentials (scripts/set-publish-secrets.sh)
+/KEYS_NEEDED.md
+
+# "*.mod" above means Fortran
+!clients/go/go.mod

@@ -30,7 +30,7 @@ import math
 import socket
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
 
 __all__ = [
     "AsterConnectionError",
@@ -137,6 +137,26 @@ class Collection:
             # structural keys.
             body["metadata"] = meta
         self._c()._request("PUT", self._path("docs", _quote(id)), body)
+
+    def upsert_batch(self, documents: Iterable[Mapping[str, Any]]) -> None:
+        """Insert or replace many documents in one request (server 1.2.0 or
+        newer). Each mapping has ``id`` and ``vector`` and may have ``tags``,
+        ``timestamp`` and ``metadata``. Limited to 16 MiB and 10,000 documents
+        with distinct ids."""
+        docs = []
+        for d in documents:
+            doc: Dict[str, Any] = {
+                "id": d["id"],
+                "vector": _vector(d["vector"]),
+                "tags": list(d.get("tags", ())),
+            }
+            if d.get("timestamp") is not None:
+                doc["timestamp"] = int(d["timestamp"])
+            meta = _metadata(d.get("metadata"))
+            if meta is not None:
+                doc["metadata"] = meta
+            docs.append(doc)
+        self._c()._request("POST", self._path("docs"), {"docs": docs})
 
     def get(self, id: str, *, consistency: str = "ONE") -> Optional[Document]:
         """Fetch a document; ``None`` when it does not exist."""
