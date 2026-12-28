@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
@@ -102,6 +104,76 @@ TEST_F(ClientTest, ReportsErrorsAndReconnects) {
   client.Health();
   Stop();
   EXPECT_THROW(client.Health(), Error);
+}
+
+TEST_F(ClientTest, BuildersAndFutures) {
+  const Client client = Client::Builder()
+                            .Url("http://localhost:" + std::to_string(port_) + "/")
+                            .ApiKey("key")
+                            .TimeoutMs(5000)
+                            .Build();
+  const Collection col =
+      client.NewCollection("cpp-builders").Dimension(2).Metric("l2").CreateAsync().get();
+  std::vector<Document> docs;
+  for (int i = 0; i < 40; ++i) {
+    docs.push_back(Document::Builder("d" + std::to_string(i))
+                       .Vector({static_cast<float>(i), 0})
+                       .Tag(i % 2 == 0 ? "even" : "odd")
+                       .Tag("all")
+                       .Metadata("\xF0\x9F\x98\x80 \"\\\t")
+                       .Build());
+  }
+  col.UpsertBatchAsync(docs).get();
+  EXPECT_EQ(col.GetAsync("d3").get()->metadata, docs[3].metadata);
+
+  std::vector<std::future<std::vector<Hit>>> found;
+  for (const Document& d : docs) found.push_back(col.Query(d.vector).TopK(1).RunAsync());
+  for (size_t i = 0; i < docs.size(); ++i) EXPECT_EQ(found[i].get().at(0).id, docs[i].id);
+
+  const auto odd = col.Query({0, 0}).Tag("all").Tag("odd").TopK(2).EfSearch(64).Run();
+  ASSERT_EQ(odd.size(), 2u);
+  EXPECT_EQ(odd[0].id, "d1");
+  EXPECT_EQ(odd[1].id, "d3");
+
+  // The newest write wins.
+  col.UpsertAsync(Document::Builder("d1").Vector({9, 9}).Timestamp(5).Build()).get();
+  EXPECT_EQ(col.Get("d1")->vector, (std::vector<float>{1, 0}));
+  for (const std::string id : {"pct%25", "\xC3\xBCn", "a+b", "x?y#z"}) {
+    col.Upsert({.id = id, .vector = {1, 1}});
+    EXPECT_EQ(col.Get(id)->id, id);
+  }
+  col.DeleteAsync("d1").get();
+  EXPECT_FALSE(col.Get("d1"));
+
+  // A batch is written as a whole or not at all.
+  const std::vector<Document> bad = {{.id = "ok", .vector = {1, 0}}, {.id = "bad", .vector = {1}}};
+  EXPECT_THROW(col.UpsertBatch(bad), Error);
+  EXPECT_FALSE(col.Get("ok"));
+  EXPECT_THROW(col.Query({NAN, 0}).RunAsync().get(), Error);
+  col.Drop();
+}
+
+TEST(ClientBuilderTest, ChecksTheUrl) {
+  for (const char* url : {"localhost:8080", "ftp://x", "http://", "http://x:y", "http://x:99999",
+                          "http://a@b", "http://a b", "http://a\r\nb"}) {
+    EXPECT_THROW(Client::Builder().Url(url).Build(), Error) << url;
+  }
+  EXPECT_NO_THROW(Client::Builder().Url("http://[::1]:80/base/").Build());
+  EXPECT_THROW(Client::Builder().ApiKey("a\r\nb").Build(), Error);
+  EXPECT_THROW(Client::Builder().Url("https://x").Build(), Error);  // built without TLS
+}
+
+TEST(JsonTest, ReadsWhatAProxyMaySend) {
+  using detail::JsonParser;
+  const auto json =
+      JsonParser::Parse(" { \"a\" : [ 1.5e1 , {\"b\":null}, true ], \"s\":\"\\ud83d\\ude00\\u00fc\\/\" } ");
+  ASSERT_TRUE(json);
+  EXPECT_EQ(json->Find("a")->items[0].Number(), 15);
+  EXPECT_EQ(json->String("s"), "\xF0\x9F\x98\x80\xC3\xBC/");
+  for (const char* bad : {"", "{", "[1 2]", "[1,", "{\"a\"}", "tru", "\"\\u12", "1 2", "\"\\ud83d\\u0041\""}) {
+    EXPECT_FALSE(JsonParser::Parse(bad)) << bad;
+  }
+  EXPECT_FALSE(JsonParser::Parse(std::string(100'000, '[')));
 }
 
 }  // namespace

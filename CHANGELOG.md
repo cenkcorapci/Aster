@@ -3,6 +3,36 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
+## [1.4.0] - 2026-12-28
+
+New APIs for all client libraries. The server and the storage format are
+unchanged.
+
+### Added
+- Python: builders for clients, collections, documents and queries. A query runs
+  with `run()`, by iterating over it, or with `await`. Connections are reused.
+- Go: `Doc(...)`, the fluent `Query(...)`, `Query.Async` and `SearchAll`. Existing
+  code keeps working.
+- Scala: modules for cats-effect and ZIO, and builds for Scala 3.
+- C++: HTTPS with OpenSSL (`ASTER_CLIENT_TLS`), and CMake support.
+- Rust: HTTPS with the feature `tls`.
+- Integration tests for every client, against servers with and without an API key.
+
+### Changed
+- No client has third-party dependencies any more. Rust dropped serde and ureq,
+  Java dropped gson. HTTPS in Rust and C++ is opt-in because it needs one.
+- JavaScript: functional API. `connect()` replaces `new AsterClient()`, and options
+  are functions such as `topK(5)` and `tagged("sale")`.
+- Java: builders everywhere, and an `Async` twin for every operation.
+- Scala: `AsterClient[F]` with immutable `Document` and `Query` values.
+- Rust: every operation is a request to `.send()` or `.await`.
+- C++: the client is a single header, with builders and `std::future`s.
+- These clients were not on a package registry before, so only code built from a
+  checkout has to change.
+
+### Fixed
+- Python: `health()` returned false for Aster Cloud.
+
 ## [1.3.0] - 2026-12-28
 
 ### Performance

@@ -1,34 +1,33 @@
 # Tutorial: client libraries
 
-Seven clients live in [`clients/`](../../clients). They all talk to
-`aster serve` over the [HTTP JSON API](http-api.md) and share one shape:
+Client libraries for seven languages live in [`clients/`](../../clients). They
+talk to `aster serve` over the [HTTP JSON API](http-api.md) and need nothing but
+the language's standard library. Each has its own style, but the operations are
+the same:
 
-```
-client(url, api key?)
-  ├─ createCollection(name, dimension, metric)   existing one is returned
-  └─ collection(name)
-        ├─ upsert(id, vector, tags?, metadata?, timestamp?)
-        ├─ upsertBatch(documents)                 server 1.2.0 or newer
-        ├─ get(id) / delete(id)
-        ├─ search(vector, topK?, efSearch?, tags?)
-        └─ flush() / drop()
-```
+| Operation | What it does |
+| --- | --- |
+| create a collection | Returns the existing one if the name is taken |
+| upsert | Inserts or replaces a document: id, vector, tags, free-text metadata |
+| batch upsert | One request for up to 10,000 documents or 16 MiB (server 1.2.0 or newer) |
+| get, delete | By id |
+| search | The nearest documents, best first |
+| flush, drop | Seal recent writes; delete the collection |
 
 - Scores are always **higher is better**, for every metric.
-- `efSearch` trades speed for recall; omitted, the collection's default applies.
-- `tags` on a search keep only documents that carry all of them.
-- A batch is limited to 16 MiB and 10,000 documents with distinct ids. It is
-  much faster than single writes: one request and one log write for all rows.
-
-Packages reach the registries with each release tag; see
-[publishing](../publishing.md). Until the first upload to a registry, build from
-the checkout.
+- `ef search` trades speed for recall; omitted, the collection's default applies.
+- Tags on a search keep only documents that carry all of them.
+- Writes carry a timestamp in microseconds, now by default. The newest wins.
+- Batches are much faster than single writes. A batch is written as a whole or
+  not at all.
 
 Start a server to try them:
 
 ```bash
 aster serve --data-dir /tmp/aster-data --port 8080
 ```
+
+If the server needs an API key, give it to the client when you create it.
 
 ## Python
 
@@ -37,17 +36,27 @@ pip install aster-client
 ```
 
 ```python
-from aster import Client
+from aster import Client, Document
 
-client = Client(base_url="http://127.0.0.1:8080")
-products = client.create_collection("products", 384, metric="cosine")
+aster = Client.builder().url("http://127.0.0.1:8080").build()
+products = aster.new_collection("products").dimension(3).metric("cosine").create()
 
-products.upsert("doc-1", vector, tags=["electronics"])
-products.upsert_batch([{"id": "doc-2", "vector": vector2}])
-hits = products.search(query, top_k=10, ef_search=128)
+products.upsert(
+    Document.builder("sku-1").vector([0.1, 0.2, 0.3]).tags("sale").metadata("Lamp").build()
+)
+
+for hit in products.query([0.1, 0.2, 0.3]).top_k(5).tags("sale"):
+    print(hit.id, hit.score)
 ```
 
-`seeds=["host:8080", ...]` instead of `base_url` tries several servers in order.
+A query runs when you iterate over it, call `.run()`, or `await` it:
+
+```python
+hits = await products.query(vector).top_k(5)
+```
+
+Short forms do the same in one call: `products.upsert("sku-1", vector, tags=["sale"])`
+and `products.search(vector, top_k=5)`. Vectors may be NumPy arrays.
 
 ## JavaScript / TypeScript
 
@@ -56,35 +65,61 @@ npm install @asterdb/client
 ```
 
 ```ts
-import { AsterClient } from "@asterdb/client";
+import { connect, document, metadata, tagged, topK } from "@asterdb/client";
 
-const client = new AsterClient({ url: "http://127.0.0.1:8080" });
-const products = await client.createCollection("products", { dimension: 384 });
+const aster = connect("http://127.0.0.1:8080");
+const products = await aster.createCollection("products", 3, "cosine");
 
-await products.upsert({ id: "doc-1", vector, tags: ["electronics"] });
-await products.upsertBatch(documents);
-const hits = await products.search(query, { topK: 10, efSearch: 128 });
+await products.upsert(document("sku-1", [0.1, 0.2, 0.3], tagged("sale"), metadata("Lamp")));
+
+const hits = await products.search([0.1, 0.2, 0.3], topK(5), tagged("sale"));
+hits.forEach(({ id, score }) => console.log(id, score));
 ```
+
+There are no classes to extend and nothing to mutate. Documents are plain
+objects, options are pure functions, and a collection's functions can be passed
+around:
+
+```ts
+const inSale = (vector) => products.search(vector, topK(5), tagged("sale"));
+await Promise.all(documents.map(products.upsert));
+```
+
+Uses the built-in `fetch`: Node 18 or newer, Deno, Bun and browsers.
 
 ## Rust
 
 ```toml
 [dependencies]
-aster-client = "1.3"
+aster-client = "1.4"
 ```
 
 ```rust
-use aster_client::{Client, Document, Metric, SearchOptions};
+use aster_client::{Client, Document, Metric};
 
-let client = Client::new("http://127.0.0.1:8080");
-let products = client.create_collection("products", 384, Metric::Cosine)?;
+let aster = Client::new("http://127.0.0.1:8080")?;
+let products = aster.create_collection("products", 3).metric(Metric::Cosine).send()?;
 
-products.upsert(&Document {
-    tags: vec!["electronics".into()],
-    ..Document::new("doc-1", vector)
-})?;
-products.upsert_batch(&documents)?;
-let hits = products.search(&query, &SearchOptions { top_k: Some(10), ..Default::default() })?;
+products.upsert(&Document::new("sku-1", [0.1, 0.2, 0.3]).tag("sale").metadata("Lamp")).send()?;
+
+for hit in products.search([0.1, 0.2, 0.3]).top_k(5).tag("sale").send()? {
+    println!("{} {}", hit.id, hit.score);
+}
+```
+
+`.send()` blocks. In async code, `.await` the same request; it works on Tokio,
+smol or any other runtime:
+
+```rust
+let hits = products.search(vector).top_k(5).await?;
+```
+
+Awaited requests run on a small pool of background threads. The crate has no
+dependencies. Rust's standard library has no TLS, so `https://` URLs need a
+feature, which does bring in rustls:
+
+```toml
+aster-client = { version = "1.4", features = ["tls"] }
 ```
 
 ## Go
@@ -97,11 +132,19 @@ go get github.com/cenkcorapci/Aster/clients/go
 import aster "github.com/cenkcorapci/Aster/clients/go"
 
 client := aster.New("http://127.0.0.1:8080")
-products, err := client.CreateCollection(ctx, "products", 384, "cosine")
+products, err := client.CreateCollection(ctx, "products", 3, aster.Cosine)
 
-err = products.Upsert(ctx, aster.Document{ID: "doc-1", Vector: vec, Tags: []string{"electronics"}})
-err = products.UpsertBatch(ctx, documents)
-hits, err := products.Search(ctx, query, aster.SearchOptions{TopK: 10})
+err = products.Upsert(ctx, aster.Doc("sku-1", 0.1, 0.2, 0.3).Tagged("sale").WithMetadata("Lamp"))
+
+hits, err := products.Query(0.1, 0.2, 0.3).TopK(5).Tagged("sale").Do(ctx)
+```
+
+Every call blocks and takes a context. To run searches at the same time:
+
+```go
+all, err := aster.SearchAll(ctx, products.Query(a...), products.Query(b...))
+
+result := products.Query(vector...).TopK(5).Async(ctx) // <-chan aster.Result
 ```
 
 ## Java
@@ -112,53 +155,100 @@ Java 17 or newer.
 <dependency>
   <groupId>dev.asterdb</groupId>
   <artifactId>aster-client</artifactId>
-  <version>1.3.0</version>
+  <version>1.4.0</version>
 </dependency>
 ```
 
 ```java
-AsterClient client = new AsterClient("http://127.0.0.1:8080");
-AsterClient.Collection products = client.createCollection("products", 384, "cosine");
+import dev.asterdb.*;
 
-products.upsert(new Document("doc-1", vector, List.of("electronics"), "free text"));
-products.upsertBatch(documents);
-List<Hit> hits = products.search(query, SearchOptions.topK(10).withEfSearch(128));
+AsterClient aster = AsterClient.builder().url("http://127.0.0.1:8080").build();
+Collection products = aster.newCollection("products").dimension(3).metric(Metric.COSINE).create();
+
+products.upsert(
+    Document.builder("sku-1").vector(0.1f, 0.2f, 0.3f).tag("sale").metadata("Lamp").build());
+
+List<Hit> hits = products.query(0.1f, 0.2f, 0.3f).topK(5).tag("sale").run();
+```
+
+Every operation has an `Async` twin that returns a `CompletableFuture`:
+
+```java
+products.query(vector).topK(5).runAsync().thenAccept(hits -> hits.forEach(System.out::println));
 ```
 
 ## Scala
 
-Built with 2.13, usable from Scala 3. Wraps the Java client in `Future`s.
+For Scala 2.13 and 3. Pick the module for your effect:
 
 ```scala
-libraryDependencies += "dev.asterdb" % "aster-client-scala_2.13" % "1.3.0"
+libraryDependencies += "dev.asterdb" %% "aster-client-scala" % "1.4.0" // Future
+libraryDependencies += "dev.asterdb" %% "aster-client-cats" % "1.4.0"  // cats-effect
+libraryDependencies += "dev.asterdb" %% "aster-client-zio" % "1.4.0"   // ZIO
 ```
 
 ```scala
 import dev.asterdb.scaladsl._
 
-val client = AsterClient("http://127.0.0.1:8080")
+val aster = AsterClient("http://127.0.0.1:8080")
+
 for {
-  products <- client.createCollection("products", 384)
-  _        <- products.upsert(Document("doc-1", vector, tags = Seq("electronics")))
-  hits     <- products.search(query, topK = 10)
+  products <- aster.createCollection("products", 3, Metric.Cosine)
+  _        <- products.upsert(Document("sku-1", Seq(0.1f, 0.2f, 0.3f)).tagged("sale"))
+  hits     <- products.search(Query(Seq(0.1f, 0.2f, 0.3f)).top(5).tagged("sale"))
 } yield hits
 ```
 
-## C++
+`Document` and `Query` are immutable values. The same program works with the
+other two modules; only the first line changes:
 
-```cpp
-#include "aster/client/aster_client.h"
-
-aster::client::Client client({.host = "127.0.0.1", .port = 8080});
-auto products = client.CreateCollection("products", 384);
-
-products.Upsert({.id = "doc-1", .vector = vec, .tags = {"electronics"}});
-products.UpsertBatch(documents);
-auto hits = products.Search(query, {.top_k = 10});
+```scala
+val aster = AsterCats[IO]("http://127.0.0.1:8080") // AsterClient[IO]
+val aster = AsterZio("http://127.0.0.1:8080")      // errors are typed as AsterException
 ```
 
-Bazel target `//clients/cpp:aster_client`. Plain sockets, no TLS. This is the
-remote client; to run the engine inside your process use
+For ZIO there is also `AsterZio.layer(url)`.
+
+## C++
+
+C++20 on Linux and macOS. The client is one header,
+[`aster_client.h`](../../clients/cpp/aster_client.h): copy it into your project, or
+use CMake:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(aster GIT_REPOSITORY https://github.com/cenkcorapci/Aster
+                     GIT_TAG v1.4.0 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
+FetchContent_MakeAvailable(aster)
+target_link_libraries(app PRIVATE aster::client)
+```
+
+```cpp
+#include "aster_client.h"
+
+using namespace aster::client;
+
+Client aster = Client::Builder().Url("http://127.0.0.1:8080").Build();
+Collection products = aster.NewCollection("products").Dimension(3).Metric("cosine").Create();
+
+products.Upsert(
+    Document::Builder("sku-1").Vector({0.1f, 0.2f, 0.3f}).Tag("sale").Metadata("Lamp").Build());
+
+for (const Hit& hit : products.Query({0.1f, 0.2f, 0.3f}).TopK(5).Tag("sale").Run())
+  std::cout << hit.id << ' ' << hit.score << '\n';
+```
+
+Every operation has an `Async` twin that returns a `std::future`:
+
+```cpp
+std::future<std::vector<Hit>> hits = products.Query(vector).TopK(5).RunAsync();
+```
+
+C++ has no TLS, so `https://` URLs need OpenSSL: set `ASTER_CLIENT_TLS=ON` in
+CMake, or define `ASTER_CLIENT_TLS` and link `-lssl -lcrypto`. In Bazel the
+target is `//clients/cpp:aster_client`.
+
+This is the remote client. To run the engine inside your process use
 [`aster::Db`](database-management.md).
 
 ## Thrift

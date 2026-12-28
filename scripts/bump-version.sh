@@ -12,6 +12,7 @@
 #   clients/python/pyproject.toml
 #   clients/rust/Cargo.toml      [package] version only
 #   clients/javascript/package.json
+#   README.md and client docs    versions in install snippets
 #
 # Idempotent: re-running with the same version leaves content unchanged
 # (modulo whitespace already matching). Exits 0 when already in sync.
@@ -166,6 +167,16 @@ echo "  clients/rust/Cargo.toml"
 replace_in_file clients/javascript/package.json \
   's/("version"\s*:\s*")[^"]*(")/${1}'"$NEW_VERSION"'${2}/'
 echo "  clients/javascript/package.json"
+
+# 7. Install snippets. Pre-releases do not become the documented version.
+if [[ "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  for doc in README.md clients/*/README.md docs/tutorials/client-libraries.md; do
+    replace_in_file "$doc" \
+      's/(ghcr\.io\/cenkcorapci\/aster:|<version>|"dev\.asterdb" %% "aster-client-[a-z]+" % "|GIT_TAG v|dev\.asterdb:+aster-client[a-z_0-9.-]*:)\d+\.\d+\.\d+/${1}'"$NEW_VERSION"'/g;
+       s/(aster-client = (?:\{ version = )?")\d+\.\d+(")/${1}'"$VER_MAJOR.$VER_MINOR"'${2}/g'
+  done
+  echo "  README.md, client docs"
+fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "dry-run complete (no files written)"

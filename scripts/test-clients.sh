@@ -13,22 +13,34 @@ langs=("$@")
 [[ $# -gt 0 ]] || langs=(python go javascript rust jvm)
 
 work="$(mktemp -d)"
-"$bin" serve --data-dir "$work/data" --port "${PORT:-18999}" >"$work/server.log" 2>&1 &
-server=$!
-trap 'kill "$server" 2>/dev/null || true; rm -rf "$work"' EXIT
-export ASTER_URL="http://127.0.0.1:${PORT:-18999}"
-for _ in $(seq 50); do
-  curl -fsS "$ASTER_URL/health" >/dev/null 2>&1 && break
-  sleep 0.1
+port="${PORT:-18997}"
+# The second server asks for a key.
+export ASTER_URL="http://127.0.0.1:$port"
+export ASTER_AUTH_URL="http://127.0.0.1:$((port + 1))"
+export ASTER_AUTH_KEY=integration-test
+"$bin" serve --data-dir "$work/data" --port "$port" >"$work/server.log" 2>&1 &
+servers=("$!")
+"$bin" serve --data-dir "$work/auth" --port "$((port + 1))" --api-key "$ASTER_AUTH_KEY" \
+  >"$work/auth.log" 2>&1 &
+servers+=("$!")
+trap 'kill "${servers[@]}" 2>/dev/null || true; rm -rf "$work"' EXIT
+for url in "$ASTER_URL" "$ASTER_AUTH_URL"; do
+  for _ in $(seq 100); do
+    curl -fs "$url/health" >/dev/null && continue 2
+    sleep 0.1
+  done
+  echo "error: no server at $url; is the port taken? (PORT=...)" >&2
+  exit 1
 done
-curl -fsS "$ASTER_URL/health" >/dev/null
 
 run() {
   case "$1" in
     python) ASTER_BIN="$bin" python3 -m unittest discover -s clients/python/tests -t clients/python ;;
     go) cd clients/go && go vet ./... && go test -count=1 ./... ;;
     javascript) cd clients/javascript && npm install --no-package-lock --silent && npm run -s build && npm test ;;
-    rust) cargo test --manifest-path clients/rust/Cargo.toml ;;
+    rust)
+      cargo test --manifest-path clients/rust/Cargo.toml
+      cargo test --manifest-path clients/rust/Cargo.toml --features tls ;;
     jvm) mvn -q -B -f clients/pom.xml verify ;;
     *) echo "unknown client $1" >&2; return 2 ;;
   esac

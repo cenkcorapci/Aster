@@ -4,13 +4,11 @@ load("//tools/thrift:thrift.bzl", "aster_thrift_stubs")
 
 package(default_visibility = ["//visibility:public"])
 
-# HTTP client over plain POSIX sockets.
+# One header without dependencies.
 cc_library(
     name = "aster_client",
-    srcs = ["aster_client.cc"],
     hdrs = ["aster_client.h"],
     include_prefix = "aster/client",
-    deps = ["//aster/server:json"],
 )
 
 cc_test(

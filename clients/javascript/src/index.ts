@@ -1,187 +1,224 @@
 /**
- * Client for the Aster vector database. Talks to `aster serve` over its HTTP
- * JSON API with the built-in `fetch`; no dependencies.
+ * Functional client for the Aster vector database, over the HTTP JSON API with
+ * the built-in `fetch`. No dependencies.
+ *
+ * Values are plain immutable objects; options are functions that compose.
  *
  * ```ts
- * const client = new AsterClient({ url: "http://127.0.0.1:8080" });
- * const products = await client.createCollection("products", { dimension: 384 });
- * await products.upsert({ id: "doc-1", vector, tags: ["electronics"] });
- * const hits = await products.search(query, { topK: 10 });
+ * import { connect, document, tagged, topK } from "@asterdb/client";
+ *
+ * const aster = connect("http://127.0.0.1:8080");
+ * const products = await aster.createCollection("products", 3);
+ *
+ * await products.upsert(document("sku-1", [0.1, 0.2, 0.3], tagged("sale")));
+ * const hits = await products.search([0.1, 0.2, 0.3], topK(5), tagged("sale"));
  * ```
  */
 
-export interface ClientOptions {
-  /** Server address, e.g. "http://127.0.0.1:8080". */
-  url: string;
-  apiKey?: string;
-  /** Per request. Default 30,000. */
-  timeoutMs?: number;
-}
+/** Any iterable of numbers: `number[]`, `Float32Array`, ... */
+export type Vector = Iterable<number>;
 
-/** Vectors are accepted as Float32Array or number[]. */
-export type Vector = Float32Array | number[];
+export type Metric = "cosine" | "l2" | "dot";
 
-export interface DocumentInput {
-  id: string;
-  vector: Vector;
-  tags?: string[];
-  /** Microseconds; the newest write wins. Default: now. */
-  timestamp?: number;
-  metadata?: string;
-}
+/** A pure function from a value to a changed copy. */
+export type Change<T> = (value: T) => T;
 
 export interface Document {
-  id: string;
-  vector: number[];
-  tags: string[];
-  timestamp: number;
-  metadata: string;
+  readonly id: string;
+  readonly vector: readonly number[];
+  readonly tags: readonly string[];
+  readonly metadata: string;
+  /** Microseconds; the newest write wins. Undefined means now. */
+  readonly timestamp?: number;
+}
+
+export interface Search {
+  readonly vector: readonly number[];
+  readonly topK?: number;
+  readonly efSearch?: number;
+  readonly tags: readonly string[];
 }
 
 export interface Hit {
-  id: string;
+  readonly id: string;
   /** Higher is better for every metric. */
-  score: number;
+  readonly score: number;
 }
 
-export interface CollectionOptions {
-  dimension: number;
-  metric?: "cosine" | "l2" | "dot";
+export interface Config {
+  readonly apiKey?: string;
+  /** Per request. Default 30,000. */
+  readonly timeoutMs?: number;
 }
 
-export interface SearchOptions {
-  topK?: number;
-  /** Per-query recall/latency knob; omitted = collection default. */
-  efSearch?: number;
-  /** Only documents carrying these tags. */
-  tags?: string[];
-}
-
-/** An error response from the server. */
-export class AsterError extends Error {
-  constructor(readonly status: number, message: string) {
-    super(message);
-    this.name = "AsterError";
-  }
-}
-
-type Send = (method: string, path: string, body?: unknown) => Promise<any>;
-
-// Metadata goes last; undefined fields are dropped by JSON.stringify.
-const encode = (d: DocumentInput) => ({
-  id: d.id,
-  vector: Array.from(d.vector),
-  tags: d.tags,
-  timestamp: d.timestamp,
-  metadata: d.metadata,
-});
-
-export class Collection {
-  private readonly path: string;
-
-  /** Use AsterClient.collection() or createCollection(). */
-  constructor(readonly name: string, private readonly send: Send) {
-    this.path = `/v1/collections/${encodeURIComponent(name)}`;
-  }
-
-  private doc(id: string): string {
-    return `${this.path}/docs/${encodeURIComponent(id)}`;
-  }
-
+/** A handle to one collection. Its functions can be passed around freely. */
+export interface Collection {
+  readonly name: string;
   /** Inserts or replaces one document. */
-  async upsert(doc: DocumentInput): Promise<void> {
-    await this.send("PUT", this.doc(doc.id), encode(doc));
-  }
-
+  readonly upsert: (document: Document) => Promise<void>;
   /**
    * Writes many documents in one request (server 1.2.0 or newer). Limited to
    * 16 MiB and 10,000 documents with distinct ids.
    */
-  async upsertBatch(docs: DocumentInput[]): Promise<void> {
-    await this.send("POST", `${this.path}/docs`, { docs: docs.map(encode) });
-  }
-
-  /** The document, or null if there is none. */
-  async get(id: string): Promise<Document | null> {
-    try {
-      return await this.send("GET", this.doc(id));
-    } catch (e) {
-      if (e instanceof AsterError && e.status === 404) return null;
-      throw e;
-    }
-  }
-
-  async delete(id: string): Promise<void> {
-    await this.send("DELETE", this.doc(id));
-  }
-
+  readonly upsertAll: (documents: Iterable<Document>) => Promise<void>;
+  /** The document, or undefined if there is none. */
+  readonly get: (id: string) => Promise<Document | undefined>;
+  readonly remove: (id: string) => Promise<void>;
   /** The nearest documents, best first. */
-  async search(vector: Vector, options: SearchOptions = {}): Promise<Hit[]> {
-    const body = {
-      vector: Array.from(vector),
-      top_k: options.topK,
-      ef_search: options.efSearch,
-      tags: options.tags,
-    };
-    return (await this.send("POST", `${this.path}/search`, body)).hits;
-  }
-
+  readonly search: (vector: Vector, ...options: Change<Search>[]) => Promise<readonly Hit[]>;
   /** Seals recent writes and waits for their index. */
-  async flush(): Promise<void> {
-    await this.send("POST", `${this.path}/flush`);
-  }
-
+  readonly flush: () => Promise<void>;
   /** Deletes the collection and its data. */
-  async drop(): Promise<void> {
-    await this.send("DELETE", this.path);
+  readonly drop: () => Promise<void>;
+}
+
+export interface Aster {
+  /** Resolves when the server answers. */
+  readonly health: () => Promise<void>;
+  /** Creates a collection, or returns the existing one of that name. */
+  readonly createCollection: (
+    name: string,
+    dimension: number,
+    metric?: Metric,
+  ) => Promise<Collection>;
+  /** A handle; performs no I/O. */
+  readonly collection: (name: string) => Collection;
+}
+
+/** A failed request. `status` is the HTTP status. */
+export class AsterError extends Error {
+  readonly name = "AsterError";
+  constructor(readonly status: number, message: string) {
+    super(message);
   }
 }
 
-export class AsterClient {
-  private readonly base: string;
+const applyAll = <T>(value: T, changes: readonly Change<T>[]): T =>
+  changes.reduce((v, change) => change(v), value);
 
-  constructor(private readonly options: ClientOptions) {
-    this.base = options.url.replace(/\/+$/, "");
-  }
+/** Builds a document: `document("sku-1", vector, tagged("sale"), metadata("Lamp"))`. */
+export const document = (
+  id: string,
+  vector: Vector,
+  ...options: Change<Document>[]
+): Document => applyAll<Document>({ id, vector: Array.from(vector), tags: [], metadata: "" }, options);
 
-  private readonly send: Send = async (method, path, body) => {
-    const headers: Record<string, string> = {};
-    if (body !== undefined) headers["Content-Type"] = "application/json";
-    if (this.options.apiKey) headers["X-API-Key"] = this.options.apiKey;
-    const response = await fetch(this.base + path, {
+/** On a document, adds tags. On a search, keeps only documents with all of them. */
+export const tagged =
+  (...tags: string[]) =>
+  <T extends { readonly tags: readonly string[] }>(value: T): T => ({
+    ...value,
+    tags: [...value.tags, ...tags],
+  });
+
+/** Free text stored with a document. */
+export const metadata =
+  (text: string): Change<Document> =>
+  (doc) => ({ ...doc, metadata: text });
+
+/** Microseconds; the newest write of a document wins. */
+export const writtenAt =
+  (timestamp: number): Change<Document> =>
+  (doc) => ({ ...doc, timestamp });
+
+/** How many documents to return. Default 10. */
+export const topK =
+  (count: number): Change<Search> =>
+  (search) => ({ ...search, topK: count });
+
+/** Higher finds more of the true neighbours and takes longer. */
+export const efSearch =
+  (ef: number): Change<Search> =>
+  (search) => ({ ...search, efSearch: ef });
+
+type Send = (method: string, path: string, body?: unknown) => Promise<any>;
+
+const sender =
+  (base: string, { apiKey, timeoutMs = 30_000 }: Config): Send =>
+  async (method, path, body) => {
+    const response = await fetch(base + path, {
       method,
-      headers,
+      headers: {
+        ...(body !== undefined && { "Content-Type": "application/json" }),
+        ...(apiKey && { "X-API-Key": apiKey }),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(this.options.timeoutMs ?? 30_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await response.text();
-    if (response.ok) return JSON.parse(text);
-    let message = text;
-    try {
-      message = JSON.parse(text).error ?? text;
-    } catch {
-      // Not from Aster, e.g. a proxy's error page.
-    }
-    throw new AsterError(response.status, message);
+    if (response.ok) return text ? JSON.parse(text) : {};
+    throw new AsterError(response.status, errorMessage(text));
   };
 
-  /** Resolves when the server answers. */
-  async health(): Promise<void> {
-    await this.send("GET", "/health");
+const errorMessage = (text: string): string => {
+  try {
+    const { error } = JSON.parse(text);
+    return typeof error === "string" ? error : text;
+  } catch {
+    return text; // not from Aster, e.g. a proxy's error page
   }
+};
 
-  /** Creates a collection, or returns the existing one of that name. */
-  async createCollection(name: string, options: CollectionOptions): Promise<Collection> {
-    const collection = this.collection(name);
-    await this.send("PUT", `/v1/collections/${encodeURIComponent(name)}`, {
-      dimension: options.dimension,
-      metric: options.metric ?? "cosine",
-    });
-    return collection;
-  }
+const missingAsUndefined = (error: unknown): undefined => {
+  if (error instanceof AsterError && error.status === 404) return undefined;
+  throw error;
+};
 
-  /** A handle; performs no I/O. */
-  collection(name: string): Collection {
-    return new Collection(name, this.send);
-  }
-}
+// Metadata goes last; JSON.stringify drops undefined fields.
+const encode = ({ id, vector, tags, timestamp, metadata }: Document) => ({
+  id,
+  vector,
+  tags,
+  timestamp,
+  metadata,
+});
+
+const collectionOf = (send: Send, name: string): Collection => {
+  const path = `/v1/collections/${encodeURIComponent(name)}`;
+  const doc = (id: string) => `${path}/docs/${encodeURIComponent(id)}`;
+  return Object.freeze({
+    name,
+    upsert: async (document: Document) => {
+      await send("PUT", doc(document.id), encode(document));
+    },
+    upsertAll: async (documents: Iterable<Document>) => {
+      await send("POST", `${path}/docs`, { docs: Array.from(documents, encode) });
+    },
+    get: (id: string) => send("GET", doc(id)).catch(missingAsUndefined),
+    remove: async (id: string) => {
+      await send("DELETE", doc(id));
+    },
+    search: async (vector: Vector, ...options: Change<Search>[]) => {
+      const search = applyAll<Search>({ vector: Array.from(vector), tags: [] }, options);
+      const { hits } = await send("POST", `${path}/search`, {
+        vector: search.vector,
+        top_k: search.topK ?? 10,
+        ef_search: search.efSearch,
+        tags: search.tags.length ? search.tags : undefined,
+      });
+      return hits;
+    },
+    flush: async () => {
+      await send("POST", `${path}/flush`);
+    },
+    drop: async () => {
+      await send("DELETE", path);
+    },
+  });
+};
+
+/** A client for the server at `url`, such as "http://127.0.0.1:8080". No I/O. */
+export const connect = (url: string, config: Config = {}): Aster => {
+  const send = sender(url.replace(/\/+$/, ""), config);
+  const collection = (name: string) => collectionOf(send, name);
+  return Object.freeze({
+    health: async () => {
+      await send("GET", "/health");
+    },
+    createCollection: async (name: string, dimension: number, metric: Metric = "cosine") => {
+      await send("PUT", `/v1/collections/${encodeURIComponent(name)}`, { dimension, metric });
+      return collection(name);
+    },
+    collection,
+  });
+};

@@ -1,8 +1,18 @@
 """Aster Python client over the HTTP JSON API (``aster serve``).
 
-Zero third-party dependencies: uses :mod:`http.client` from the stdlib. The
-server closes the connection after each response, so every call opens a short
-lived connection; a :class:`Client` is therefore safe to share across threads.
+Standard library only. Connections are kept open and reused; a :class:`Client`
+is safe to share across threads::
+
+    from aster import Client, Document
+
+    client = Client.builder().url("http://127.0.0.1:8080").build()
+    products = client.new_collection("products").dimension(3).create()
+
+    products.upsert(
+        Document.builder("sku-1").vector([0.1, 0.2, 0.3]).tags("sale").build()
+    )
+    for hit in products.query([0.1, 0.2, 0.3]).top_k(5).tags("sale"):
+        print(hit.id, hit.score)
 
 Endpoints used (see ``aster/server/http_api.cc``)::
 
@@ -24,22 +34,27 @@ Endpoints used (see ``aster/server/http_api.cc``)::
 
 from __future__ import annotations
 
+import asyncio
+import collections
 import http.client
 import json
 import math
-import socket
 import urllib.parse
-from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
+from dataclasses import dataclass, field, replace
+from typing import Any, Dict, Generator, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 
 __all__ = [
     "AsterConnectionError",
     "AsterError",
     "Client",
+    "ClientBuilder",
     "Collection",
+    "CollectionBuilder",
     "Document",
+    "DocumentBuilder",
     "Hit",
     "NotFoundError",
+    "Query",
 ]
 
 
@@ -72,11 +87,90 @@ class Hit:
 
 @dataclass(frozen=True)
 class Document:
+    """A stored vector. ``timestamp`` is in microseconds and the newest write
+    wins; 0 means now."""
+
     id: str
-    vector: List[float]
+    vector: Sequence[float]
     tags: List[str] = field(default_factory=list)
     timestamp: int = 0
     metadata: str = ""
+
+    @staticmethod
+    def builder(id: str) -> "DocumentBuilder":
+        return DocumentBuilder(id)
+
+
+class DocumentBuilder:
+    """``Document.builder("sku-1").vector([...]).tags("sale").build()``"""
+
+    def __init__(self, id: str) -> None:
+        self._id = id
+        self._vector: Optional[Sequence[float]] = None
+        self._tags: List[str] = []
+        self._timestamp = 0
+        self._metadata = ""
+
+    def vector(self, values: Sequence[float]) -> "DocumentBuilder":
+        self._vector = values
+        return self
+
+    def tags(self, *tags: str) -> "DocumentBuilder":
+        """Adds tags."""
+        self._tags.extend(tags)
+        return self
+
+    def metadata(self, text: str) -> "DocumentBuilder":
+        self._metadata = text
+        return self
+
+    def timestamp(self, microseconds: int) -> "DocumentBuilder":
+        self._timestamp = microseconds
+        return self
+
+    def build(self) -> Document:
+        if self._vector is None:
+            raise ValueError(f"document {self._id!r} has no vector")
+        return Document(
+            self._id, _vector(self._vector), list(self._tags), self._timestamp, self._metadata
+        )
+
+
+@dataclass(frozen=True, eq=False)  # asyncio.gather() needs a hash
+class Query:
+    """A search, from :meth:`Collection.query`. Every step returns a new query,
+    so one can be kept and refined. It is sent by :meth:`run`, by iterating over
+    it, or by ``await``."""
+
+    _collection: "Collection" = field(repr=False)
+    vector: Tuple[float, ...]
+    limit: int = 10
+    ef: Optional[int] = None
+    filter_tags: Tuple[str, ...] = ()
+
+    def top_k(self, count: int) -> "Query":
+        """How many documents to return. Default 10."""
+        return replace(self, limit=count)
+
+    def ef_search(self, ef: int) -> "Query":
+        """Higher finds more of the true neighbours and takes longer."""
+        return replace(self, ef=ef)
+
+    def tags(self, *tags: str) -> "Query":
+        """Only documents that carry all of these tags."""
+        return replace(self, filter_tags=self.filter_tags + tags)
+
+    def run(self) -> List["Hit"]:
+        """The nearest documents, best first."""
+        return self._collection.search(
+            self.vector, top_k=self.limit, ef_search=self.ef, tags=self.filter_tags
+        )
+
+    def __iter__(self) -> Iterator["Hit"]:
+        return iter(self.run())
+
+    def __await__(self) -> Generator[Any, None, List["Hit"]]:
+        return asyncio.to_thread(self.run).__await__()
 
 
 def _vector(values: Sequence[float]) -> List[float]:
@@ -117,16 +211,25 @@ class Collection:
 
     def upsert(
         self,
-        id: str,
-        vector: Sequence[float],
+        id: Union[str, Document],
+        vector: Optional[Sequence[float]] = None,
         *,
         tags: Iterable[str] = (),
         metadata: Union[str, bytes, None] = None,
         timestamp: Optional[int] = None,
         consistency: str = "ONE",
     ) -> None:
-        """Insert or replace a document. ``consistency`` is accepted for
+        """Insert or replace a document: ``upsert(document)``, or
+        ``upsert("sku-1", vector, tags=[...])``. ``consistency`` is accepted for
         forward compatibility; the single-node HTTP server ignores it."""
+        if isinstance(id, Document):
+            if vector is not None:
+                raise TypeError("pass a Document or an id and a vector, not both")
+            doc = id
+            id, vector, tags = doc.id, doc.vector, doc.tags
+            metadata, timestamp = doc.metadata, doc.timestamp or None
+        elif vector is None:
+            raise TypeError("vector is missing")
         body: Dict[str, Any] = {"vector": _vector(vector), "tags": list(tags)}
         if timestamp is not None:
             body["timestamp"] = int(timestamp)
@@ -138,13 +241,15 @@ class Collection:
             body["metadata"] = meta
         self._c()._request("PUT", self._path("docs", _quote(id)), body)
 
-    def upsert_batch(self, documents: Iterable[Mapping[str, Any]]) -> None:
+    def upsert_batch(self, documents: Iterable[Union[Document, Mapping[str, Any]]]) -> None:
         """Insert or replace many documents in one request (server 1.2.0 or
-        newer). Each mapping has ``id`` and ``vector`` and may have ``tags``,
-        ``timestamp`` and ``metadata``. Limited to 16 MiB and 10,000 documents
+        newer). Takes documents, or mappings with ``id``, ``vector`` and optional
+        ``tags``, ``timestamp`` and ``metadata``. Limited to 16 MiB and 10,000 documents
         with distinct ids."""
         docs = []
         for d in documents:
+            if isinstance(d, Document):
+                d = {**vars(d), "timestamp": d.timestamp or None}
             doc: Dict[str, Any] = {
                 "id": d["id"],
                 "vector": _vector(d["vector"]),
@@ -181,6 +286,10 @@ class Collection:
         if timestamp is not None:
             path += "?timestamp=%d" % int(timestamp)
         self._c()._request("DELETE", path)
+
+    def query(self, vector: Sequence[float]) -> Query:
+        """Starts a search: ``query(v).top_k(5).tags("sale").run()``."""
+        return Query(self, tuple(_vector(vector)))
 
     def search(
         self,
@@ -233,6 +342,65 @@ class Collection:
         self._c()._request("DELETE", self._path())
 
 
+class ClientBuilder:
+    """``Client.builder().url("https://...").api_key("...").build()``"""
+
+    def __init__(self) -> None:
+        self._url = "http://127.0.0.1:8080"
+        self._api_key: Optional[str] = None
+        self._timeout = 5.0
+
+    def url(self, url: str) -> "ClientBuilder":
+        self._url = url
+        return self
+
+    def api_key(self, key: Optional[str]) -> "ClientBuilder":
+        self._api_key = key
+        return self
+
+    def timeout(self, seconds: float) -> "ClientBuilder":
+        self._timeout = seconds
+        return self
+
+    def build(self) -> "Client":
+        return Client(
+            base_url=self._url, api_key=self._api_key, timeout_ms=int(self._timeout * 1000)
+        )
+
+
+class CollectionBuilder:
+    """``client.new_collection("products").dimension(384).create()``"""
+
+    def __init__(self, client: "Client", name: str) -> None:
+        self._client = client
+        self._name = name
+        self._dimension: Optional[int] = None
+        self._metric = "cosine"
+        self._options: Dict[str, Any] = {}
+
+    def dimension(self, dimension: int) -> "CollectionBuilder":
+        self._dimension = dimension
+        return self
+
+    def metric(self, metric: str) -> "CollectionBuilder":
+        """``cosine`` (default), ``l2`` or ``dot``."""
+        self._metric = metric
+        return self
+
+    def option(self, name: str, value: Any) -> "CollectionBuilder":
+        """A server setting such as ``hnsw_m``."""
+        self._options[name] = value
+        return self
+
+    def create(self) -> Collection:
+        """Creates the collection, or returns the existing one of that name."""
+        if self._dimension is None:
+            raise ValueError(f"collection {self._name!r} has no dimension")
+        return self._client.create_collection(
+            self._name, self._dimension, metric=self._metric, **self._options
+        )
+
+
 @dataclass
 class Client:
     """Entry point for a single ``aster serve`` node.
@@ -263,11 +431,33 @@ class Client:
             self._targets.append((host, int(port), self.tls))
         if not self._targets:
             raise ValueError("Client needs seeds=[...] or base_url=...")
+        self._idle: Dict[tuple, collections.deque] = {
+            t: collections.deque(maxlen=64) for t in self._targets
+        }
+
+    @staticmethod
+    def builder() -> ClientBuilder:
+        return ClientBuilder()
+
+    def close(self) -> None:
+        """Closes idle connections. The client can still be used afterwards."""
+        for idle in self._idle.values():
+            while idle:
+                idle.pop().close()
+
+    def __enter__(self) -> "Client":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
 
     # -- collections --------------------------------------------------------
 
     def collection(self, name: str) -> Collection:
         return Collection(name=name, _client=self)
+
+    def new_collection(self, name: str) -> CollectionBuilder:
+        return CollectionBuilder(self, name)
 
     def create_collection(
         self,
@@ -301,9 +491,9 @@ class Client:
     # -- server -------------------------------------------------------------
 
     def health(self) -> bool:
-        """True when ``/health`` answers ``ok``; never raises."""
+        """True when the server answers and is healthy; never raises."""
         try:
-            return bool(self._request("GET", "/health").get("ok"))
+            return self._request("GET", "/health").get("ok", True) is not False
         except AsterError:
             return False
 
@@ -335,21 +525,42 @@ class Client:
             headers["X-API-Key"] = self.api_key
 
         last_err: Optional[Exception] = None
-        for host, port, tls in self._targets:
-            cls = http.client.HTTPSConnection if tls else http.client.HTTPConnection
-            conn = cls(host, port, timeout=self.timeout_ms / 1000.0)
+        for target in self._targets:
+            try:
+                status, data = self._exchange(target, method, path, payload, headers)
+            except (OSError, http.client.HTTPException) as e:
+                last_err = e
+                continue
+            return self._decode(status, data, raw)
+        raise AsterConnectionError(f"{type(last_err).__name__}: {last_err}")
+
+    def _exchange(
+        self, target: tuple, method: str, path: str, payload: Optional[bytes], headers: dict
+    ) -> Tuple[int, bytes]:
+        idle = self._idle[target]
+        while True:
+            try:
+                conn, reused = idle.pop(), True
+            except IndexError:
+                host, port, tls = target
+                cls = http.client.HTTPSConnection if tls else http.client.HTTPConnection
+                conn, reused = cls(host, port, timeout=self.timeout_ms / 1000.0), False
             try:
                 conn.request(method, path, body=payload, headers=headers)
                 resp = conn.getresponse()
                 data = resp.read()
-                status = resp.status
-            except (OSError, http.client.HTTPException, socket.timeout) as e:
-                last_err = e
-                continue
-            finally:
+            except BaseException as e:
                 conn.close()
-            return self._decode(status, data, raw)
-        raise AsterConnectionError(f"{type(last_err).__name__}: {last_err}")
+                # The server had closed an idle connection. Every request can
+                # safely be sent twice.
+                if reused and isinstance(e, (ConnectionError, http.client.BadStatusLine)):
+                    continue
+                raise
+            if resp.will_close or len(idle) == idle.maxlen:
+                conn.close()
+            else:
+                idle.append(conn)
+            return resp.status, data
 
     @staticmethod
     def _decode(status: int, data: bytes, raw: bool) -> Any:

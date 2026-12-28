@@ -19,33 +19,29 @@ memory-mapped immutable segments.
 
 ```bash
 docker run -d --name aster -p 127.0.0.1:8080:8080 -v aster-data:/data \
-  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:1.3.0 \
+  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:1.4.0 \
   serve --host 0.0.0.0 --port 8080
 ```
 
 Create a three-dimensional cosine collection, write one document, and search
-it:
+it. In Python, after `pip install aster-client`:
 
-```bash
-curl -X PUT http://localhost:8080/v1/collections/docs \
-  -H 'Content-Type: application/json' \
-  -d '{"dimension":3,"metric":"cosine"}'
+```python
+from aster import Client, Document
 
-curl -X PUT http://localhost:8080/v1/collections/docs/docs/getting-started \
-  -H 'Content-Type: application/json' \
-  -d '{"vector":[0.1,0.2,0.3],"metadata":"hello"}'
+aster = Client.builder().url("http://127.0.0.1:8080").build()
+products = aster.new_collection("products").dimension(3).metric("cosine").create()
 
-curl -X POST http://localhost:8080/v1/collections/docs/search \
-  -H 'Content-Type: application/json' \
-  -d '{"vector":[0.1,0.2,0.3],"top_k":5}'
+products.upsert(Document.builder("sku-1").vector([0.1, 0.2, 0.3]).tags("sale").build())
+
+for hit in products.query([0.1, 0.2, 0.3]).top_k(5).tags("sale"):
+    print(hit.id, hit.score)
 ```
 
-Load many rows with one request to `POST /v1/collections/docs/docs`. The
-[HTTP API tutorial](docs/tutorials/http-api.md) covers it and every other endpoint.
-
-Clients for Python, JavaScript/TypeScript, Rust, Go, Java, Scala and C++ are in
-[`clients/`](clients/README.md), with an example each in the
-[client tutorial](docs/tutorials/client-libraries.md).
+There are clients for Python, JavaScript/TypeScript, Rust, Go, Java, Scala and C++,
+all without third-party dependencies. The
+[client tutorial](docs/tutorials/client-libraries.md) shows each one. Every endpoint
+is in the [HTTP API tutorial](docs/tutorials/http-api.md).
 
 Other ways to run it: [install from source](#install), [embed it in C++](#embed-aster-in-c).
 

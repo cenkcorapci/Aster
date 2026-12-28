@@ -10,6 +10,7 @@ Run with ``python -m unittest discover -s clients/python -t clients/python``
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
@@ -25,6 +26,7 @@ from aster import (
     AsterConnectionError,
     AsterError,
     Client,
+    Document,
     NotFoundError,
 )
 
@@ -154,6 +156,32 @@ class StubServerTests(unittest.TestCase):
             ("DELETE", "/v1/collections/my%20col/docs/d?timestamp=9"),
         )
 
+    def test_builders(self):
+        col = (
+            self.client.new_collection("b").dimension(2).metric("dot").option("hnsw_m", 8).create()
+        )
+        self.assertEqual(
+            json.loads(_Stub.seen[-1][2]), {"dimension": 2, "metric": "dot", "hnsw_m": 8}
+        )
+        col.upsert(Document.builder("a").vector((1, 2)).tags("x", "y").metadata("m").build())
+        self.assertEqual(
+            json.loads(_Stub.seen[-1][2]),
+            {"vector": [1.0, 2.0], "tags": ["x", "y"], "metadata": "m"},
+        )
+        base = col.query([1, 0]).tags("x")
+        self.assertEqual(base.top_k(3).ef_search(50).tags("y").run(), [])
+        self.assertEqual(
+            json.loads(_Stub.seen[-1][2]),
+            {"vector": [1.0, 0.0], "top_k": 3, "ef_search": 50, "tags": ["x", "y"]},
+        )
+        self.assertEqual((base.limit, base.filter_tags), (10, ("x",)))  # unchanged
+        with self.assertRaises(ValueError):
+            Document.builder("a").build()
+        with self.assertRaises(ValueError):
+            self.client.new_collection("c").create()
+        with self.assertRaises(TypeError):
+            col.upsert("a")
+
     def test_rejects_nan(self):
         with self.assertRaises(ValueError):
             self.client.collection("c").upsert("a", [float("nan")])
@@ -231,6 +259,63 @@ class LiveServerTests(unittest.TestCase):
                 [{"id": "c", "vector": [1, 1]}, {"id": "d", "vector": [1]}]
             )
         self.assertIsNone(col.get("c"))
+
+    def test_builder_round_trip_and_await(self):
+        client = (
+            Client.builder()
+            .url(f"http://127.0.0.1:{self.port}")
+            .api_key(self.API_KEY)
+            .timeout(3)
+            .build()
+        )
+        col = client.new_collection("builders").dimension(2).metric("l2").create()
+        col.upsert_batch(
+            [
+                Document.builder("a").vector([1, 0]).tags("x").metadata("m").build(),
+                Document("b", [0, 1]),
+            ]
+        )
+        self.assertEqual(col.get("a").metadata, "m")
+        self.assertEqual([h.id for h in col.query([0, 0.9]).top_k(1)], ["b"])
+
+        async def many():
+            query = col.query([1, 0])
+            return await asyncio.gather(*(query.top_k(1) for _ in range(20)))
+
+        self.assertEqual([hits[0].id for hits in asyncio.run(many())], ["a"] * 20)
+        col.upsert(Document("a", [0, 5], timestamp=1))  # older than the stored one
+        self.assertEqual(col.get("a").vector, [1.0, 0.0])
+        client.close()
+        self.assertTrue(client.health())
+        col.drop()
+
+    def test_survives_a_server_restart(self):
+        with tempfile.TemporaryDirectory() as data:
+            port = _free_port()
+            client = Client.builder().url(f"http://127.0.0.1:{port}").build()
+
+            def serve():
+                p = subprocess.Popen(
+                    [_find_binary(), "serve", "--data-dir", data, "--port", str(port)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                deadline = time.time() + 10
+                while time.time() < deadline and not client.health():
+                    time.sleep(0.05)
+                return p
+
+            server = serve()
+            col = client.new_collection("r").dimension(2).create()
+            col.upsert("a", [1, 0])
+            server.terminate()
+            server.wait(10)
+            server = serve()
+            try:
+                self.assertIsNotNone(col.get("a"))  # over a stale connection
+            finally:
+                server.terminate()
+                server.wait(10)
 
     def test_crud_search_tags(self):
         col = self.client.create_collection("crud", 3, metric="cosine")

@@ -1,7 +1,6 @@
 # Aster Go client
 
-Client for the [Aster](https://github.com/cenkcorapci/Aster) vector database over the HTTP JSON API of
-`aster serve`. Standard library only.
+Go client for the [Aster](https://github.com/cenkcorapci/Aster) vector database. No dependencies.
 
 ```bash
 go get github.com/cenkcorapci/Aster/clients/go
@@ -11,11 +10,34 @@ go get github.com/cenkcorapci/Aster/clients/go
 import aster "github.com/cenkcorapci/Aster/clients/go"
 
 client := aster.New("http://127.0.0.1:8080")
-products, err := client.CreateCollection(ctx, "products", 384, "cosine")
+products, err := client.CreateCollection(ctx, "products", 3, aster.Cosine)
 
-err = products.Upsert(ctx, aster.Document{ID: "doc-1", Vector: vec, Tags: []string{"electronics"}})
-err = products.UpsertBatch(ctx, documents)
-hits, err := products.Search(ctx, query, aster.SearchOptions{TopK: 10})
+err = products.Upsert(ctx, aster.Doc("sku-1", 0.1, 0.2, 0.3).Tagged("sale").WithMetadata("Lamp"))
+
+hits, err := products.Query(0.1, 0.2, 0.3).TopK(5).Tagged("sale").Do(ctx)
 ```
 
-Batch writes need server 1.2.0 or newer. License: AGPL-3.0-or-later.
+Every call blocks and takes a context. To run searches at the same time:
+
+```go
+all, err := aster.SearchAll(ctx, products.Query(a...), products.Query(b...))
+
+result := products.Query(vector...).TopK(5).Async(ctx) // <-chan aster.Result
+```
+
+## API key and errors
+
+Pass a key with `aster.New(url, aster.WithAPIKey("..."))`. Failures are `*aster.Error` with the HTTP status; `aster.IsNotFound(err)`.
+
+More: [client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md).
+
+## Tests
+
+From a checkout of the repository, against a real server:
+
+```bash
+bazel build //aster/cli:aster
+./scripts/test-clients.sh go
+```
+
+License: AGPL-3.0-or-later.

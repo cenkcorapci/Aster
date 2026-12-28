@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>dev.asterdb</groupId>
+    <artifactId>aster-client-scala-parent</artifactId>
+    <version>${revision}</version>
+    <relativePath>../pom.xml</relativePath>
+  </parent>
+  <artifactId>aster-client-scala_2.13</artifactId>
+  <name>Aster Scala client (Scala 2.13)</name>
+  <description>Scala client for the Aster vector database, with Futures</description>
+
+  <properties>
+    <scala.binary>2.13</scala.binary>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.scala-lang</groupId>
+      <artifactId>scala-library</artifactId>
+      <version>2.13.18</version>
+    </dependency>
+    <dependency>
+      <groupId>dev.asterdb</groupId>
+      <artifactId>aster-client</artifactId>
+      <version>${project.version}</version>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>net.alchim31.maven</groupId>
+        <artifactId>scala-maven-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>docs</id>
+            <goals><goal>doc-jar</goal></goals>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

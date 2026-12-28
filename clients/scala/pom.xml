@@ -6,28 +6,26 @@
     <artifactId>aster-client-parent</artifactId>
     <version>${revision}</version>
   </parent>
-  <!-- Built with 2.13; Scala 3 projects can use it too. -->
-  <artifactId>aster-client-scala_2.13</artifactId>
-  <name>Aster Scala client</name>
-  <description>Scala client for the Aster vector database</description>
+  <artifactId>aster-client-scala-parent</artifactId>
+  <packaging>pom</packaging>
+  <name>Aster Scala clients</name>
+  <description>Scala clients for the Aster vector database</description>
 
-  <dependencies>
-    <dependency>
-      <groupId>org.scala-lang</groupId>
-      <artifactId>scala-library</artifactId>
-      <version>2.13.18</version>
-    </dependency>
-    <dependency>
-      <groupId>dev.asterdb</groupId>
-      <artifactId>aster-client</artifactId>
-      <version>${project.version}</version>
-    </dependency>
-  </dependencies>
+  <!-- One source tree each, built for Scala 2.13 and 3. -->
+  <modules>
+    <module>core/pom_2.13.xml</module>
+    <module>core/pom_3.xml</module>
+    <module>cats/pom_2.13.xml</module>
+    <module>cats/pom_3.xml</module>
+    <module>zio/pom_2.13.xml</module>
+    <module>zio/pom_3.xml</module>
+  </modules>
 
   <build>
+    <directory>${project.basedir}/target/${scala.binary}</directory>
     <sourceDirectory>src/main/scala</sourceDirectory>
     <testSourceDirectory>src/test/scala</testSourceDirectory>
-    <plugins>
+    <pluginManagement><plugins>
       <plugin>
         <groupId>net.alchim31.maven</groupId>
         <artifactId>scala-maven-plugin</artifactId>
@@ -43,11 +41,14 @@
             <goals>
               <goal>compile</goal>
               <goal>testCompile</goal>
-              <goal>doc-jar</goal>
             </goals>
           </execution>
         </executions>
       </plugin>
-    </plugins>
+    </plugins></pluginManagement>
   </build>
+
+  <properties>
+    <scala.binary>parent</scala.binary>
+  </properties>
 </project>

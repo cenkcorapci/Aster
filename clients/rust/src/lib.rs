@@ -1,27 +1,48 @@
-//! Blocking client for the Aster vector database. Talks to `aster serve` over
-//! its HTTP JSON API.
+//! Client for the Aster vector database, over the HTTP JSON API of
+//! `aster serve`. It has no dependencies.
+//!
+//! Every operation is a request that is sent in one of two ways: `.send()`
+//! blocks, and `.await` works on any async runtime.
 //!
 //! ```no_run
-//! use aster_client::{Client, Document, Metric, SearchOptions};
+//! use aster_client::{Client, Document};
 //!
-//! # fn main() -> Result<(), aster_client::Error> {
-//! let client = Client::new("http://127.0.0.1:8080");
-//! let products = client.create_collection("products", 3, Metric::Cosine)?;
-//! products.upsert(&Document::new("doc-1", vec![0.1, 0.2, 0.3]))?;
-//! let hits = products.search(&[0.1, 0.2, 0.3], &SearchOptions::default())?;
+//! # fn blocking() -> aster_client::Result<()> {
+//! let aster = Client::new("http://127.0.0.1:8080")?;
+//! let products = aster.create_collection("products", 3).send()?;
+//!
+//! products.upsert(&Document::new("sku-1", [0.1, 0.2, 0.3]).tag("sale")).send()?;
+//! let hits = products.search([0.1, 0.2, 0.3]).top_k(5).tag("sale").send()?;
+//! # Ok(())
+//! # }
+//! # async fn asynchronous(products: aster_client::Collection) -> aster_client::Result<()> {
+//! let hits = products.search([0.1, 0.2, 0.3]).top_k(5).await?;
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! `https://` URLs need the crate feature `tls`, because the standard library
+//! has no TLS.
 
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+mod http;
+mod json;
+mod task;
+
+use json::Json;
+use std::future::{Future, IntoFuture};
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// An error response from the server.
     Server { status: u16, message: String },
-    /// The request did not complete, or the answer was not understood.
-    Transport(ureq::Error),
+    /// The request did not complete.
+    Transport(std::io::Error),
+    /// The request cannot be sent, for example because a vector contains NaN.
+    Invalid(String),
 }
 
 impl Error {
@@ -35,6 +56,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Server { status, message } => write!(f, "HTTP {status}: {message}"),
             Error::Transport(e) => write!(f, "{e}"),
+            Error::Invalid(message) => f.write_str(message),
         }
     }
 }
@@ -42,156 +64,249 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::Server { .. } => None,
             Error::Transport(e) => Some(e),
+            _ => None,
         }
     }
 }
 
-impl From<ureq::Error> for Error {
-    fn from(e: ureq::Error) -> Self {
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
         Error::Transport(e)
     }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Metric {
+    #[default]
     Cosine,
     L2,
     Dot,
 }
 
 /// A stored vector.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Document {
     pub id: String,
     pub vector: Vec<f32>,
-    #[serde(default)]
     pub tags: Vec<String>,
-    /// Microseconds; the newest write wins. `None` means now.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timestamp: Option<i64>,
-    #[serde(default)]
     pub metadata: String,
+    /// Microseconds; the newest write wins. `None` means now.
+    pub timestamp: Option<i64>,
 }
 
 impl Document {
-    pub fn new(id: impl Into<String>, vector: Vec<f32>) -> Self {
-        Self { id: id.into(), vector, ..Default::default() }
+    pub fn new(id: impl Into<String>, vector: impl Into<Vec<f32>>) -> Self {
+        Self { id: id.into(), vector: vector.into(), ..Default::default() }
+    }
+
+    /// Adds a tag.
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tags.push(tag.into());
+        self
+    }
+
+    /// Free text stored with the vector.
+    pub fn metadata(mut self, text: impl Into<String>) -> Self {
+        self.metadata = text.into();
+        self
+    }
+
+    pub fn timestamp(mut self, microseconds: i64) -> Self {
+        self.timestamp = Some(microseconds);
+        self
+    }
+
+    fn write(&self, out: &mut String) -> Result<()> {
+        out.push_str("{\"id\":");
+        json::string(out, &self.id);
+        out.push_str(",\"vector\":");
+        json::floats(out, &self.vector)?;
+        out.push_str(",\"tags\":");
+        json::strings(out, &self.tags);
+        if let Some(t) = self.timestamp {
+            out.push_str(&format!(",\"timestamp\":{t}"));
+        }
+        out.push_str(",\"metadata\":");
+        json::string(out, &self.metadata);
+        out.push('}');
+        Ok(())
+    }
+
+    fn read(json: &Json) -> Option<Self> {
+        Some(Self {
+            id: json.get("id")?.str()?.to_string(),
+            vector: json.get("vector")?.items()?.iter().map(Json::number).collect::<Option<_>>()?,
+            tags: match json.get("tags") {
+                Some(tags) => {
+                    tags.items()?.iter().map(|t| t.str().map(str::to_string)).collect::<Option<_>>()?
+                }
+                None => Vec::new(),
+            },
+            metadata: json.get("metadata").and_then(Json::str).unwrap_or_default().to_string(),
+            timestamp: json.get("timestamp").and_then(Json::number),
+        })
     }
 }
 
 /// A search result. A higher score is better for every metric.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
     pub id: String,
     pub score: f64,
 }
 
-/// `None` and empty fields use the server's defaults.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct SearchOptions {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub top_k: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ef_search: Option<u32>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<String>,
-}
-
 /// Cheap to clone; clones share one connection pool.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Client {
-    agent: ureq::Agent,
-    base: String,
-    api_key: Option<String>,
+    http: Arc<http::Http>,
 }
 
-impl Client {
-    /// For a server such as `http://127.0.0.1:8080`. Performs no I/O.
-    pub fn new(url: &str) -> Self {
-        let config = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build();
-        Self {
-            agent: config.into(),
-            base: url.trim_end_matches('/').to_string(),
-            api_key: None,
-        }
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("aster_client::Client") // the API key stays out of logs
     }
+}
 
-    pub fn with_api_key(mut self, key: impl Into<String>) -> Self {
+/// Settings for a [`Client`], from [`Client::builder`].
+#[derive(Clone)]
+pub struct ClientBuilder {
+    url: String,
+    api_key: Option<String>,
+    timeout: Duration,
+}
+
+impl ClientBuilder {
+    pub fn api_key(mut self, key: impl Into<String>) -> Self {
         self.api_key = Some(key.into());
         self
     }
 
-    fn send<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&impl Serialize>,
-    ) -> Result<T> {
-        let body = match body {
-            Some(b) => serde_json::to_vec(b).map_err(ureq::Error::Json)?,
-            None => Vec::new(),
-        };
-        let mut request = ureq::http::Request::builder()
-            .method(method)
-            .uri(format!("{}{path}", self.base))
-            .header("Content-Type", "application/json");
-        if let Some(key) = &self.api_key {
-            request = request.header("X-API-Key", key);
-        }
-        let request = request.body(body).map_err(ureq::Error::Http)?;
-        let mut response = self.agent.run(request)?;
-        let status = response.status().as_u16();
-        // Unlimited: a stored vector may be large, and the server is trusted.
-        let bytes = response.body_mut().with_config().limit(u64::MAX).read_to_vec()?;
-        if status >= 300 {
-            #[derive(Deserialize)]
-            struct Body {
-                error: String,
-            }
-            let message = serde_json::from_slice::<Body>(&bytes)
-                .map(|b| b.error)
-                .unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into_owned());
-            return Err(Error::Server { status, message });
-        }
-        Ok(serde_json::from_slice(&bytes).map_err(ureq::Error::Json)?)
+    /// Longest wait for the network to make progress. Default 30 seconds.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Fails if the URL cannot be used. Performs no I/O.
+    pub fn build(self) -> Result<Client> {
+        let http = http::Http::new(&self.url, self.api_key, self.timeout)?;
+        Ok(Client { http: Arc::new(http) })
+    }
+}
+
+impl Client {
+    /// For a server such as `http://127.0.0.1:8080`. Performs no I/O.
+    pub fn new(url: &str) -> Result<Self> {
+        Self::builder(url).build()
+    }
+
+    pub fn builder(url: impl Into<String>) -> ClientBuilder {
+        ClientBuilder { url: url.into(), api_key: None, timeout: Duration::from_secs(30) }
     }
 
     /// Succeeds when the server answers.
-    pub fn health(&self) -> Result<()> {
-        self.send::<serde_json::Value>("GET", "/health", None::<&()>).map(drop)
+    pub fn health(&self) -> Request<()> {
+        Request::new(self, "GET", "/health".into(), Ok(String::new()), |_| Some(()))
     }
 
     /// Creates a collection, or returns the existing one of that name.
-    pub fn create_collection(
-        &self,
-        name: &str,
-        dimension: u32,
-        metric: Metric,
-    ) -> Result<Collection> {
-        #[derive(Serialize)]
-        struct Body {
-            dimension: u32,
-            metric: Metric,
-        }
-        let collection = self.collection(name);
-        collection.call("PUT", "", Some(&Body { dimension, metric }))?;
-        Ok(collection)
+    pub fn create_collection(&self, name: &str, dimension: u32) -> CreateCollection {
+        CreateCollection { collection: self.collection(name), dimension, metric: Metric::Cosine }
     }
 
     /// A handle; performs no I/O.
     pub fn collection(&self, name: &str) -> Collection {
-        Collection {
-            client: self.clone(),
-            path: format!("/v1/collections/{}", escape(name)),
-        }
+        Collection { client: self.clone(), path: format!("/v1/collections/{}", escape(name)) }
+    }
+}
+
+type BoxFuture<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
+
+/// An operation that has not been sent yet. Call [`send`](Request::send) or
+/// `.await` it.
+#[must_use = "a request does nothing until it is sent or awaited"]
+pub struct Request<T> {
+    client: Client,
+    method: &'static str,
+    path: String,
+    body: Result<String>,
+    parse: fn(&Json) -> Option<T>,
+    missing: Option<fn() -> T>,
+}
+
+impl<T> Request<T> {
+    fn new(
+        client: &Client,
+        method: &'static str,
+        path: String,
+        body: Result<String>,
+        parse: fn(&Json) -> Option<T>,
+    ) -> Self {
+        Self { client: client.clone(), method, path, body, parse, missing: None }
+    }
+
+    /// Sends the request and blocks until it is answered.
+    pub fn send(self) -> Result<T> {
+        let answer = self.client.http.call(self.method, &self.path, self.body?.as_bytes());
+        let text = match (answer, self.missing) {
+            (Err(Error::Server { status: 404, .. }), Some(missing)) => return Ok(missing()),
+            (answer, _) => answer?,
+        };
+        json::parse(&text).as_ref().and_then(self.parse).ok_or_else(|| {
+            let e = std::io::Error::new(std::io::ErrorKind::InvalidData, "unexpected answer");
+            Error::Transport(e)
+        })
+    }
+}
+
+/// The request runs on a background thread, so it needs no particular runtime.
+/// It is sent on the first poll, and completes even if the future is dropped
+/// after that.
+impl<T: Send + 'static> IntoFuture for Request<T> {
+    type Output = Result<T>;
+    type IntoFuture = BoxFuture<T>;
+
+    fn into_future(self) -> BoxFuture<T> {
+        Box::pin(task::Task::new(move || self.send()))
+    }
+}
+
+/// From [`Client::create_collection`].
+#[must_use = "a request does nothing until it is sent or awaited"]
+pub struct CreateCollection {
+    collection: Collection,
+    dimension: u32,
+    metric: Metric,
+}
+
+impl CreateCollection {
+    /// Default [`Metric::Cosine`].
+    pub fn metric(mut self, metric: Metric) -> Self {
+        self.metric = metric;
+        self
+    }
+
+    pub fn send(self) -> Result<Collection> {
+        let metric = match self.metric {
+            Metric::Cosine => "cosine",
+            Metric::L2 => "l2",
+            Metric::Dot => "dot",
+        };
+        let body = format!("{{\"dimension\":{},\"metric\":\"{metric}\"}}", self.dimension);
+        self.collection.request("PUT", "", Ok(body), |_| Some(())).send()?;
+        Ok(self.collection)
+    }
+}
+
+impl IntoFuture for CreateCollection {
+    type Output = Result<Collection>;
+    type IntoFuture = BoxFuture<Collection>;
+
+    fn into_future(self) -> BoxFuture<Collection> {
+        Box::pin(task::Task::new(move || self.send()))
     }
 }
 
@@ -203,66 +318,139 @@ pub struct Collection {
 }
 
 impl Collection {
-    fn call(&self, method: &str, tail: &str, body: Option<&impl Serialize>) -> Result<()> {
-        self.client
-            .send::<serde_json::Value>(method, &format!("{}{tail}", self.path), body)
-            .map(drop)
+    fn request<T>(
+        &self,
+        method: &'static str,
+        tail: &str,
+        body: Result<String>,
+        parse: fn(&Json) -> Option<T>,
+    ) -> Request<T> {
+        Request::new(&self.client, method, format!("{}{tail}", self.path), body, parse)
     }
 
     /// Inserts or replaces one document.
-    pub fn upsert(&self, document: &Document) -> Result<()> {
-        self.call("PUT", &format!("/docs/{}", escape(&document.id)), Some(document))
+    pub fn upsert(&self, document: &Document) -> Request<()> {
+        let mut body = String::new();
+        let written = document.write(&mut body).map(|()| body);
+        self.request("PUT", &format!("/docs/{}", escape(&document.id)), written, |_| Some(()))
     }
 
     /// Writes many documents in one request (server 1.2.0 or newer). Limited
     /// to 16 MiB and 10,000 documents with distinct ids.
-    pub fn upsert_batch(&self, documents: &[Document]) -> Result<()> {
-        #[derive(Serialize)]
-        struct Body<'a> {
-            docs: &'a [Document],
-        }
-        self.call("POST", "/docs", Some(&Body { docs: documents }))
+    pub fn upsert_all<'a>(&self, documents: impl IntoIterator<Item = &'a Document>) -> Request<()> {
+        let write = || {
+            let mut body = String::from("{\"docs\":[");
+            for (i, document) in documents.into_iter().enumerate() {
+                if i > 0 {
+                    body.push(',');
+                }
+                document.write(&mut body)?;
+            }
+            body.push_str("]}");
+            Ok(body)
+        };
+        self.request("POST", "/docs", write(), |_| Some(()))
     }
 
     /// The document, or `None` if there is none.
-    pub fn get(&self, id: &str) -> Result<Option<Document>> {
-        let path = format!("{}/docs/{}", self.path, escape(id));
-        match self.client.send("GET", &path, None::<&()>) {
-            Ok(document) => Ok(Some(document)),
-            Err(e) if e.is_not_found() => Ok(None),
-            Err(e) => Err(e),
-        }
+    pub fn get(&self, id: &str) -> Request<Option<Document>> {
+        let path = format!("/docs/{}", escape(id));
+        let mut request =
+            self.request("GET", &path, Ok(String::new()), |json| Document::read(json).map(Some));
+        request.missing = Some(|| None);
+        request
     }
 
-    pub fn delete(&self, id: &str) -> Result<()> {
-        self.call("DELETE", &format!("/docs/{}", escape(id)), None::<&()>)
+    pub fn delete(&self, id: &str) -> Request<()> {
+        self.request("DELETE", &format!("/docs/{}", escape(id)), Ok(String::new()), |_| Some(()))
     }
 
-    /// The nearest documents, best first.
-    pub fn search(&self, vector: &[f32], options: &SearchOptions) -> Result<Vec<Hit>> {
-        #[derive(Serialize)]
-        struct Body<'a> {
-            vector: &'a [f32],
-            #[serde(flatten)]
-            options: &'a SearchOptions,
+    /// Starts a search for the nearest documents.
+    pub fn search(&self, vector: impl Into<Vec<f32>>) -> Search {
+        Search {
+            collection: self.clone(),
+            vector: vector.into(),
+            top_k: 10,
+            ef_search: None,
+            tags: Vec::new(),
         }
-        #[derive(Deserialize)]
-        struct Answer {
-            hits: Vec<Hit>,
-        }
-        let path = format!("{}/search", self.path);
-        let answer: Answer = self.client.send("POST", &path, Some(&Body { vector, options }))?;
-        Ok(answer.hits)
     }
 
     /// Seals recent writes and waits for their index.
-    pub fn flush(&self) -> Result<()> {
-        self.call("POST", "/flush", None::<&()>)
+    pub fn flush(&self) -> Request<()> {
+        self.request("POST", "/flush", Ok(String::new()), |_| Some(()))
     }
 
     /// Deletes the collection and its data.
-    pub fn delete_collection(self) -> Result<()> {
-        self.call("DELETE", "", None::<&()>)
+    pub fn delete_collection(&self) -> Request<()> {
+        self.request("DELETE", "", Ok(String::new()), |_| Some(()))
+    }
+}
+
+/// A search that has not been sent yet, from [`Collection::search`]. Clone it
+/// to send it more than once.
+#[derive(Debug, Clone)]
+#[must_use = "a search does nothing until it is sent or awaited"]
+pub struct Search {
+    collection: Collection,
+    vector: Vec<f32>,
+    top_k: u32,
+    ef_search: Option<u32>,
+    tags: Vec<String>,
+}
+
+impl Search {
+    /// How many documents to return. Default 10.
+    pub fn top_k(mut self, count: u32) -> Self {
+        self.top_k = count;
+        self
+    }
+
+    /// Higher finds more of the true neighbours and takes longer.
+    pub fn ef_search(mut self, ef: u32) -> Self {
+        self.ef_search = Some(ef);
+        self
+    }
+
+    /// Only documents with this tag, and all others given.
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tags.push(tag.into());
+        self
+    }
+
+    fn body(&self) -> Result<String> {
+        let mut body = String::from("{\"vector\":");
+        json::floats(&mut body, &self.vector)?;
+        body.push_str(&format!(",\"top_k\":{}", self.top_k));
+        if let Some(ef) = self.ef_search {
+            body.push_str(&format!(",\"ef_search\":{ef}"));
+        }
+        if !self.tags.is_empty() {
+            body.push_str(",\"tags\":");
+            json::strings(&mut body, &self.tags);
+        }
+        body.push('}');
+        Ok(body)
+    }
+
+    /// The nearest documents, best first.
+    pub fn send(self) -> Result<Vec<Hit>> {
+        let request = self.collection.request("POST", "/search", self.body(), |json| {
+            let hit = |h: &Json| {
+                Some(Hit { id: h.get("id")?.str()?.to_string(), score: h.get("score")?.number()? })
+            };
+            json.get("hits")?.items()?.iter().map(hit).collect::<Option<Vec<_>>>()
+        });
+        request.send()
+    }
+}
+
+impl IntoFuture for Search {
+    type Output = Result<Vec<Hit>>;
+    type IntoFuture = BoxFuture<Vec<Hit>>;
+
+    fn into_future(self) -> BoxFuture<Vec<Hit>> {
+        Box::pin(task::Task::new(move || self.send()))
     }
 }
 

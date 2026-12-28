@@ -1,0 +1,57 @@
+# Aster C++ client
+
+C++ client for the [Aster](https://github.com/cenkcorapci/Aster) vector database. No dependencies, unless you turn on HTTPS.
+
+C++20 on Linux and macOS. The client is one header,
+[`aster_client.h`](https://github.com/cenkcorapci/Aster/blob/main/clients/cpp/aster_client.h): copy it into your project, or
+use CMake:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(aster GIT_REPOSITORY https://github.com/cenkcorapci/Aster
+                     GIT_TAG v1.4.0 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
+FetchContent_MakeAvailable(aster)
+target_link_libraries(app PRIVATE aster::client)
+```
+
+```cpp
+#include "aster_client.h"
+
+using namespace aster::client;
+
+Client aster = Client::Builder().Url("http://127.0.0.1:8080").Build();
+Collection products = aster.NewCollection("products").Dimension(3).Metric("cosine").Create();
+
+products.Upsert(
+    Document::Builder("sku-1").Vector({0.1f, 0.2f, 0.3f}).Tag("sale").Metadata("Lamp").Build());
+
+for (const Hit& hit : products.Query({0.1f, 0.2f, 0.3f}).TopK(5).Tag("sale").Run())
+  std::cout << hit.id << ' ' << hit.score << '\n';
+```
+
+Every operation has an `Async` twin that returns a `std::future`:
+
+```cpp
+std::future<std::vector<Hit>> hits = products.Query(vector).TopK(5).RunAsync();
+```
+
+C++ has no TLS, so `https://` URLs need OpenSSL: set `ASTER_CLIENT_TLS=ON` in
+CMake, or define `ASTER_CLIENT_TLS` and link `-lssl -lcrypto`. In Bazel the
+target is `//clients/cpp:aster_client`.
+
+## API key and errors
+
+Pass a key with `.ApiKey("...")` on the builder. Failures are `aster::client::Error` with the HTTP status.
+
+More: [client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md).
+
+## Tests
+
+From a checkout of the repository, against a real server:
+
+```bash
+bazel build //aster/cli:aster
+bazel test //clients/cpp:aster_client_test
+```
+
+License: AGPL-3.0-or-later.

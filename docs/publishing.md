@@ -19,7 +19,7 @@ has the version is left alone. So after adding a secret, run the workflow again
 from the Actions tab with the existing tag.
 
 **Names.** Maven Central accepts the group `dev.asterdb` once a DNS TXT record on
-`asterdb.dev` proves ownership. The npm scope is the organization `asterdb`.
+`asterdb.dev` proves ownership. The npm scope is the user or organization `asterdb`.
 
 **Setting the secrets.** Keep `NAME=value` lines in `KEYS_NEEDED.md` in the
 repository root. The file is gitignored. For the signing key, give the path of

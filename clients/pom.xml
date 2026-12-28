@@ -66,7 +66,11 @@
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>flatten-maven-plugin</artifactId>
         <version>1.6.0</version>
-        <configuration><flattenMode>ossrh</flattenMode></configuration>
+        <configuration>
+          <flattenMode>ossrh</flattenMode>
+          <!-- Two POMs share a directory in scala/. -->
+          <outputDirectory>${project.build.directory}</outputDirectory>
+        </configuration>
         <executions>
           <execution>
             <phase>process-resources</phase>

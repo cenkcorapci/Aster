@@ -1,6 +1,7 @@
 # Aster client libraries
 
-One client per language, all over the HTTP JSON API of `aster serve`. Examples:
+One client per language, all over the HTTP JSON API of `aster serve` and without
+third-party dependencies. Examples:
 [client tutorial](../docs/tutorials/client-libraries.md).
 
 | Directory | Package | Registry |
@@ -9,14 +10,16 @@ One client per language, all over the HTTP JSON API of `aster serve`. Examples:
 | `rust/` | `aster-client` | crates.io |
 | `javascript/` | `@asterdb/client` | npm |
 | `java/` | `dev.asterdb:aster-client` | Maven Central |
-| `scala/` | `dev.asterdb:aster-client-scala_2.13` | Maven Central |
+| `scala/` | `dev.asterdb:aster-client-{scala,cats,zio}_{2.13,3}` | Maven Central |
 | `go/` | `github.com/cenkcorapci/Aster/clients/go` | Git tag `clients/go/vX.Y.Z` |
-| `cpp/` | `//clients/cpp:aster_client` | none; build with Bazel |
+| `cpp/` | `aster_client.h` | none; one header, or CMake or Bazel |
 
 All share the version of the server. A `vX.Y.Z` tag publishes them; see
 [publishing](../docs/publishing.md).
 
-## Test
+## Integration tests
+
+Each client has tests that run against real servers, with and without an API key.
 
 ```bash
 bazel build //aster/cli:aster

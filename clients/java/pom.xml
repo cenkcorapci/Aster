@@ -8,15 +8,7 @@
   </parent>
   <artifactId>aster-client</artifactId>
   <name>Aster Java client</name>
-  <description>Java client for the Aster vector database</description>
-
-  <dependencies>
-    <dependency>
-      <groupId>com.google.code.gson</groupId>
-      <artifactId>gson</artifactId>
-      <version>2.11.0</version>
-    </dependency>
-  </dependencies>
+  <description>Java client for the Aster vector database, without dependencies</description>
 
   <build>
     <plugins>

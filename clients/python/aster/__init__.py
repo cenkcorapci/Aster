@@ -1,22 +1,36 @@
-"""Aster Python client (HTTP JSON transport against ``aster serve``)."""
+"""Client for the Aster vector database."""
+
+from importlib import metadata as _metadata
 
 from aster.client import (
     AsterConnectionError,
     AsterError,
     Client,
+    ClientBuilder,
     Collection,
+    CollectionBuilder,
     Document,
+    DocumentBuilder,
     Hit,
     NotFoundError,
+    Query,
 )
 
 __all__ = [
     "AsterConnectionError",
     "AsterError",
     "Client",
+    "ClientBuilder",
     "Collection",
+    "CollectionBuilder",
     "Document",
+    "DocumentBuilder",
     "Hit",
     "NotFoundError",
+    "Query",
 ]
-__version__ = "0.2.0"
+
+try:
+    __version__ = _metadata.version("aster-client")
+except _metadata.PackageNotFoundError:  # used from a checkout
+    __version__ = "0+unknown"
