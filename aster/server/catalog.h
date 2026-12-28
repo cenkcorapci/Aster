@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "aster/core/features.h"
@@ -104,6 +105,8 @@ class Catalog {
   std::optional<CollectionInfo> GetCollection(const std::string& name) const;
 
   Status Upsert(const std::string& collection, Row row);
+  // One WAL write for all rows; see Db::UpsertBatch for partial failures.
+  Status UpsertBatch(const std::string& collection, std::vector<Row> rows);
   Status Delete(const std::string& collection, const RowId& id,
                 Timestamp timestamp);
   Result<std::optional<Row>> Get(const std::string& collection,
@@ -131,6 +134,9 @@ class Catalog {
   mutable std::mutex mu_;
   std::unordered_map<std::string, CollectionInfo> infos_;
   std::unordered_map<std::string, std::shared_ptr<Db>> dbs_;
+  // Dropped collections whose files are still being removed. Their names
+  // cannot be reused yet: a new Db would share the directory with the old one.
+  std::unordered_set<std::string> dropping_;
   mutable UsageStats usage_;
 };
 

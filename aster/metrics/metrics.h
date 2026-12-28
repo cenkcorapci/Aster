@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -87,6 +88,9 @@ class MetricsRegistry {
 
   void RegisterDefaults();
 
+  // Guards the maps, not the metrics: entries are atomic and never removed,
+  // so references handed out stay valid without it.
+  mutable std::mutex mu_;
   std::map<std::string, std::unique_ptr<::aster::Counter>> counters_;
   std::map<std::string, std::unique_ptr<::aster::Gauge>> gauges_;
   std::map<std::string, std::unique_ptr<::aster::Histogram>> histograms_;

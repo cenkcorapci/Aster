@@ -3,13 +3,22 @@
 #include <arpa/inet.h>
 #include <csignal>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <exception>
 #include <sstream>
+#include <string_view>
+#include <system_error>
+#include <unordered_set>
 #include <vector>
 
 #include "aster/metrics/metrics.h"
@@ -22,6 +31,8 @@ constexpr size_t kMaxHeaderBytes = 64 * 1024;
 constexpr size_t kMaxBodyBytes = 16 * 1024 * 1024;  // 16 MiB JSON body cap
 constexpr uint32_t kMaxTopK = 1000;
 constexpr size_t kMaxDocIdLen = 512;
+constexpr size_t kMaxBatchDocs = 10'000;
+constexpr int kSocketTimeoutSec = 30;  // one recv or send without progress
 
 bool ConstantTimeEqual(const std::string& a, const std::string& b) {
   // Length leak is acceptable for API keys; avoid early-exit on content.
@@ -72,6 +83,9 @@ HttpResponse FromStatus(const Status& st) {
     case StatusCode::kResourceExhausted:
       code = 429;
       break;
+    case StatusCode::kUnavailable:
+      code = 503;
+      break;
     default:
       code = 500;
       break;
@@ -90,6 +104,28 @@ std::string QueryParam(const std::string& query, const char* key) {
     i = amp + 1;
   }
   return {};
+}
+
+Timestamp NowMicros() {
+  return static_cast<Timestamp>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count());
+}
+
+// Reads vector, tags, metadata and timestamp (default: `now`) of a document.
+// False when the vector is missing or malformed.
+bool ParseDocument(const std::string& body, Timestamp now, Row* row) {
+  auto vec = json::GetFloatArray(body, "vector");
+  if (!vec) return false;
+  row->vector = std::move(*vec);
+  if (auto tags = json::GetStringArray(body, "tags")) {
+    row->tags.insert(tags->begin(), tags->end());
+  }
+  if (auto meta = json::GetString(body, "metadata")) row->metadata = *meta;
+  const auto ts = json::GetInt(body, "timestamp");
+  row->timestamp = ts ? static_cast<Timestamp>(*ts) : now;
+  return true;
 }
 
 // Decodes %XX escapes (invalid escapes are kept verbatim). '+' is left as-is
@@ -145,6 +181,148 @@ void WakeListenSocket(const std::string& host, uint16_t port) {
     ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
   }
   ::close(fd);
+}
+
+bool SendAll(int fd, std::string_view bytes) {
+  while (!bytes.empty()) {
+    const ssize_t n = ::send(fd, bytes.data(), bytes.size(), 0);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return false;
+    bytes.remove_prefix(static_cast<size_t>(n));
+  }
+  return true;
+}
+
+// Appends what the socket has to *in. False on EOF, timeout or error.
+bool ReceiveSome(int fd, std::string* in) {
+  char buf[16 * 1024];
+  for (;;) {
+    const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return false;
+    in->append(buf, static_cast<size_t>(n));
+    return true;
+  }
+}
+
+std::string Lower(std::string_view s) {
+  std::string out(s);
+  for (char& c : out) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  return out;
+}
+
+struct RequestHead {
+  HttpRequest request;  // without the body
+  size_t body_bytes = 0;
+  bool keep_alive = true;
+  bool expects_continue = false;
+  bool has_transfer_encoding = false;
+};
+
+// Parses the request line and headers, without the final blank line. False if
+// they are malformed or over a limit.
+bool ParseHead(std::string_view text, RequestHead* head) {
+  const auto next_line = [&text] {
+    const size_t end = text.find("\r\n");
+    const std::string_view line = text.substr(0, end);
+    text.remove_prefix(end == std::string_view::npos ? text.size() : end + 2);
+    return line;
+  };
+
+  HttpRequest& req = head->request;
+  std::string_view line = next_line();
+  const size_t method_end = line.find(' ');
+  if (method_end == std::string_view::npos) return false;
+  req.method = line.substr(0, method_end);
+  line.remove_prefix(method_end + 1);
+  const size_t target_end = line.find(' ');
+  const std::string_view target = line.substr(0, target_end);
+  if (target.empty() || target.size() > 2048) return false;
+  const size_t q = target.find('?');
+  req.path = target.substr(0, q);
+  if (q != std::string_view::npos) req.query = target.substr(q + 1);
+  head->keep_alive = target_end != std::string_view::npos &&
+                     line.substr(target_end + 1) == "HTTP/1.1";
+
+  bool saw_length = false;
+  while (!text.empty()) {
+    line = next_line();
+    const size_t colon = line.find(':');
+    if (colon == std::string_view::npos) continue;
+    const std::string key = Lower(line.substr(0, colon));
+    std::string_view val = line.substr(colon + 1);
+    while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) {
+      val.remove_prefix(1);
+    }
+    while (!val.empty() && (val.back() == ' ' || val.back() == '\t')) {
+      val.remove_suffix(1);
+    }
+    if (key == "content-length") {
+      if (val.empty() || val.size() > 10) return false;
+      size_t want = 0;
+      for (char c : val) {
+        if (c < '0' || c > '9') return false;
+        want = want * 10 + static_cast<size_t>(c - '0');
+      }
+      if (want > kMaxBodyBytes) return false;
+      // Two lengths would leave it open where the next request starts.
+      if (saw_length && want != head->body_bytes) return false;
+      saw_length = true;
+      head->body_bytes = want;
+    } else if (key == "transfer-encoding") {
+      head->has_transfer_encoding = true;
+    } else if (key == "connection") {
+      const std::string options = Lower(val);
+      if (options.find("close") != std::string::npos) {
+        head->keep_alive = false;
+      } else if (options.find("keep-alive") != std::string::npos) {
+        head->keep_alive = true;
+      }
+    } else if (key == "expect") {
+      head->expects_continue = Lower(val) == "100-continue";
+    } else if (key == "x-api-key") {
+      if (val.size() > 512) return false;
+      req.api_key = val;
+    } else if (key == "authorization" && val.starts_with("Bearer ")) {
+      if (val.size() > 512 + 7) return false;
+      req.api_key = val.substr(7);
+    }
+  }
+  return true;
+}
+
+const char* ReasonPhrase(int status) {
+  switch (status) {
+    case 200: return "OK";
+    case 201: return "Created";
+    case 400: return "Bad Request";
+    case 401: return "Unauthorized";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    case 411: return "Length Required";
+    case 429: return "Too Many Requests";
+    case 503: return "Service Unavailable";
+    default: return "Error";
+  }
+}
+
+bool SendResponse(int fd, const HttpResponse& resp, bool keep_alive) {
+  std::string out;
+  out.reserve(resp.body.size() + 160);
+  out += "HTTP/1.1 ";
+  out += std::to_string(resp.status);
+  out += ' ';
+  out += ReasonPhrase(resp.status);
+  out += "\r\nContent-Type: ";
+  out += resp.content_type;
+  out += "\r\nContent-Length: ";
+  out += std::to_string(resp.body.size());
+  out += keep_alive ? "\r\nConnection: keep-alive\r\n\r\n"
+                    : "\r\nConnection: close\r\n\r\n";
+  out += resp.body;
+  return SendAll(fd, out);
 }
 
 }  // namespace
@@ -343,7 +521,7 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
     return JsonStatus(405, "method not allowed");
   }
 
-  // /v1/collections/{name}/flush|compact|search|stats
+  // /v1/collections/{name}/docs|flush|compact|search|stats
   if (parts.size() == 4 && parts[0] == "v1" && parts[1] == "collections") {
     const std::string& name = parts[2];
     const std::string& action = parts[3];
@@ -360,6 +538,39 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
          << ",\"write_memory_bytes\":" << stats->write_memory_bytes
          << ",\"compaction_backlog\":" << stats->compaction_backlog << "}";
       return {200, "application/json", os.str()};
+    }
+    if (action == "docs" && req.method == "POST") {
+      const auto docs = json::GetObjectArray(req.body, "docs");
+      if (!docs) return JsonStatus(400, "docs must be an array of objects");
+      if (docs->size() > kMaxBatchDocs) {
+        return JsonStatus(400, "too many docs in one batch");
+      }
+      const Timestamp now = NowMicros();
+      std::vector<Row> rows;
+      rows.reserve(docs->size());
+      std::unordered_set<std::string> ids;
+      for (size_t i = 0; i < docs->size(); ++i) {
+        const auto fail = [i](const char* what) {
+          return JsonStatus(400, "docs[" + std::to_string(i) + "]: " + what);
+        };
+        Row row;
+        if (auto id = json::GetString((*docs)[i], "id")) row.id = std::move(*id);
+        if (!ValidDocId(row.id)) return fail("invalid document id");
+        if (!ids.insert(row.id).second) return fail("duplicate document id");
+        if (!ParseDocument((*docs)[i], now, &row)) return fail("vector required");
+        rows.push_back(std::move(row));
+      }
+      const size_t n = rows.size();
+      const auto t0 = std::chrono::steady_clock::now();
+      const auto st = catalog_->UpsertBatch(name, std::move(rows));
+      const auto ms = std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - t0)
+                          .count();
+      MetricsRegistry::Instance().Histogram("write_latency_ms").Observe(ms);
+      if (!st.ok()) return FromStatus(st);
+      MetricsRegistry::Instance().Counter("upserts_total").Inc(n);
+      return {200, "application/json",
+              "{\"status\":\"ok\",\"upserted\":" + std::to_string(n) + "}"};
     }
     if (action == "flush" && req.method == "POST") {
       const auto t0 = std::chrono::steady_clock::now();
@@ -462,22 +673,8 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
     if (req.method == "PUT") {
       Row row;
       row.id = id;
-      auto vec = json::GetFloatArray(req.body, "vector");
-      if (!vec) return JsonStatus(400, "vector required");
-      row.vector = std::move(*vec);
-      if (auto tags = json::GetStringArray(req.body, "tags")) {
-        row.tags.insert(tags->begin(), tags->end());
-      }
-      if (auto meta = json::GetString(req.body, "metadata")) {
-        row.metadata = *meta;
-      }
-      if (auto ts = json::GetInt(req.body, "timestamp")) {
-        row.timestamp = static_cast<Timestamp>(*ts);
-      } else {
-        row.timestamp = static_cast<Timestamp>(
-            std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::system_clock::now().time_since_epoch())
-                .count());
+      if (!ParseDocument(req.body, NowMicros(), &row)) {
+        return JsonStatus(400, "vector required");
       }
       const auto t0 = std::chrono::steady_clock::now();
       auto st = catalog_->Upsert(name, std::move(row));
@@ -552,7 +749,7 @@ Status HttpServer::Listen() {
     listen_fd_ = -1;
     return Status::IoError("bind failed");
   }
-  if (::listen(listen_fd_, 64) < 0) {
+  if (::listen(listen_fd_, 512) < 0) {
     ::close(listen_fd_);
     listen_fd_ = -1;
     return Status::IoError("listen failed");
@@ -576,132 +773,115 @@ void HttpServer::Stop() {
   WakeListenSocket(options_.host, bound_port_);
 }
 
-void HttpServer::HandleClient(int fd) {
-  std::string raw;
-  char buf[4096];
-  while (raw.find("\r\n\r\n") == std::string::npos) {
-    const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
-    if (n <= 0) {
-      ::close(fd);
-      return;
-    }
-    raw.append(buf, static_cast<size_t>(n));
-    if (raw.size() > kMaxHeaderBytes) {
-      ::close(fd);
-      return;
-    }
-  }
-  const size_t hdr_end = raw.find("\r\n\r\n");
-  const std::string headers = raw.substr(0, hdr_end);
-  std::string body = raw.substr(hdr_end + 4);
+bool HttpServer::Crowded() const {
+  std::lock_guard lock(mu_);
+  return !waiting_.empty() && workers_.size() >= options_.max_connections;
+}
 
-  HttpRequest req;
-  {
-    std::istringstream hs(headers);
-    std::string line;
-    if (!std::getline(hs, line)) {
-      ::close(fd);
+// Waits for the first byte of the next request.
+bool HttpServer::WaitForRequest(int fd) const {
+  constexpr int kSliceMs = 250;
+  for (int waited = 0; waited < options_.idle_timeout_ms; waited += kSliceMs) {
+    pollfd p{fd, POLLIN, 0};
+    const int n = ::poll(&p, 1, kSliceMs);
+    if (n > 0) return true;
+    if (n < 0 && errno != EINTR) return false;
+    if (stop_.load() || Crowded()) return false;
+  }
+  return false;
+}
+
+void HttpServer::HandleClient(int fd) {
+  const int yes = 1;
+  ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
+  timeval timeout{};
+  timeout.tv_sec = kSocketTimeoutSec;
+  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+  ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+
+  std::string in;  // received but not consumed; may hold pipelined requests
+  while (!stop_.load()) {
+    if (in.empty() && !WaitForRequest(fd)) return;
+
+    size_t head_end;
+    size_t scanned = 0;
+    while ((head_end = in.find("\r\n\r\n", scanned)) == std::string::npos) {
+      if (in.size() > kMaxHeaderBytes) return;
+      scanned = in.size() < 3 ? 0 : in.size() - 3;
+      if (!ReceiveSome(fd, &in)) return;
+    }
+    RequestHead head;
+    if (!ParseHead(std::string_view(in).substr(0, head_end), &head)) return;
+    if (head.has_transfer_encoding) {
+      SendResponse(fd, JsonStatus(411, "Content-Length required"), false);
       return;
     }
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-    std::istringstream rl(line);
-    rl >> req.method;
-    std::string target;
-    rl >> target;
-    if (target.size() > 2048) {
-      ::close(fd);
-      return;
-    }
-    const size_t q = target.find('?');
-    if (q == std::string::npos) {
-      req.path = target;
-    } else {
-      req.path = target.substr(0, q);
-      req.query = target.substr(q + 1);
-    }
-    bool saw_length = false;
-    size_t want = 0;
-    while (std::getline(hs, line)) {
-      if (!line.empty() && line.back() == '\r') line.pop_back();
-      const auto colon = line.find(':');
-      if (colon == std::string::npos) continue;
-      std::string key = line.substr(0, colon);
-      std::string val = line.substr(colon + 1);
-      while (!val.empty() && val[0] == ' ') val.erase(val.begin());
-      for (char& c : key) c = static_cast<char>(std::tolower(c));
-      if (key == "content-length") {
-        // Reject non-digits / overflow before allocating.
-        if (val.empty() || val.size() > 10) {
-          ::close(fd);
-          return;
-        }
-        for (char c : val) {
-          if (c < '0' || c > '9') {
-            ::close(fd);
-            return;
-          }
-        }
-        want = static_cast<size_t>(std::stoul(val));
-        if (want > kMaxBodyBytes) {
-          ::close(fd);
-          return;
-        }
-        saw_length = true;
-      } else if (key == "x-api-key") {
-        if (val.size() > 512) {
-          ::close(fd);
-          return;
-        }
-        req.api_key = val;
-      } else if (key == "authorization" && val.rfind("Bearer ", 0) == 0) {
-        req.api_key = val.substr(7);
-        if (req.api_key.size() > 512) {
-          ::close(fd);
-          return;
-        }
-      }
-    }
-    if (saw_length) {
-      while (body.size() < want) {
-        const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
-        if (n <= 0) break;
-        body.append(buf, static_cast<size_t>(n));
-        if (body.size() > kMaxBodyBytes) {
-          ::close(fd);
-          return;
-        }
-      }
-      if (body.size() > want) body.resize(want);
-      if (body.size() != want) {
-        ::close(fd);
+    const size_t body_begin = head_end + 4;
+    const size_t end = body_begin + head.body_bytes;
+    if (in.size() < end) {
+      if (head.expects_continue &&
+          !SendAll(fd, "HTTP/1.1 100 Continue\r\n\r\n")) {
         return;
       }
-    } else if (body.size() > kMaxBodyBytes) {
-      ::close(fd);
-      return;
+      in.reserve(end);
+      while (in.size() < end) {
+        if (!ReceiveSome(fd, &in)) return;
+      }
+    }
+    if (in.size() == end) {  // the usual case: no copy
+      in.erase(0, body_begin);
+      head.request.body = std::move(in);
+      in = std::string();
+    } else {
+      head.request.body = in.substr(body_begin, head.body_bytes);
+      in.erase(0, end);
+    }
+
+    HttpResponse resp;
+    try {
+      resp = handler_.Handle(head.request);
+    } catch (const std::exception& e) {
+      resp = JsonStatus(500, e.what());
+    }
+    const bool keep = head.keep_alive && !stop_.load() && !Crowded();
+    if (!SendResponse(fd, resp, keep) || !keep) return;
+  }
+}
+
+void HttpServer::Work() {
+  std::unique_lock lock(mu_);
+  for (;;) {
+    ++idle_workers_;
+    work_ready_.wait(lock, [&] { return !waiting_.empty() || stop_.load(); });
+    --idle_workers_;
+    if (waiting_.empty()) return;
+    const int fd = waiting_.front();
+    waiting_.pop_front();
+    open_.insert(fd);
+    lock.unlock();
+    HandleClient(fd);
+    lock.lock();
+    open_.erase(fd);  // before close(): the number may be reused at once
+    ::close(fd);
+  }
+}
+
+void HttpServer::Dispatch(int fd) {
+  std::lock_guard lock(mu_);
+  waiting_.push_back(fd);
+  if (idle_workers_ < waiting_.size() &&
+      workers_.size() < std::max<size_t>(1, options_.max_connections)) {
+    try {
+      workers_.emplace_back([this] { Work(); });
+    } catch (const std::system_error&) {
+      // Out of threads: existing workers get to it. Without any, refuse.
+      if (workers_.empty()) {
+        waiting_.pop_back();
+        ::close(fd);
+      }
     }
   }
-  req.body = std::move(body);
-
-  const HttpResponse resp = handler_.Handle(req);
-  std::ostringstream out;
-  out << "HTTP/1.1 " << resp.status;
-  if (resp.status == 200) out << " OK";
-  else if (resp.status == 201) out << " Created";
-  else if (resp.status == 400) out << " Bad Request";
-  else if (resp.status == 401) out << " Unauthorized";
-  else if (resp.status == 404) out << " Not Found";
-  else if (resp.status == 405) out << " Method Not Allowed";
-  else if (resp.status == 429) out << " Too Many Requests";
-  else out << " Error";
-  out << "\r\n"
-      << "Content-Type: " << resp.content_type << "\r\n"
-      << "Content-Length: " << resp.body.size() << "\r\n"
-      << "Connection: close\r\n\r\n"
-      << resp.body;
-  const std::string bytes = out.str();
-  ::send(fd, bytes.data(), bytes.size(), 0);
-  ::close(fd);
+  work_ready_.notify_one();
 }
 
 void HttpServer::Serve() {
@@ -710,14 +890,30 @@ void HttpServer::Serve() {
     const int fd = ::accept(listen_fd, nullptr, nullptr);
     if (fd < 0) {
       if (stop_.load()) break;
+      if (errno == EMFILE || errno == ENFILE || errno == ENOMEM) {
+        // Nothing to accept with until a connection closes; do not spin.
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
       continue;
     }
     if (stop_.load()) {
       ::close(fd);
       break;
     }
-    HandleClient(fd);
+    Dispatch(fd);
   }
+
+  std::vector<std::thread> workers;
+  {
+    std::lock_guard lock(mu_);
+    for (int fd : waiting_) ::close(fd);
+    waiting_.clear();
+    // Wakes workers blocked in recv(); responses can still be sent.
+    for (int fd : open_) ::shutdown(fd, SHUT_RD);
+    workers.swap(workers_);
+  }
+  work_ready_.notify_all();
+  for (std::thread& t : workers) t.join();
 }
 
 }  // namespace aster

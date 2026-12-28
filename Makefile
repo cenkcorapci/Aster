@@ -34,6 +34,17 @@
 #   make bench-vs-qdrant-smoke
 #   make bench-vs-qdrant-clean
 
+# Performance lab (docs/benchmarks/): exact ground truth, equal limits.
+#   make bench-smoke              # 5k vectors, Aster vs Qdrant, correctness only
+#   make bench-engine             # in-process: Aster, hnswlib, Faiss, USearch
+#   make bench-server             # HTTP services on 4 cores / 2 GiB
+#   make bench-single-core        # HTTP services on 1 core / 1 GiB
+#   make bench-lab-test           # offline harness tests
+#   make bench-docs               # regenerate tables and charts from results
+#   make bench-verify-docs        # fail if they are stale
+
+.PHONY: bench-lab-venv bench-lab-test bench-smoke bench-engine bench-server \
+	bench-single-core bench-report bench-docs bench-verify-docs
 .PHONY: help bench-local bench-minio bench-clean bench-test bench-vs-test install-test docker-image test \
 	bench-vs-milvus bench-vs-milvus-smoke bench-vs-milvus-clean \
 	bench-vs-qdrant bench-vs-qdrant-smoke bench-vs-qdrant-clean \
@@ -92,6 +103,14 @@ help:
 		'  make bench-vs-qdrant-smoke     tiny Aster vs Qdrant smoke' \
 		'  make bench-vs-qdrant-clean     delete kind cluster aster-vs-qdrant' \
 		'  make bench-vs-test             offline Milvus / Qdrant driver checks' \
+		'  make bench-smoke               perf lab: quick Aster vs Qdrant check' \
+		'  make bench-engine              perf lab: in-process ANN libraries' \
+		'  make bench-server              perf lab: HTTP services, 4 cores' \
+		'  make bench-single-core         perf lab: HTTP services, 1 core' \
+		'  make bench-report RUN_ID=<id>  perf lab: rebuild one report' \
+		'  make bench-docs                perf lab: regenerate docs from results' \
+		'  make bench-verify-docs         perf lab: fail on stale docs' \
+		'  make bench-lab-test            perf lab: offline harness tests' \
 		'  make install-test              offline one-line installer check' \
 		'  make docker-image              build BusyBox aster + aster-bench image' \
 		'  make test                      bazel test //aster/...' \
@@ -187,3 +206,38 @@ bench-vs-test:
 
 install-test:
 	./scripts/test-install.sh
+
+LAB_VENV ?= $(ROOT)/.cache/aster-lab-venv
+LAB := PYTHONPATH=$(ROOT)/benchmarks $(LAB_VENV)/bin/python -m aster_lab
+
+$(LAB_VENV)/.ready: benchmarks/requirements.txt
+	python3 -m venv $(LAB_VENV)
+	$(LAB_VENV)/bin/pip install -q -r benchmarks/requirements.txt
+	touch $@
+
+bench-lab-venv: $(LAB_VENV)/.ready
+
+bench-lab-test: bench-lab-venv
+	$(LAB_VENV)/bin/python -m pytest -q benchmarks/tests
+
+bench-smoke: bench-lab-venv docker-image
+	$(LAB) run benchmarks/manifests/smoke.json
+
+bench-engine: bench-lab-venv
+	bazel build -c opt //aster/bench:ann_raw_bench
+	$(LAB) run benchmarks/manifests/engine.json
+
+bench-server: bench-lab-venv docker-image
+	$(LAB) run benchmarks/manifests/service.json
+
+bench-single-core: bench-lab-venv docker-image
+	$(LAB) run benchmarks/manifests/single-core.json
+
+bench-report: bench-lab-venv
+	$(LAB) report bench-results/$(RUN_ID)
+
+bench-docs: bench-lab-venv
+	$(LAB) docs
+
+bench-verify-docs: bench-lab-venv
+	$(LAB) docs --check

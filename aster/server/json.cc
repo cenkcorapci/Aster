@@ -1,5 +1,6 @@
 #include "aster/server/json.h"
 
+#include <bit>
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
@@ -102,6 +103,77 @@ std::string ParseStringBody(const std::string& s, size_t* i) {
   return out;
 }
 
+// Parses the number at `p`, which must be inside a NUL-terminated buffer.
+// Returns the end, or `p` if there is none. Gives the same float as strtof,
+// which it defers to when it cannot prove its own rounding.
+const char* ParseFloat(const char* p, float* out) {
+  static constexpr double kPow10[] = {
+      1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+      1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+  const auto slow = [&] {
+    char* end = nullptr;
+    *out = std::strtof(p, &end);
+    return static_cast<const char*>(end);
+  };
+  const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+
+  const char* s = p;
+  const bool negative = *s == '-';
+  if (negative) ++s;
+  uint64_t mantissa = 0;
+  int digits = 0;  // significant ones; 19 always fit in 64 bits
+  int exponent = 0;
+  const char* const first = s;
+  for (; digit(*s); ++s) {
+    mantissa = mantissa * 10 + static_cast<uint64_t>(*s - '0');
+    if (mantissa != 0 && ++digits > 19) return slow();
+  }
+  if (s == first) return slow();
+  if (*s == '.') {
+    const char* const fraction = ++s;
+    for (; digit(*s); ++s) {
+      mantissa = mantissa * 10 + static_cast<uint64_t>(*s - '0');
+      if (mantissa != 0 && ++digits > 19) return slow();
+    }
+    exponent = -static_cast<int>(s - fraction);
+  }
+  if (*s == 'e' || *s == 'E') {
+    const char* e = s + 1;
+    const bool minus = *e == '-';
+    if (*e == '-' || *e == '+') ++e;
+    if (!digit(*e)) return slow();
+    int value = 0;
+    for (; digit(*e); ++e) {
+      if (value > 1000) return slow();
+      value = value * 10 + (*e - '0');
+    }
+    exponent += minus ? -value : value;
+    s = e;
+  }
+  // Anything strtof might read further ("0x1p3") is its business.
+  if (*s != ',' && *s != ']' && *s != '}' &&
+      !std::isspace(static_cast<unsigned char>(*s))) {
+    return slow();
+  }
+
+  double value = 0.0;
+  if (mantissa != 0) {
+    if (exponent < -22 || exponent > 22) return slow();
+    // Two roundings, so within two units in the last place of the exact value.
+    value = static_cast<double>(mantissa);
+    value = exponent < 0 ? value / kPow10[-exponent] : value * kPow10[exponent];
+    if (value < 1.2e-38 || value > 3.4e38) return slow();
+    // Rounding to float drops 29 bits. That is safe unless the exact value
+    // might lie on the other side of the midpoint between two floats.
+    constexpr uint64_t kHalf = uint64_t{1} << 28;
+    const uint64_t dropped =
+        std::bit_cast<uint64_t>(value) & ((uint64_t{1} << 29) - 1);
+    if (dropped - (kHalf - 4) <= 8) return slow();
+  }
+  *out = static_cast<float>(negative ? -value : value);
+  return s;
+}
+
 }  // namespace
 
 std::string Escape(const std::string& s) {
@@ -175,8 +247,8 @@ std::optional<std::vector<float>> GetFloatArray(const std::string& obj,
   while (i < obj.size()) {
     i = SkipWs(obj, i);
     if (i < obj.size() && obj[i] == ']') return out;
-    char* end = nullptr;
-    const float v = std::strtof(obj.c_str() + i, &end);
+    float v = 0.0f;
+    const char* const end = ParseFloat(obj.c_str() + i, &v);
     if (end == obj.c_str() + i) return std::nullopt;
     out.push_back(v);
     i = static_cast<size_t>(end - obj.c_str());
@@ -214,6 +286,44 @@ std::optional<std::vector<std::string>> GetStringArray(const std::string& obj,
     }
     if (i < obj.size() && obj[i] == ']') return out;
     return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+std::optional<std::vector<std::string>> GetObjectArray(const std::string& obj,
+                                                       const char* key) {
+  size_t i = 0;
+  if (!FindKey(obj, key, &i)) return std::nullopt;
+  if (i >= obj.size() || obj[i] != '[') return std::nullopt;
+  std::vector<std::string> out;
+  i = SkipWs(obj, i + 1);
+  if (i < obj.size() && obj[i] == ']') return out;
+  while (i < obj.size() && obj[i] == '{') {
+    const size_t begin = i;
+    size_t depth = 0;
+    bool in_string = false;
+    for (; i < obj.size(); ++i) {
+      const char c = obj[i];
+      if (in_string) {
+        if (c == '\\') {
+          ++i;
+        } else if (c == '"') {
+          in_string = false;
+        }
+      } else if (c == '"') {
+        in_string = true;
+      } else if (c == '{') {
+        ++depth;
+      } else if (c == '}' && --depth == 0) {
+        break;
+      }
+    }
+    if (i >= obj.size()) return std::nullopt;
+    out.push_back(obj.substr(begin, ++i - begin));
+    i = SkipWs(obj, i);
+    if (i < obj.size() && obj[i] == ']') return out;
+    if (i >= obj.size() || obj[i] != ',') return std::nullopt;
+    i = SkipWs(obj, i + 1);
   }
   return std::nullopt;
 }

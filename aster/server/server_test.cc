@@ -3,11 +3,15 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
-#include <sstream>
+#include <sys/time.h>
 
+#include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -836,6 +840,318 @@ TEST(HttpServer, RawSocketHandleClient) {
   keyed_server.Stop();
   th.join();
   th2.join();
+}
+
+// A client that keeps its connection open. Reads fail after five seconds.
+class PersistentClient {
+ public:
+  explicit PersistentClient(uint16_t port) {
+    fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    timeval timeout{};
+    timeout.tv_sec = 5;
+    ::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    ok_ = ::connect(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
+  }
+  ~PersistentClient() { ::close(fd_); }
+
+  bool ok() const { return ok_; }
+  void Send(const std::string& bytes) {
+    ASSERT_EQ(::send(fd_, bytes.data(), bytes.size(), 0),
+              static_cast<ssize_t>(bytes.size()));
+  }
+  // One whole response, headers included; empty at the end of the stream.
+  std::string Receive() {
+    for (;;) {
+      const size_t head = in_.find("\r\n\r\n");
+      if (head != std::string::npos) {
+        const size_t at = in_.find("Content-Length: ");
+        const size_t body =
+            at < head ? std::strtoul(in_.c_str() + at + 16, nullptr, 10) : 0;
+        const size_t end = head + 4 + body;
+        if (in_.size() >= end) {
+          const std::string out = in_.substr(0, end);
+          in_.erase(0, end);
+          return out;
+        }
+      }
+      char buf[4096];
+      const ssize_t n = ::recv(fd_, buf, sizeof(buf), 0);
+      if (n <= 0) return {};
+      in_.append(buf, static_cast<size_t>(n));
+    }
+  }
+
+ private:
+  int fd_ = -1;
+  bool ok_ = false;
+  std::string in_;
+};
+
+std::string Request(const std::string& method, const std::string& path,
+                    const std::string& body, const std::string& headers = "") {
+  return method + " " + path + " HTTP/1.1\r\n" + headers +
+         "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+}
+
+// A server on an ephemeral port over a fresh catalog.
+class LiveServer {
+ public:
+  explicit LiveServer(const char* name, size_t max_connections = 256) {
+    Catalog::Options opt;
+    opt.data_dir = TempDir(name);
+    opt.wal_sync = SyncPolicy::kNever;
+    catalog_ = std::move(Catalog::Open(opt).value());
+    HttpServer::Options hop;
+    hop.port = 0;
+    hop.max_connections = max_connections;
+    server_ = std::make_unique<HttpServer>(hop, ApiHandler(catalog_.get()));
+    EXPECT_TRUE(server_->Listen().ok());
+    thread_ = std::thread([this] { server_->Serve(); });
+  }
+  ~LiveServer() { Stop(); }
+  void Stop() {
+    if (!thread_.joinable()) return;
+    server_->Stop();
+    thread_.join();
+  }
+  uint16_t port() const { return server_->port(); }
+  Catalog& catalog() { return *catalog_; }
+
+ private:
+  std::unique_ptr<Catalog> catalog_;
+  std::unique_ptr<HttpServer> server_;
+  std::thread thread_;
+};
+
+TEST(HttpServer, KeepsConnectionsOpenAndAnswersPipelinedRequests) {
+  LiveServer server("aster_http_keepalive");
+  PersistentClient client(server.port());
+  ASSERT_TRUE(client.ok());
+  for (int i = 0; i < 3; ++i) {
+    client.Send(Request("GET", "/health", ""));
+    const std::string resp = client.Receive();
+    EXPECT_NE(resp.find("200 OK"), std::string::npos);
+    EXPECT_NE(resp.find("Connection: keep-alive"), std::string::npos);
+  }
+  client.Send(Request("PUT", "/v1/collections/p", R"({"dimension":2})") +
+              Request("GET", "/v1/collections/p", "") +
+              Request("GET", "/nope", ""));
+  EXPECT_NE(client.Receive().find("201 Created"), std::string::npos);
+  EXPECT_NE(client.Receive().find("\"dimension\":2"), std::string::npos);
+  EXPECT_NE(client.Receive().find("404 Not Found"), std::string::npos);
+
+  client.Send(Request("GET", "/health", "", "Connection: close\r\n"));
+  EXPECT_NE(client.Receive().find("Connection: close"), std::string::npos);
+  EXPECT_TRUE(client.Receive().empty());
+}
+
+TEST(HttpServer, ClosesConnectionsItCannotDelimit) {
+  LiveServer server("aster_http_framing");
+  {
+    PersistentClient client(server.port());
+    client.Send("GET /health HTTP/1.0\r\n\r\n");
+    EXPECT_NE(client.Receive().find("Connection: close"), std::string::npos);
+  }
+  {
+    PersistentClient client(server.port());
+    client.Send(
+        "POST /v1/collections/x/search HTTP/1.1\r\n"
+        "Transfer-Encoding: chunked\r\n\r\n");
+    EXPECT_NE(client.Receive().find("411 "), std::string::npos);
+    EXPECT_TRUE(client.Receive().empty());
+  }
+  {
+    PersistentClient client(server.port());
+    client.Send(
+        "GET /health HTTP/1.1\r\nContent-Length: 1\r\n"
+        "Content-Length: 2\r\n\r\nab");
+    EXPECT_TRUE(client.Receive().empty());
+  }
+  {
+    PersistentClient client(server.port());
+    client.Send(
+        "PUT /v1/collections/e HTTP/1.1\r\nExpect: 100-continue\r\n"
+        "Content-Length: 15\r\n\r\n");
+    EXPECT_NE(client.Receive().find("100 Continue"), std::string::npos);
+    client.Send(R"({"dimension":2})");
+    EXPECT_NE(client.Receive().find("201 Created"), std::string::npos);
+  }
+}
+
+TEST(HttpServer, IdleConnectionsBlockNeitherOthersNorStop) {
+  LiveServer server("aster_http_idle", /*max_connections=*/2);
+  PersistentClient a(server.port());
+  PersistentClient b(server.port());
+  a.Send(Request("GET", "/health", ""));
+  b.Send(Request("GET", "/health", ""));
+  EXPECT_FALSE(a.Receive().empty());
+  EXPECT_FALSE(b.Receive().empty());
+  // Both workers hold an idle connection; a third client still gets served.
+  PersistentClient c(server.port());
+  c.Send(Request("GET", "/health", ""));
+  EXPECT_FALSE(c.Receive().empty());
+
+  const auto t0 = std::chrono::steady_clock::now();
+  server.Stop();
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(3));
+}
+
+TEST(HttpServer, ServesConcurrentReadersAndBatchWriters) {
+  LiveServer server("aster_http_concurrent");
+  {
+    PersistentClient client(server.port());
+    client.Send(
+        Request("PUT", "/v1/collections/c", R"({"dimension":2,"metric":"l2"})"));
+    ASSERT_NE(client.Receive().find("201"), std::string::npos);
+  }
+  constexpr int kThreads = 6, kRounds = 40, kDocs = 5;
+  std::atomic<int> failures{0};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&, t] {
+      PersistentClient client(server.port());
+      for (int r = 0; r < kRounds; ++r) {
+        std::string docs;
+        for (int d = 0; d < kDocs; ++d) {
+          if (d) docs += ',';
+          docs += "{\"id\":\"" + std::to_string(t) + "-" + std::to_string(r) +
+                  "-" + std::to_string(d) + "\",\"vector\":[" +
+                  std::to_string(t) + "," + std::to_string(r) + "]}";
+        }
+        client.Send(Request("POST", "/v1/collections/c/docs",
+                            "{\"docs\":[" + docs + "]}"));
+        if (client.Receive().find("\"upserted\":5") == std::string::npos) {
+          ++failures;
+        }
+        // An acknowledged write is visible to the next request.
+        client.Send(Request("POST", "/v1/collections/c/search",
+                            "{\"vector\":[" + std::to_string(t) + "," +
+                                std::to_string(r) + "],\"top_k\":1}"));
+        const std::string want =
+            "\"id\":\"" + std::to_string(t) + "-" + std::to_string(r) + "-";
+        if (client.Receive().find(want) == std::string::npos) ++failures;
+        client.Send(Request("GET", "/metrics", ""));
+        if (client.Receive().find("aster_") == std::string::npos) ++failures;
+      }
+    });
+  }
+  for (auto& th : threads) th.join();
+  EXPECT_EQ(failures.load(), 0);
+  EXPECT_EQ(server.catalog().Usage().vectors_estimate,
+            size_t{kThreads * kRounds * kDocs});
+}
+
+TEST(HttpServer, DropAndRecreateWhileSearching) {
+  LiveServer server("aster_http_drop");
+  std::atomic<bool> stop{false};
+  std::atomic<int> server_errors{0};
+  std::vector<std::thread> readers;
+  for (int t = 0; t < 3; ++t) {
+    readers.emplace_back([&] {
+      PersistentClient client(server.port());
+      while (!stop.load()) {
+        client.Send(Request("POST", "/v1/collections/d/search",
+                            R"({"vector":[1,0],"top_k":1})"));
+        const std::string resp = client.Receive();
+        if (resp.empty() || resp.find(" 500 ") != std::string::npos) {
+          ++server_errors;
+        }
+      }
+    });
+  }
+  PersistentClient client(server.port());
+  for (int i = 0; i < 30; ++i) {
+    client.Send(Request("PUT", "/v1/collections/d", R"({"dimension":2})"));
+    EXPECT_NE(client.Receive().find("201"), std::string::npos);
+    client.Send(Request("PUT", "/v1/collections/d/docs/x",
+                        R"({"vector":[1,0]})"));
+    EXPECT_NE(client.Receive().find("200"), std::string::npos);
+    client.Send(Request("DELETE", "/v1/collections/d", ""));
+    EXPECT_NE(client.Receive().find("200"), std::string::npos);
+  }
+  stop = true;
+  for (auto& th : readers) th.join();
+  EXPECT_EQ(server_errors.load(), 0);
+}
+
+TEST(ApiHandler, BatchUpsertValidatesEveryDocument) {
+  Catalog::Options opt;
+  opt.data_dir = TempDir("aster_http_batch");
+  opt.wal_sync = SyncPolicy::kNever;
+  auto cat = Catalog::Open(opt);
+  ASSERT_TRUE(cat.ok());
+  ApiHandler handler(cat.value().get());
+  const auto post = [&](const std::string& body) {
+    return handler.Handle({"POST", "/v1/collections/b/docs", "", body, ""});
+  };
+  EXPECT_EQ(post(R"({"docs":[{"id":"a","vector":[1,0]}]})").status, 404);
+  ASSERT_EQ(handler.Handle({"PUT", "/v1/collections/b", "",
+                            R"({"dimension":2,"metric":"l2"})", ""}).status,
+            201);
+  EXPECT_EQ(post(R"({"docs":[
+      {"id":"a","vector":[1,0],"tags":["t"],"metadata":"br}ace \"q\" ]"},
+      {"id":"b","vector":[0,1],"timestamp":7}]})").status, 200);
+  const auto a = handler.Handle({"GET", "/v1/collections/b/docs/a", "", "", ""});
+  EXPECT_NE(a.body.find(R"(br}ace \"q\" ])"), std::string::npos);
+  EXPECT_NE(a.body.find(R"("tags":["t"])"), std::string::npos);
+  const auto b = handler.Handle({"GET", "/v1/collections/b/docs/b", "", "", ""});
+  EXPECT_NE(b.body.find("\"timestamp\":7"), std::string::npos);
+  EXPECT_EQ(post(R"({"docs":[]})").status, 200);
+
+  // Nothing of a rejected batch is applied.
+  for (const char* bad : {
+           R"({"docs":[{"id":"n","vector":[1,1]},{"id":"m","vector":[1]}]})",
+           R"({"docs":[{"id":"n","vector":[1,1]},{"id":"n","vector":[1,1]}]})",
+           R"({"docs":[{"id":"n","vector":[1,1]},{"vector":[1,1]}]})",
+           R"({"docs":[{"id":"n","vector":[1,1]},{"id":"m"}]})",
+           R"({"docs":[{"id":"n","vector":[1,1]})", R"({"docs":3})", "{}"}) {
+    EXPECT_EQ(post(bad).status, 400) << bad;
+  }
+  EXPECT_EQ(
+      handler.Handle({"GET", "/v1/collections/b/docs/n", "", "", ""}).status, 404);
+}
+
+// The fast number parser must agree with strtof to the last bit.
+TEST(Json, FloatArrayMatchesStrtof) {
+  std::vector<std::string> numbers = {
+      "0", "-0", "0.0", "1", "-1.5", "1e5", "1E+5", "1e-5", "1.17549435e-38",
+      "1e-45", "1e-60", "3.4028235e38", "1e39", "0.000000000000000000000001",
+      "123456789012345678901234567890", "16777217", "16777217.0000000001",
+      // Halfway between two floats, and a hair to either side.
+      "1.00000005960464477539", "1.000000059604644775", "1.000000059604644776",
+      "0.1", "0.30000001192092896"};
+  std::mt19937 rng(7);
+  char buf[64];
+  for (int i = 0; i < 200000; ++i) {
+    const uint32_t bits = static_cast<uint32_t>(rng());
+    const float f = std::bit_cast<float>(bits);
+    if (!std::isfinite(f)) continue;
+    std::snprintf(buf, sizeof(buf), i % 3 == 0 ? "%.17g" : i % 3 == 1 ? "%.9g" : "%.6g",
+                  static_cast<double>(f));
+    numbers.push_back(buf);
+    std::snprintf(buf, sizeof(buf), "%.*f", 1 + static_cast<int>(rng() % 18),
+                  static_cast<double>(rng()) / 4294967296.0 * 2 - 1);
+    numbers.push_back(buf);
+  }
+  std::string body = "{\"vector\":[";
+  for (const auto& n : numbers) body += n + " ,";
+  body.back() = ']';
+  body += "}";
+  const auto parsed = json::GetFloatArray(body, "vector");
+  ASSERT_TRUE(parsed);
+  ASSERT_EQ(parsed->size(), numbers.size());
+  for (size_t i = 0; i < numbers.size(); ++i) {
+    ASSERT_EQ(std::bit_cast<uint32_t>((*parsed)[i]),
+              std::bit_cast<uint32_t>(std::strtof(numbers[i].c_str(), nullptr)))
+        << numbers[i];
+  }
+  for (const char* bad : {"[1,,2]", "[1 2]", "[x]", "[1", "[-]", "[1,"}) {
+    EXPECT_FALSE(json::GetFloatArray(std::string("{\"v\":") + bad, "v")) << bad;
+  }
 }
 
 TEST(HttpServer, ListenRejectsBadHost) {

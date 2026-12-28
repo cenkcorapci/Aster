@@ -145,6 +145,7 @@ void MetricsRegistry::RegisterDefaults() {
 }
 
 ::aster::Counter& MetricsRegistry::Counter(const std::string& name) {
+  std::lock_guard lock(mu_);
   auto it = counters_.find(name);
   if (it == counters_.end()) {
     counters_[name] = std::make_unique<::aster::Counter>();
@@ -155,6 +156,7 @@ void MetricsRegistry::RegisterDefaults() {
 }
 
 ::aster::Gauge& MetricsRegistry::Gauge(const std::string& name) {
+  std::lock_guard lock(mu_);
   auto it = gauges_.find(name);
   if (it == gauges_.end()) {
     gauges_[name] = std::make_unique<::aster::Gauge>();
@@ -165,6 +167,7 @@ void MetricsRegistry::RegisterDefaults() {
 }
 
 ::aster::Histogram& MetricsRegistry::Histogram(const std::string& name) {
+  std::lock_guard lock(mu_);
   auto it = histograms_.find(name);
   if (it == histograms_.end()) {
     histograms_[name] =
@@ -207,6 +210,7 @@ std::string MetricsRegistry::PrometheusName(const std::string& name,
 }
 
 std::string MetricsRegistry::RenderImpl(bool prometheus_names) const {
+  std::lock_guard lock(mu_);
   std::string out;
 
   auto help_for = [this](const std::string& name) -> const std::string& {

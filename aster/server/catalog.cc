@@ -6,6 +6,7 @@
 #include <fstream>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 
 namespace aster {
@@ -282,6 +283,9 @@ Status Catalog::CreateCollectionCreated(const std::string& name) {
   if (infos_.count(name)) {
     return Status::InvalidArgument("collection already exists");
   }
+  if (dropping_.count(name)) {
+    return Status(StatusCode::kUnavailable, "collection is being dropped");
+  }
   if (!EnsureDir(CollectionDir(name))) {
     return Status::IoError("cannot create collection directory");
   }
@@ -375,19 +379,35 @@ Status Catalog::CreateCollection(const CollectionInfo& info) {
 }
 
 Status Catalog::DropCollection(const std::string& name) {
-  std::string dir;
+  const std::string dir = CollectionDir(name);
+  std::shared_ptr<Db> db;
   {
     std::lock_guard lock(mu_);
-    if (!infos_.count(name)) {
+    const auto info = infos_.find(name);
+    if (info == infos_.end()) {
       return Status::NotFound("collection not found");
     }
-    dir = CollectionDir(name);
-    // Drop the Db first so WAL fds close before we unlink files.
-    dbs_.erase(name);
-    infos_.erase(name);
-    if (auto st = PersistCatalog(); !st.ok()) return st;
+    const CollectionInfo removed = info->second;
+    infos_.erase(info);
+    if (auto st = PersistCatalog(); !st.ok()) {
+      infos_[name] = removed;
+      return st;
+    }
+    if (const auto it = dbs_.find(name); it != dbs_.end()) {
+      db = std::move(it->second);
+      dbs_.erase(it);
+    }
+    dropping_.insert(name);
   }
+  // Requests that looked the Db up before still hold it. No new ones can, so
+  // wait for them, then close the Db before its files go away.
+  while (db.use_count() > 1) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  db.reset();
   RemoveTree(dir);
+  std::lock_guard lock(mu_);
+  dropping_.erase(name);
   return Status::Ok();
 }
 
@@ -432,6 +452,24 @@ Status Catalog::Upsert(const std::string& collection, Row row) {
   if (st.ok()) {
     std::lock_guard lock(mu_);
     ++usage_.upserts;
+  }
+  return st;
+}
+
+Status Catalog::UpsertBatch(const std::string& collection,
+                            std::vector<Row> rows) {
+  std::shared_ptr<Db> db;
+  {
+    std::lock_guard lock(mu_);
+    auto got = LookupDb(collection);
+    if (!got.ok()) return got.status();
+    db = got.value();
+  }
+  const size_t n = rows.size();
+  auto st = db->UpsertBatch(std::move(rows));
+  if (st.ok()) {
+    std::lock_guard lock(mu_);
+    usage_.upserts += n;
   }
   return st;
 }

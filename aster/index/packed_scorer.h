@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +23,21 @@ inline float LoadF32(const uint8_t* p) {
   return v;
 }
 
+// Requests a whole vector, so scoring it does not wait on one cache line after
+// another. Capped: past that the hardware prefetcher keeps up by itself.
+inline void PrefetchBytes(const void* data, size_t bytes) {
+#if defined(__APPLE__) && defined(__aarch64__)
+  constexpr size_t kLine = 128;
+#else
+  constexpr size_t kLine = 64;
+#endif
+  constexpr size_t kMax = 4096;
+  const char* p = static_cast<const char*>(data);
+  for (size_t at = 0; at < std::min(bytes, kMax); at += kLine) {
+    __builtin_prefetch(p + at);
+  }
+}
+
 // Query against float32 codes, aligned and little-endian.
 struct Float32Scorer {
   static constexpr bool kApproximate = false;
@@ -39,9 +55,7 @@ struct Float32Scorer {
     return inverse != nullptr ? raw * inverse[slot] : raw * sign;
   }
   void Prefetch(uint32_t slot) const {
-    const uint8_t* p = base + slot * stride;
-    __builtin_prefetch(p);
-    __builtin_prefetch(p + 128);
+    PrefetchBytes(base + slot * stride, stride);
   }
 };
 
@@ -61,9 +75,7 @@ struct Float16Scorer {
     return inverse != nullptr ? dot * inverse[slot] : dot;
   }
   void Prefetch(uint32_t slot) const {
-    const uint8_t* p = base + slot * stride;
-    __builtin_prefetch(p);
-    __builtin_prefetch(p + 128);
+    PrefetchBytes(base + slot * stride, stride);
   }
 };
 
@@ -115,9 +127,7 @@ struct Int8Scorer {
   }
 
   void Prefetch(uint32_t slot) const {
-    const uint8_t* p = base + slot * stride;
-    __builtin_prefetch(p);
-    __builtin_prefetch(p + 128);
+    PrefetchBytes(base + slot * stride, stride);
   }
 
  private:
@@ -169,9 +179,7 @@ struct Int8FloatScorer {
     return 0.0f;
   }
   void Prefetch(uint32_t slot) const {
-    const uint8_t* p = base + slot * stride;
-    __builtin_prefetch(p);
-    __builtin_prefetch(p + 128);
+    PrefetchBytes(base + slot * stride, stride);
   }
 };
 

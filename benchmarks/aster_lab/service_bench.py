@@ -1,0 +1,240 @@
+"""L3: standalone services under equal cgroup limits, one at a time."""
+
+import json
+import random
+import shutil
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+from . import services
+from .datasets import recall
+from .stats import percentile
+
+CLIENT_IMAGE = "python:3.12-slim"
+
+
+def sh(*cmd, check=True):
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd[:4])}...: {p.stderr.strip()[-500:]}")
+    return p.stdout.strip()
+
+
+class Server:
+    """One fresh container with an anonymous volume; both removed on exit."""
+
+    def __init__(self, system, profile, network):
+        self.adapter = services.make(system["adapter"])
+        self.system, self.profile, self.network = system, profile, network
+        self.name = f"aster-lab-{uuid.uuid4().hex[:10]}"
+
+    def __enter__(self):
+        p = self.profile
+        t0 = time.time()
+        sh("docker", "run", "-d", "--name", self.name, "--network", self.network,
+           "--label", "aster-lab=1",
+           f"--cpuset-cpus={p['server_cpuset']}", f"--memory={p['memory']}",
+           f"--memory-swap={p['memory']}", "-v", self.adapter.data_dir,
+           self.system["image"], *self.adapter.command)
+        self.started = t0
+        return self
+
+    def __exit__(self, *exc):
+        sh("docker", "rm", "-f", "-v", self.name, check=False)
+
+    def cgroup(self):
+        out = sh("docker", "exec", self.name, "sh", "-c",
+                 "cd /sys/fs/cgroup; echo current $(cat memory.current); "
+                 "echo peak $(cat memory.peak); cat memory.stat cpu.stat")
+        kv = dict(line.split()[:2] for line in out.splitlines() if " " in line)
+        keys = {"current": "memory_current", "peak": "memory_peak",
+                "anon": "memory_anon", "file": "memory_file",
+                "usage_usec": "cpu_usec", "nr_throttled": "cpu_throttled",
+                "pgmajfault": "major_faults"}
+        return {v: int(kv[k]) for k, v in keys.items() if k in kv}
+
+    def disk_bytes(self):
+        out = sh("docker", "exec", self.name, "du", "-sk", self.adapter.data_dir)
+        return int(out.split()[0]) * 1024
+
+    def state(self):
+        return json.loads(sh("docker", "inspect", "-f", "{{json .State}}", self.name))
+
+
+class Client:
+    """A long-lived container on its own cores that runs loadgen.py."""
+
+    def __init__(self, work, network, cpuset):
+        self.work, self.name = Path(work), f"aster-lab-client-{uuid.uuid4().hex[:8]}"
+        shutil.copy(Path(__file__).with_name("loadgen.py"), self.work)
+        sh("docker", "run", "-d", "--rm", "--name", self.name, "--label",
+           "aster-lab=1", "--network", network, f"--cpuset-cpus={cpuset}",
+           "-v", f"{self.work}:/work", CLIENT_IMAGE, "sleep", "86400")
+
+    def close(self):
+        sh("docker", "rm", "-f", self.name, check=False)
+
+    def load(self, server, requests, **spec):
+        if not isinstance(requests, str):
+            services.write_requests(self.work / "adhoc.bin", requests)
+            requests = "adhoc.bin"
+        spec = {"host": server.name, "port": server.adapter.port,
+                "requests": f"/work/{requests}", "concurrency": 1, **spec}
+        (self.work / "spec.json").write_text(json.dumps(spec))
+        sh("docker", "exec", self.name, "python", "/work/loadgen.py", "/work/spec.json")
+        return json.loads((self.work / "spec.json.out").read_text())
+
+    def call(self, server, request):
+        r = self.load(server, [request], mode="once", capture=True)
+        if r["errors"]:
+            raise RuntimeError(f"request failed: {r['first_error']}")
+        return r["bodies"][0]
+
+    def wait_healthy(self, server, timeout=60):
+        probe = services.http("GET", server.adapter.ready_path)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.load(server, [probe], mode="once")["errors"] == 0:
+                return time.time() - server.started
+            time.sleep(0.2)
+        raise RuntimeError("server did not become healthy")
+
+
+def summarize(r, cpu_usec):
+    lat = r["latencies_ms"]
+    ok = len(lat)
+    return {"requests": ok, "errors": r["errors"], "connections": r["connections"],
+            "seconds": r["seconds"], "qps": ok / r["seconds"],
+            "p50_ms": percentile(lat, 50), "p95_ms": percentile(lat, 95),
+            "p99_ms": percentile(lat, 99),
+            "server_cpu_ms_per_query": cpu_usec / 1000 / max(ok, 1)}
+
+
+def run_one(system, ds, profile, cfg, client, network, raw_path):
+    """One independent repetition on a fresh server."""
+    k = cfg["top_k"]
+    a = services.make(system["adapter"])
+    res = {"adapter": system["adapter"], "durability": a.durability}
+    with Server(system, profile, network) as srv:
+        try:
+            res["healthy_s"] = client.wait_healthy(srv)
+            for r in a.create(ds.base.shape[1], ds.metric, cfg["index"]):
+                client.call(srv, r)
+
+            reqs, res["ingest_batch"] = a.ingest(ds.base, cfg["ingest"]["batch"])
+            services.write_requests(client.work / "ingest.bin", reqs)
+            del reqs
+            c0 = srv.cgroup()
+            ing = client.load(srv, "ingest.bin", mode="once",
+                              concurrency=cfg["ingest"]["concurrency"])
+            if ing["errors"]:
+                raise RuntimeError(f"ingest: {ing['errors']} failed requests, "
+                                   f"first: {ing['first_error']}")
+            res["ingest_s"] = ing["seconds"]
+            res["ingest_connections"] = ing["connections"]
+            t0 = time.time()
+            for r in a.finalize():
+                client.call(srv, r)
+            while True:
+                body = client.call(srv, a.status())
+                if a.is_ready(body, len(ds.base)):
+                    break
+                if time.time() - t0 > cfg["ready_timeout_s"]:
+                    raise RuntimeError(f"index not ready: {body[:300]}")
+                time.sleep(0.25)
+            res["index_wait_s"] = time.time() - t0
+            res["searchable_s"] = res["ingest_s"] + res["index_wait_s"]
+            c1 = srv.cgroup()
+            res["build_cpu_s"] = (c1["cpu_usec"] - c0["cpu_usec"]) / 1e6
+            res["segments"] = a.segments(body)
+            res["disk_bytes"] = srv.disk_bytes()
+
+            # Choose ef on the tuning queries only.
+            curve = []
+            for ef in cfg["ef_grid"]:
+                r = client.load(srv, [a.search(q, k, ef) for q in ds.tuning],
+                                mode="once", capture=True, concurrency=4)
+                if r["errors"]:
+                    raise RuntimeError(f"search: {r['first_error']}")
+                curve.append((ef, recall([a.ids(b) for b in r["bodies"]],
+                                         ds.tuning_gt, k)))
+            res["tuning_curve"] = curve
+
+            raw, res["targets"] = {}, []
+            for target in cfg["recall_targets"]:
+                ef = next((e for e, r in curve if r >= target), None)
+                if ef is None:
+                    res["targets"].append({"target": target, "attained": False})
+                    continue
+                services.write_requests(client.work / "q.bin",
+                                        [a.search(q, k, ef) for q in ds.queries])
+                r = client.load(srv, "q.bin", mode="once", capture=True, concurrency=4)
+                found = [a.ids(b) for b in r["bodies"]]
+                point = {"target": target, "attained": True, "ef": ef,
+                         "recall": recall(found, ds.gt, k),
+                         "complete": all(len(f) == k for f in found), "loads": []}
+                for load in cfg["loads"]:
+                    before = srv.cgroup()["cpu_usec"]
+                    m = client.load(srv, "q.bin", **load)
+                    s = summarize(m, srv.cgroup()["cpu_usec"] - before)
+                    point["loads"].append({**load, **s})
+                    raw[f"{target}/{json.dumps(load, sort_keys=True)}"] = m["latencies_ms"]
+                res["targets"].append(point)
+            res["cgroup"] = srv.cgroup()
+            raw_path.write_text(json.dumps(raw))
+        except Exception as e:  # recorded as a failed run, never as zero QPS
+            res["failure"] = str(e)
+            st = srv.state()
+            res["container_state"] = {x: st.get(x) for x in
+                                      ("Status", "OOMKilled", "ExitCode")}
+            res["log_tail"] = sh("docker", "logs", "--tail", "20", srv.name, check=False)
+    return res
+
+
+def run(manifest, load_dataset, out_dir, log):
+    work = out_dir / "work"
+    work.mkdir()
+    network = f"aster-lab-{uuid.uuid4().hex[:8]}"
+    sh("docker", "network", "create", "--label", "aster-lab=1", network)
+    client, results = None, []
+    rng = random.Random(manifest["seed"])
+    try:
+        client = Client(work.resolve(), network, manifest["profile"]["client_cpuset"])
+        for spec in manifest["datasets"]:
+            ds = load_dataset(spec)
+            for rep in range(manifest["repetitions"]):
+                order = list(manifest["systems"])
+                rng.shuffle(order)
+                for system in order:
+                    raw = out_dir / "raw" / f"{spec['name']}-{system['name']}-{rep}.json"
+                    raw.parent.mkdir(exist_ok=True)
+                    r = run_one(system, ds, manifest["profile"], manifest["config"],
+                                client, network, raw)
+                    r.update(system=system["name"], dataset=ds.provenance, rep=rep)
+                    results.append(r)
+                    log(f"{spec['name']} rep {rep} {system['name']}: " +
+                        (r.get("failure") or f"searchable {r['searchable_s']:.1f}s " +
+                         " ".join(f"[{t['target']} ef={t['ef']} r={t['recall']:.3f} " +
+                                  "/".join(f"{x['qps']:.0f}" for x in t["loads"]) + "]"
+                                  for t in r["targets"] if t["attained"])))
+    finally:
+        if client:
+            client.close()
+        sh("docker", "network", "rm", network, check=False)
+        shutil.rmtree(work, ignore_errors=True)
+    return results
+
+
+def environment(manifest):
+    info = json.loads(sh("docker", "info", "--format", "{{json .}}"))
+    images = {}
+    for s in manifest["systems"]:
+        i = json.loads(sh("docker", "image", "inspect", s["image"]))[0]
+        images[s["name"]] = {"image": s["image"], "id": i["Id"],
+                             "digests": i.get("RepoDigests"), "arch": i["Architecture"]}
+    return {"docker": {k: info.get(k) for k in
+                       ("ServerVersion", "OperatingSystem", "KernelVersion",
+                        "NCPU", "MemTotal", "CgroupVersion", "ContainersRunning")},
+            "images": images}

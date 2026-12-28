@@ -26,6 +26,11 @@ using Clock = std::chrono::steady_clock;
 struct Lat {
   std::vector<double> ms;
   void Add(double v) { ms.push_back(v); }
+  double Mean() const {
+    double sum = 0;
+    for (double v : ms) sum += v;
+    return ms.empty() ? 0 : sum / static_cast<double>(ms.size());
+  }
   double Pct(double p) const {
     if (ms.empty()) return 0;
     std::vector<double> s = ms;
@@ -82,7 +87,8 @@ int main(int argc, char** argv) {
   std::string metric_name = "l2";
   std::string encoding_name = "float32";
   size_t n = 0, nq = 0;
-  uint32_t dim = 0, k_gt = 100, top_k = 10, ef = 128;
+  uint32_t dim = 0, k_gt = 100, top_k = 10;
+  std::vector<uint32_t> efs = {128};
   uint32_t m = 16, ef_construction = 200;
   bool exact = false;
   bool single_upsert = false;
@@ -112,7 +118,17 @@ int main(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--top-k") == 0) {
       top_k = static_cast<uint32_t>(std::strtoul(need("--top-k"), nullptr, 10));
     } else if (std::strcmp(argv[i], "--ef") == 0) {
-      ef = static_cast<uint32_t>(std::strtoul(need("--ef"), nullptr, 10));
+      // One value or a comma-separated sweep over a single loaded index.
+      efs.clear();
+      for (const char* p = need("--ef"); *p != '\0';) {
+        char* end = nullptr;
+        efs.push_back(static_cast<uint32_t>(std::strtoul(p, &end, 10)));
+        if (end == p || efs.back() == 0) {
+          std::fprintf(stderr, "bad --ef\n");
+          return 2;
+        }
+        p = *end == ',' ? end + 1 : end;
+      }
     } else if (std::strcmp(argv[i], "--m") == 0) {
       m = static_cast<uint32_t>(std::strtoul(need("--m"), nullptr, 10));
     } else if (std::strcmp(argv[i], "--ef-construction") == 0) {
@@ -157,7 +173,7 @@ int main(int argc, char** argv) {
   opt.background_index_build = !exact;
   opt.hnsw_params.m = m;
   opt.hnsw_params.ef_construction = ef_construction;
-  opt.hnsw_params.ef_search_default = ef;
+  opt.hnsw_params.ef_search_default = efs.front();
 #endif
   aster::Db db(opt);
 
@@ -200,43 +216,51 @@ int main(int argc, char** argv) {
   const double load_sec =
       std::chrono::duration<double>(Clock::now() - t_load).count();
 
-  Lat lat;
-  double recall_sum = 0;
-  uint64_t errors = 0;
-  const auto t_search = Clock::now();
-  for (size_t qi = 0; qi < nq; ++qi) {
+  const auto search_one = [&](size_t qi, uint32_t ef) {
     aster::SearchRequest req;
     req.vector.assign(
         queries.begin() + static_cast<std::ptrdiff_t>(qi * dim),
         queries.begin() + static_cast<std::ptrdiff_t>((qi + 1) * dim));
     req.top_k = top_k;
     req.ef_search = ef;
-    const auto a = Clock::now();
-    auto hits = db.Search(req);
-    lat.Add(std::chrono::duration<double, std::milli>(Clock::now() - a).count());
-    if (hits.size() != top_k) ++errors;
-    std::unordered_set<int32_t> truth;
-    for (uint32_t k = 0; k < top_k && k < k_gt; ++k) {
-      truth.insert(gt[qi * k_gt + k]);
+    return db.Search(req);
+  };
+  uint64_t errors = 0;
+  for (const uint32_t ef : efs) {
+    for (size_t qi = 0; qi < std::min<size_t>(nq, 200); ++qi) {
+      search_one(qi, ef);  // warm up
     }
-    uint32_t hit = 0;
-    for (const auto& h : hits) {
-      const int32_t id = static_cast<int32_t>(std::strtol(h.id.c_str(), nullptr, 10));
-      if (truth.count(id) != 0) ++hit;
+    Lat lat;
+    double recall_sum = 0;
+    const auto t_search = Clock::now();
+    for (size_t qi = 0; qi < nq; ++qi) {
+      const auto a = Clock::now();
+      auto hits = search_one(qi, ef);
+      lat.Add(std::chrono::duration<double, std::milli>(Clock::now() - a).count());
+      if (hits.size() != top_k) ++errors;
+      std::unordered_set<int32_t> truth;
+      for (uint32_t k = 0; k < top_k && k < k_gt; ++k) {
+        truth.insert(gt[qi * k_gt + k]);
+      }
+      uint32_t hit = 0;
+      for (const auto& h : hits) {
+        const int32_t id = static_cast<int32_t>(std::strtol(h.id.c_str(), nullptr, 10));
+        if (truth.count(id) != 0) ++hit;
+      }
+      recall_sum += static_cast<double>(hit) / static_cast<double>(top_k);
     }
-    recall_sum += static_cast<double>(hit) / static_cast<double>(top_k);
-  }
-  const double search_sec =
-      std::chrono::duration<double>(Clock::now() - t_search).count();
+    const double search_sec =
+        std::chrono::duration<double>(Clock::now() - t_search).count();
 
-  std::printf(
-      "n=%zu nq=%zu dim=%u metric=%s encoding=%s mode=%s m=%u efc=%u ef=%u "
-      "top_k=%u load_s=%.3f qps=%.1f p50_ms=%.3f p95_ms=%.3f recall@%u=%.4f "
-      "errors=%llu\n",
-      n, nq, dim, metric_name.c_str(), encoding_name.c_str(),
-      exact ? "exact" : "hnsw", m, ef_construction, ef, top_k, load_sec,
-      search_sec > 0 ? static_cast<double>(nq) / search_sec : 0.0, lat.Pct(50),
-      lat.Pct(95), top_k, nq > 0 ? recall_sum / static_cast<double>(nq) : 0.0,
-      static_cast<unsigned long long>(errors));
+    std::printf(
+        "n=%zu nq=%zu dim=%u metric=%s encoding=%s mode=%s m=%u efc=%u ef=%u "
+        "top_k=%u load_s=%.3f qps=%.1f mean_ms=%.5f p50_ms=%.3f p95_ms=%.3f recall@%u=%.4f "
+        "errors=%llu\n",
+        n, nq, dim, metric_name.c_str(), encoding_name.c_str(),
+        exact ? "exact" : "hnsw", m, ef_construction, ef, top_k, load_sec,
+        search_sec > 0 ? static_cast<double>(nq) / search_sec : 0.0, lat.Mean(),
+        lat.Pct(50), lat.Pct(95), top_k, nq > 0 ? recall_sum / static_cast<double>(nq) : 0.0,
+        static_cast<unsigned long long>(errors));
+  }
   return errors == 0 ? 0 : 2;
 }

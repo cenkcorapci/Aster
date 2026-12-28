@@ -19,5 +19,9 @@ std::optional<std::vector<float>> GetFloatArray(const std::string& obj,
 std::optional<std::vector<std::string>> GetStringArray(const std::string& obj,
                                                        const char* key);
 
+// The raw text of each object in an array of objects.
+std::optional<std::vector<std::string>> GetObjectArray(const std::string& obj,
+                                                       const char* key);
+
 }  // namespace json
 }  // namespace aster
