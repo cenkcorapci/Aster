@@ -177,7 +177,11 @@ jobs:
           server-password: MAVEN_CENTRAL_PASSWORD
       - name: Sign and publish
         if: steps.gate.outputs.publish == 'true'
-        run: mvn -B -f clients/pom.xml deploy -Prelease -Drevision="$VERSION"
+        # The published POMs are flattened and need no parent, and Maven Central
+        # rejects the parents because they are not.
+        run: >-
+          mvn -B -f clients/pom.xml deploy -Prelease -Drevision="$VERSION"
+          -DexcludeArtifacts=aster-client-parent,aster-client-scala-parent
 
   go:
     name: Go module tag
