@@ -1,4 +1,4 @@
-name: Latency gate (M2-T11): 1M×384d p50 < 5ms
+name: "Latency gate (M2-T11): 1M×384d p50 < 5ms"
 
 on:
   schedule:
