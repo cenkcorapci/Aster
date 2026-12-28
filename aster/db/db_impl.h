@@ -56,6 +56,7 @@ class Db::Impl {
   Status BuildPendingIndexes();
 
   size_t segment_count() const;
+  bool idle_merge_pending() const;
   size_t memtable_rows() const;
   size_t approximate_row_count() const;
   size_t approximate_write_memory_bytes() const;
@@ -146,8 +147,18 @@ class Db::Impl {
   Status RunCompactions();
   std::vector<size_t> PickCompaction(const View& view) const;
   // Replaces the segments at the given positions of `view`, which must be the
-  // current one, by their merge.
-  Status CompactInputs(const View& view, const std::vector<size_t>& inputs);
+  // current one, by their merge. Fails with kUnavailable once *cancel is true.
+  // `extend_graph`: continue from the largest input graph where possible.
+  Status CompactInputs(const View& view, const std::vector<size_t>& inputs,
+                       const std::atomic<bool>& cancel, bool extend_graph);
+  // Segments worth merging while nothing is written; none if fewer than two.
+  std::vector<size_t> PickIdleMerge(const View& view) const;
+  // Merges PickIdleMerge() if writes_ is still *seen and nothing else is going
+  // on. True when it is worth trying again later.
+  bool MergeWhenIdle(uint64_t* seen);
+  // Takes compaction_mu_ for a caller that is waited for: an idle merge that
+  // holds it gives up.
+  std::unique_lock<std::mutex> LockCompaction();
   // After a flush outside Flush(): leaves compaction to its thread, but waits
   // when that one has fallen far behind.
   void CompactLater();
@@ -162,7 +173,7 @@ class Db::Impl {
   // Builds and installs the graph of a segment whose build the caller began.
   Status BuildIndex(const std::shared_ptr<const Segment>& segment);
 #if ASTER_ENABLE_HNSW
-  HnswBuilder NewBuilder() const;
+  HnswBuilder NewBuilder(const std::atomic<bool>& cancel) const;
   Status InstallIndex(const Segment& segment, Result<HnswGraph> graph);
 #endif
 
@@ -207,6 +218,8 @@ class Db::Impl {
   std::shared_ptr<const View> view_;
 
   std::mutex compaction_mu_;
+  std::atomic<int> compaction_waiters_{0};
+  std::atomic<bool> cancel_idle_merge_{false};
   std::mutex flush_mu_;
   std::mutex install_mu_;
   std::atomic<uint64_t> next_segment_id_{1};
@@ -220,6 +233,7 @@ class Db::Impl {
   // Writers.
   mutable std::mutex write_mu_;
   std::condition_variable room_cv_;  // a frozen memtable was flushed
+  std::atomic<uint64_t> writes_{0};  // applied so far
   std::shared_ptr<Stage> active_;    // same as view_->active
   std::optional<WalWriter> wal_;
   uint64_t wal_sequence_ = 0;  // of the last rotated WAL file

@@ -111,13 +111,13 @@ def service_tables(run):
                         f"{sum(get('errors'))} |")
         lines += ["", f"**{title}: load, memory and disk**", "",
                   "| System | Rows/request | Ingest (s) | Rows/s | Searchable (s) "
-                  "| Build CPU (s) | Segments | cgroup memory (MiB) | of it anonymous "
+                  "| Settled (s) | CPU until settled (s) | Segments | cgroup memory (MiB) | of it anonymous "
                   "| Peak (MiB) | Vectors/GiB | Disk bytes/vector |",
-                  "| --- |" + " ---: |" * 11]
+                  "| --- |" + " ---: |" * 12]
         for name, reps in systems.items():
             ok = [r for r in reps if "failure" not in r]
             if not ok:
-                lines.append(f"| {name} | failed: {reps[0]['failure'][:80]} |" + " – |" * 10)
+                lines.append(f"| {name} | failed: {reps[0]['failure'][:80]} |" + " – |" * 11)
                 continue
             n = ok[0]["dataset"]["n"]
             cg = lambda k: [r["cgroup"][k] / 2**20 for r in ok]
@@ -125,7 +125,8 @@ def service_tables(run):
                 f"| {name} | {ok[0]['ingest_batch']} | {rng([r['ingest_s'] for r in ok])} | "
                 f"{rng([n / r['ingest_s'] for r in ok], 0)} | "
                 f"{rng([r['searchable_s'] for r in ok])} | "
-                f"{rng([r['build_cpu_s'] for r in ok])} | "
+                f"{rng([r['settled_s'] for r in ok])} | "
+                f"{rng([r['settled_cpu_s'] for r in ok])} | "
                 f"{rng([r['segments'] for r in ok], 0)} | {rng(cg('memory_current'), 0)} | "
                 f"{rng(cg('memory_anon'), 0)} | {rng(cg('memory_peak'), 0)} | "
                 f"{rng([vectors_per_gib(n, r['cgroup']['memory_current']) for r in ok], 0)} | "

@@ -27,6 +27,7 @@ struct TomlCatalogConfig {
   std::optional<size_t> memtable_flush_bytes;
   std::optional<size_t> compaction_tier_threshold;
   std::optional<size_t> max_segments_before_compact;
+  std::optional<uint64_t> idle_compaction_ms;
 };
 
 struct TomlConfig {

@@ -35,15 +35,18 @@ never drops below 36 for `k = 10`.
 - One client implementation for all systems:
   [`loadgen.py`](../../benchmarks/aster_lab/loadgen.py), one process and one
   connection per concurrent request, bodies serialized beforehand. It reuses
-  connections. A server that closes them, as Aster 1.1.0 does, pays for its
-  reconnects.
+  connections. A server that closes them pays for its reconnects.
 - Vectors are sent as JSON over each system's REST API. gRPC and binary
   transports are not covered.
-- Ingestion uses each system's native batch endpoint. Aster 1.1.0 has none, so
-  it is loaded one row per request, and the table says so.
+- Ingestion uses each system's native batch endpoint. Aster before 1.2.0 has none
+  and is loaded one row per request, which the table shows.
 - **Searchable** is the time from the first write until all rows are flushed and
   indexed. Qdrant counts as ready when its status is green and at least 95% of
   the rows are indexed.
+- **Settled** is when background optimization is over too. Aster 1.3.0 merges
+  leftover segments after five seconds without writes, and the wait is included.
+  Searches are timed after that point for every system. The CPU column covers
+  everything until then.
 - Closed loop: every client sends its next request when the last one returns.
   Open loop: requests arrive on a fixed schedule and latency counts from the
   scheduled time, so queueing is included.

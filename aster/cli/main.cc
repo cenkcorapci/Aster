@@ -227,6 +227,9 @@ int RunServe(int argc, char** argv) {
       opt.max_segments_before_compact =
           *toml_cfg.catalog.max_segments_before_compact;
     }
+    if (toml_cfg.catalog.idle_compaction_ms.has_value()) {
+      opt.idle_compaction_ms = *toml_cfg.catalog.idle_compaction_ms;
+    }
   }
   auto catalog = aster::Catalog::Open(opt);
   if (!catalog.ok()) {
@@ -357,6 +360,9 @@ int RunServeRpc(int argc, char** argv) {
     if (toml_cfg.catalog.max_segments_before_compact.has_value()) {
       opt.max_segments_before_compact =
           *toml_cfg.catalog.max_segments_before_compact;
+    }
+    if (toml_cfg.catalog.idle_compaction_ms.has_value()) {
+      opt.idle_compaction_ms = *toml_cfg.catalog.idle_compaction_ms;
     }
   }
   auto catalog = aster::Catalog::Open(opt);

@@ -20,12 +20,12 @@
   ],
   "systems": [
     {
-      "name": "Aster 1.1.0",
+      "name": "Aster 1.2.0",
       "adapter": "aster-db",
-      "binary": "bench-results/bin/ann_raw_bench-1.1.0"
+      "binary": "bench-results/bin/ann_raw_bench-1.2.0"
     },
     {
-      "name": "Aster 1.2.0",
+      "name": "Aster 1.3.0",
       "adapter": "aster-db",
       "binary": "bazel-bin/aster/bench/ann_raw_bench"
     },

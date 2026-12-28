@@ -536,7 +536,9 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
          << ",\"segment_count\":" << stats->segments
          << ",\"memtable_rows\":" << stats->memtable_rows
          << ",\"write_memory_bytes\":" << stats->write_memory_bytes
-         << ",\"compaction_backlog\":" << stats->compaction_backlog << "}";
+         << ",\"compaction_backlog\":" << stats->compaction_backlog
+         << ",\"idle_merge_pending\":"
+         << (stats->idle_merge_pending ? "true" : "false") << "}";
       return {200, "application/json", os.str()};
     }
     if (action == "docs" && req.method == "POST") {

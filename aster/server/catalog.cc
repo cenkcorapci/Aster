@@ -234,6 +234,7 @@ Status Catalog::Load() {
     db_opt.memtable_flush_bytes = options_.memtable_flush_bytes;
     db_opt.compaction_tier_threshold = options_.compaction_tier_threshold;
     db_opt.max_segments_before_compact = options_.max_segments_before_compact;
+    db_opt.idle_compaction_ms = options_.idle_compaction_ms;
     db_opt.storage_mode = info.storage_mode;
     db_opt.object_store = options_.object_store;
     db_opt.resource_limits = info.resource_limits;
@@ -345,6 +346,7 @@ Status Catalog::ConfigureCollection(const CollectionInfo& info) {
   db_opt.memtable_flush_bytes = options_.memtable_flush_bytes;
   db_opt.compaction_tier_threshold = options_.compaction_tier_threshold;
   db_opt.max_segments_before_compact = options_.max_segments_before_compact;
+  db_opt.idle_compaction_ms = options_.idle_compaction_ms;
   db_opt.storage_mode = info.storage_mode;
   db_opt.object_store = options_.object_store;
   db_opt.resource_limits = info.resource_limits;
@@ -597,6 +599,7 @@ std::optional<CollectionStats> Catalog::Stats(
   s.segments = db->segment_count();
   s.memtable_rows = db->memtable_rows();
   s.write_memory_bytes = db->approximate_write_memory_bytes();
+  s.idle_merge_pending = db->idle_merge_pending();
   if (s.segments > options_.compaction_tier_threshold) {
     s.compaction_backlog = s.segments - options_.compaction_tier_threshold;
   }

@@ -148,6 +148,15 @@ def run_one(system, ds, profile, cfg, client, network, raw_path):
             res["searchable_s"] = res["ingest_s"] + res["index_wait_s"]
             c1 = srv.cgroup()
             res["build_cpu_s"] = (c1["cpu_usec"] - c0["cpu_usec"]) / 1e6
+            # Searches are timed once background work is over. What that takes
+            # is reported next to the time to searchable.
+            while not a.is_settled(body):
+                if time.time() - t0 > cfg["ready_timeout_s"]:
+                    raise RuntimeError(f"still optimizing: {body[:300]}")
+                time.sleep(0.25)
+                body = client.call(srv, a.status())
+            res["settled_s"] = res["ingest_s"] + time.time() - t0
+            res["settled_cpu_s"] = (srv.cgroup()["cpu_usec"] - c0["cpu_usec"]) / 1e6
             res["segments"] = a.segments(body)
             res["disk_bytes"] = srv.disk_bytes()
 

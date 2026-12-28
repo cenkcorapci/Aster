@@ -343,9 +343,7 @@ class PackedPairs {
       return inverse != nullptr ? raw * inverse[a] * inverse[b] : raw * sign;
     }
     void Prefetch(uint32_t b) const {
-      const float* p = rows + b * dim;
-      __builtin_prefetch(p);
-      __builtin_prefetch(p + 32);
+      packed_internal::PrefetchBytes(rows + b * dim, dim * sizeof(float));
     }
   };
 
@@ -372,9 +370,7 @@ class PackedPairs {
       return norm2 != nullptr ? 2.0f * dot - norm2[a] - norm2[b] : dot;
     }
     void Prefetch(uint32_t b) const {
-      const uint8_t* p = base + b * stride;
-      __builtin_prefetch(p);
-      if constexpr (!kBinary) __builtin_prefetch(p + 128);
+      packed_internal::PrefetchBytes(base + b * stride, stride);
     }
   };
 

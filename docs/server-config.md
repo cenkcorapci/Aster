@@ -24,6 +24,8 @@ TOML is parsed as a strict subset:
     - `memtable_flush_bytes` (integer, > 0)
     - `compaction_tier_threshold` (integer, > 0)
     - `max_segments_before_compact` (integer, > 0)
+    - `idle_compaction_ms` (integer, default 5000; 0 disables): merge leftover
+      segments once no write arrived for this long
 
 Unknown tables/keys or malformed TOML produce a line-numbered error like:
 `path/to/config.toml:12: unknown key '...' in section [server]`.
@@ -50,5 +52,6 @@ wal_sync = "every_ms"
 memtable_flush_bytes = 67108864
 compaction_tier_threshold = 4
 max_segments_before_compact = 8
+idle_compaction_ms = 5000
 ```
 

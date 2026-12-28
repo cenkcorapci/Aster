@@ -337,6 +337,15 @@ L2: ~4× L1 ...
 trigger: ≥ T segments in a tier (default T=4), or shadowed_fraction > 0.3
 ```
 
+**Idle merges.** The trigger leaves up to T−1 segments per tier, and each costs
+every search a graph walk. Once no write arrived for `idle_compaction_ms`
+(default 5 s) and all graphs are built, leftovers are merged in the background,
+one merge at a time per process. A segment takes part only if it is at most
+`compaction_bucket_ratio` times as large as all smaller ones together, so a
+trickle of writes does not rewrite a large segment again and again. The merge
+continues from the largest graph (§6.2). `Compact()`, or a `Flush()` that has
+something to compact, cancels it.
+
 ### 6.2 Graph merge strategies
 
 When compaction merges segments it must produce one graph over the merged
@@ -345,7 +354,7 @@ live rows. Strategies, in order of implementation:
 | Strategy | How | When |
 | --- | --- | --- |
 | **Rebuild** (M2 default) | Build a fresh graph from scratch over merged rows | Always correct; cost `O(N log N)`; done off the hot path, so throughput not latency |
-| **Insert-into-largest** | Reuse the largest input graph; unlink rows that are gone, then insert the other inputs' live rows (standard HNSW inserts on the *private, not-yet-published* copy) | When one input dominates (e.g. L2 + small L0s). Lucene uses this trick for segment merges. Off by default (`hnsw_compaction_insert_into_largest`). When more than `hnsw_compaction_staleness_debt_threshold` of that graph's nodes are gone (default 0.3), compaction rebuilds from the live rows instead |
+| **Insert-into-largest** | Reuse the largest input graph; unlink rows that are gone, then insert the other inputs' live rows (standard HNSW inserts on the *private, not-yet-published* copy) | When one input dominates (e.g. L2 + small L0s). Lucene uses this trick for segment merges. Idle merges always use it; elsewhere it is off by default (`hnsw_compaction_insert_into_largest`). When more than `hnsw_compaction_staleness_debt_threshold` of that graph's nodes are gone (default 0.3), compaction rebuilds from the live rows instead |
 | **Connectivity-aware relayout** | During rebuild, order nodes by graph traversal locality (BFS from entry point) so adjacent nodes share pages | HDD/S3 tiers; turns random I/O into ~sequential (section 10.3) |
 
 Compaction is atomic from the searcher's view: the new segment (rows +

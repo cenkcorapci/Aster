@@ -60,6 +60,7 @@ TEST_P(DbStress, ReadersSeeEveryAcknowledgedWrite) {
   options.memtable_flush_bytes = 12000;
   options.compaction_tier_threshold = 3;
   options.max_segments_before_compact = 5;
+  options.idle_compaction_ms = 1;
   options.hnsw_compaction_insert_into_largest = true;
   std::unique_ptr<Db> db;
   if (GetParam().durable) {
@@ -299,7 +300,13 @@ TEST(DbWrite, QuotaHoldsUnderConcurrentWriters) {
   EXPECT_EQ(accepted.load(), 100);
   ASSERT_TRUE(db.Compact().ok());
   EXPECT_FALSE(db.Upsert(TestRow("one more", {1, 2, 3, 4}, 1)).ok());
-  EXPECT_TRUE(db.Upsert(TestRow("0", {9, 2, 3, 4}, 2)).ok());  // an update
+  // An update is fine. The first row accepted was the first of some thread.
+  std::string stored;
+  for (int t = 0; t < 4 && stored.empty(); ++t) {
+    if (db.Get(std::to_string(t * 1000))) stored = std::to_string(t * 1000);
+  }
+  ASSERT_FALSE(stored.empty());
+  EXPECT_TRUE(db.Upsert(TestRow(stored, {9, 2, 3, 4}, 2)).ok());
 }
 
 // Makes every flush fail while it exists: the segment's temporary file cannot
@@ -557,6 +564,7 @@ TEST(DbLifecycle, CanBeDestroyedWhileBackgroundWorkIsPending) {
     options.memtable_flush_bytes = 3000;
     options.memtable_flush_ms = 1;
     options.compaction_tier_threshold = 2;
+    options.idle_compaction_ms = 1;
     std::unique_ptr<Db> db;
     if (round % 2 == 0) {
       options.data_dir = dir.path();

@@ -84,6 +84,8 @@ Status Db::Compact() { return impl_->Compact(); }
 Status Db::BuildPendingIndexes() { return impl_->BuildPendingIndexes(); }
 
 size_t Db::segment_count() const { return impl_->segment_count(); }
+
+bool Db::idle_merge_pending() const { return impl_->idle_merge_pending(); }
 size_t Db::memtable_rows() const { return impl_->memtable_rows(); }
 size_t Db::approximate_row_count() const {
   return impl_->approximate_row_count();

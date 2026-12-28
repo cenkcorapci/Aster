@@ -19,7 +19,7 @@
   ],
   "systems": [
     {
-      "name": "Aster 1.2.0",
+      "name": "Aster (this tree)",
       "adapter": "aster",
       "image": "aster:local"
     },

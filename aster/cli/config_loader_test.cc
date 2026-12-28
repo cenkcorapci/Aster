@@ -17,6 +17,7 @@ wal_sync = "every_ms"
 memtable_flush_bytes = 67108864
 compaction_tier_threshold = 4
 max_segments_before_compact = 8
+idle_compaction_ms = 0
 )";
 
   auto res = LoadTomlConfigText("test.toml", text);
@@ -37,6 +38,7 @@ max_segments_before_compact = 8
   EXPECT_EQ(*res.value().catalog.memtable_flush_bytes, 64u << 20);
   ASSERT_TRUE(res.value().catalog.compaction_tier_threshold.has_value());
   EXPECT_EQ(*res.value().catalog.compaction_tier_threshold, 4u);
+  EXPECT_EQ(res.value().catalog.idle_compaction_ms, uint64_t{0});
   ASSERT_TRUE(res.value().catalog.max_segments_before_compact.has_value());
   EXPECT_EQ(*res.value().catalog.max_segments_before_compact, 8u);
 }

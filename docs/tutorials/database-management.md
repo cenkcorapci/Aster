@@ -69,6 +69,7 @@ opt.memtable_flush_bytes = 64 << 20;                 // ~64 MiB
 opt.memtable_flush_ms = 0;                           // >0 enables timed flush
 opt.compaction_tier_threshold = 4;                   // 0 disables size-tiered
 opt.max_segments_before_compact = 8;                 // hard cap; 0 disables
+opt.idle_compaction_ms = 5000;                       // merge when idle; 0 disables
 
 auto opened = aster::Db::Open(opt);
 if (!opened.ok()) { /* handle opened.status() */ }

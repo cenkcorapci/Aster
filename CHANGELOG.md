@@ -3,6 +3,27 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
+## [1.3.0] - 2026-12-28
+
+### Performance
+- Merge leftover segments once writes have paused for five seconds. Up to three
+  similar segments used to stay separate for good, and each cost every search a
+  graph walk. The merge continues from the largest existing graph, runs at
+  background priority and gives way to explicit compactions.
+  `idle_compaction_ms` changes the pause; 0 disables it.
+- Prefetch whole vectors while building graphs.
+@@NUMBERS@@
+
+### Added
+- `idle_merge_pending` in the collection statistics, `Db::idle_merge_pending()`,
+  and `idle_compaction_ms` in `Db::Options` and the server configuration.
+
+### Changed
+- After an idle merge, a search visits one graph instead of several. At the same
+  small `ef_search` its recall can be slightly lower than before the merge.
+- `Db::Flush()` no longer waits for the compaction lock when there is nothing to
+  compact.
+
 ## [1.2.0] - 2026-12-28
 
 ### Performance

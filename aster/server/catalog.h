@@ -54,6 +54,8 @@ struct CollectionStats {
   size_t memtable_rows = 0;
   size_t write_memory_bytes = 0;
   size_t compaction_backlog = 0;
+  // Segments will be merged once writes pause.
+  bool idle_merge_pending = false;
 };
 
 // Optional breakdown returned by Catalog::Flush (memtable seal vs HNSW build).
@@ -82,6 +84,7 @@ class Catalog {
     size_t memtable_flush_bytes = 64 << 20;
     size_t compaction_tier_threshold = 4;
     size_t max_segments_before_compact = 8;
+    uint64_t idle_compaction_ms = 5000;  // 0 = off; see Db::Options
     // Shared object store for WARM/COLD collections (optional; required when
     // any collection uses a non-HOT storage mode).
     std::shared_ptr<S3Storage> object_store;

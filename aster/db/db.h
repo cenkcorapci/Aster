@@ -103,6 +103,13 @@ class Db {
     // Optional hard cap: full-compact when total segment count reaches this.
     // 0 disables the cap. Kept as a safety net beside size-tiered policy.
     size_t max_segments_before_compact = 8;
+    // Once no write arrived for this long and all graphs are built, segments too
+    // few or too different in size for the triggers above are merged too: each
+    // one costs every search a graph walk. Only segments whose size is at most
+    // compaction_bucket_ratio times that of all smaller ones together are
+    // rewritten, so data is not rewritten over and over. 0 disables this, as
+    // does disabling both triggers.
+    uint64_t idle_compaction_ms = 5000;
     // Largest segment file a compaction writes; a bigger merge is split into
     // several segments with disjoint id ranges. 0 = the format's limit (4 GiB).
     uint64_t max_segment_bytes = 0;
@@ -203,6 +210,8 @@ class Db {
   Status Compact();
 
   size_t segment_count() const;
+  // Whether segments will be merged once writes pause (idle_compaction_ms).
+  bool idle_merge_pending() const;
   size_t memtable_rows() const;
   // Memtable + all segment rows (includes tombstones until compacted).
   size_t approximate_row_count() const;

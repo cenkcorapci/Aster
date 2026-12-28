@@ -74,6 +74,14 @@ curl -s "${KEY[@]}" -X POST "$BASE/v1/collections/products/docs" \
 An invalid document, or an id that occurs twice, rejects the whole request with 400
 and writes nothing. For loading data this is much faster than single writes.
 
+## Segments and idle merges
+
+Data is searched in segments, each with its own index. When writes pause for five
+seconds, the server merges leftover segments in the background, which makes
+searches faster. `GET /v1/collections/{name}/stats` shows `segment_count` and
+`idle_merge_pending`. Change or disable the pause with `idle_compaction_ms` in the
+[server configuration](../server-config.md).
+
 ## Connections
 
 The server speaks HTTP/1.1 and keeps connections open, so reuse them: a new

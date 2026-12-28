@@ -165,6 +165,7 @@ void Db::Impl::ApplyLocked(PendingWrite& write) {
     active_->first_write.store(NowTicks(), std::memory_order_relaxed);
   }
   for (Row& row : write.rows) active_->rows.Apply(std::move(row));
+  ++writes_;
 }
 
 size_t Db::Impl::memtable_limit() const {

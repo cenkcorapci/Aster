@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstdio>
 #include <algorithm>
+#include <filesystem>
+#include <functional>
 #include <set>
 #include <string>
 #include <thread>
@@ -232,6 +234,86 @@ TEST(Db, AutoCompactOnMaxSegments) {
   EXPECT_EQ(db.segment_count(), 1u);
   EXPECT_TRUE(db.Get("a").has_value());
   EXPECT_TRUE(db.Get("b").has_value());
+}
+
+bool WaitFor(const std::function<bool()>& done) {
+  for (int i = 0; i < 2000 && !done(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return done();
+}
+
+TEST(Db, MergesLeftoverSegmentsWhenIdle) {
+  Db::Options options = SmallDb();
+  options.data_dir = ::testing::TempDir() + "/aster_db_idle_merge";
+  std::filesystem::remove_all(options.data_dir);
+  options.idle_compaction_ms = 20;
+  auto opened = Db::Open(options);
+  ASSERT_TRUE(opened.ok());
+  Db& db = *opened.value();
+  for (int s = 0; s < 3; ++s) {
+    for (int i = 0; i < 50; ++i) {
+      const float x = static_cast<float>(s * 40 + i);
+      ASSERT_TRUE(db.Upsert(MakeRow("r" + std::to_string(s * 40 + i),
+                                    {x, static_cast<float>(s)}, s + 1)).ok());
+    }
+    if (s == 2) ASSERT_TRUE(db.Delete("r0", 9).ok());
+    ASSERT_TRUE(db.Flush().ok());
+  }
+  ASSERT_TRUE(WaitFor([&] { return db.segment_count() == 1; }));
+  EXPECT_FALSE(db.idle_merge_pending());
+  EXPECT_EQ(db.approximate_row_count(), 129u);  // 130 ids, one deleted
+  EXPECT_FALSE(db.Get("r0").has_value());
+  ASSERT_TRUE(db.Get("r45").has_value());
+  EXPECT_EQ(db.Get("r45")->vector[1], 1.0f);  // the newer of two versions
+
+  opened.value().reset();
+  auto reopened = Db::Open(options);
+  ASSERT_TRUE(reopened.ok());
+  EXPECT_EQ(reopened.value()->segment_count(), 1u);
+  EXPECT_EQ(reopened.value()->approximate_row_count(), 129u);
+}
+
+TEST(Db, IdleMergeLeavesUnevenSegmentsAndCanBeOff) {
+  const auto fill = [](Db& db, int from, int n) {
+    for (int i = from; i < from + n; ++i) {
+      ASSERT_TRUE(db.Upsert(MakeRow("r" + std::to_string(i),
+                                    {static_cast<float>(i), 0.0f}, 1)).ok());
+    }
+    ASSERT_TRUE(db.Flush().ok());
+  };
+  Db::Options options = SmallDb();
+  options.idle_compaction_ms = 10;
+  Db uneven(options);
+  fill(uneven, 0, 500);
+  fill(uneven, 500, 20);  // far below a quarter of the first
+  EXPECT_FALSE(uneven.idle_merge_pending());
+  fill(uneven, 520, 25);  // merges with the 20, still not with the 500
+  EXPECT_TRUE(WaitFor([&] { return uneven.segment_count() == 2; }));
+  EXPECT_FALSE(uneven.idle_merge_pending());
+
+  options.idle_compaction_ms = 0;
+  Db off(options);
+  fill(off, 0, 20);
+  fill(off, 20, 20);
+  EXPECT_FALSE(off.idle_merge_pending());
+}
+
+TEST(Db, IdleMergeWaitsForWritesToPause) {
+  Db::Options options = SmallDb();
+  options.idle_compaction_ms = 400;
+  Db db(options);
+  for (int s = 0; s < 2; ++s) {
+    ASSERT_TRUE(db.Upsert(MakeRow("s" + std::to_string(s), {1, 2}, 1)).ok());
+    ASSERT_TRUE(db.Flush().ok());
+  }
+  EXPECT_TRUE(db.idle_merge_pending());
+  for (int i = 0; i < 100; ++i) {  // one second
+    ASSERT_TRUE(db.Upsert(MakeRow("w", {1, 2}, i + 1)).ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(db.segment_count(), 2u);
+  EXPECT_TRUE(WaitFor([&] { return db.segment_count() == 1; }));
 }
 
 TEST(Db, FlushEmptyAndCompactSingleAreNoops) {

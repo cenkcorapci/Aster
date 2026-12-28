@@ -38,6 +38,7 @@ class DbModel : public ::testing::TestWithParam<Config> {
     options.memtable_flush_bytes = 6000;  // about 40 rows
     options.compaction_tier_threshold = 3;
     options.max_segments_before_compact = 6;
+    options.idle_compaction_ms = 1;
     options.hnsw_params = {.m = 8, .ef_construction = 64};
     options.hnsw_compaction_insert_into_largest = c.reuse_graphs;
     if (c.durable) {

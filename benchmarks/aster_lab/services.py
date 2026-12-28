@@ -61,6 +61,10 @@ class Aster:
             raise RuntimeError(f"row count {s['vectors_estimate']} != {n}")
         return s["memtable_rows"] == 0
 
+    def is_settled(self, body):
+        # 1.3.0 merges leftover segments once writes have paused.
+        return not json.loads(body).get("idle_merge_pending", False)
+
     def segments(self, body):
         return json.loads(body)["segment_count"]
 
@@ -107,6 +111,9 @@ class Qdrant:
         if done and s["points_count"] != n:
             raise RuntimeError(f"row count {s['points_count']} != {n}")
         return done
+
+    def is_settled(self, body):
+        return json.loads(body)["result"]["status"] == "green"
 
     def segments(self, body):
         return json.loads(body)["result"]["segments_count"]

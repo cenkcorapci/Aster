@@ -109,6 +109,7 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
   bool memtable_flush_bytes_set = false;
   bool compaction_tier_threshold_set = false;
   bool max_segments_before_compact_set = false;
+  bool idle_compaction_ms_set = false;
 
   std::istringstream iss{std::string(toml_text)};
   std::string line;
@@ -312,6 +313,17 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
         }
         out.catalog.max_segments_before_compact = static_cast<size_t>(v);
         max_segments_before_compact_set = true;
+        continue;
+      }
+      if (key == "idle_compaction_ms") {
+        if (idle_compaction_ms_set)
+          return set_err(line_no, "duplicate key: catalog.idle_compaction_ms");
+        auto r = parse_uint(val, "idle_compaction_ms");
+        if (!r.ok())
+          return set_err(line_no,
+                          "catalog.idle_compaction_ms: expected integer >= 0");
+        out.catalog.idle_compaction_ms = r.value();
+        idle_compaction_ms_set = true;
         continue;
       }
       return set_err(line_no, "unknown key '" + key + "' in section [catalog]");

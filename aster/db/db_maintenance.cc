@@ -40,8 +40,13 @@ Status Db::Impl::Flush() {
     std::lock_guard lock(flush_mu_);
     if (auto st = RotateAndFlush(); !st.ok()) return st;
   }
-  std::lock_guard lock(compaction_mu_);
-  return RunCompactions();
+  // Without anything to merge, do not disturb an idle merge.
+  if (!PickCompaction(*CurrentView()).empty()) {
+    const auto lock = LockCompaction();
+    if (auto st = RunCompactions(); !st.ok()) return st;
+  }
+  if (idle_merge_pending()) RequestCompaction();
+  return Status::Ok();
 }
 
 Status Db::Impl::RotateAndFlush() {
@@ -280,7 +285,7 @@ void Db::Impl::RequestFlush() {
 // ---------------------------------------------------------------------------
 
 Status Db::Impl::Compact() {
-  std::lock_guard lock(compaction_mu_);
+  const auto lock = LockCompaction();
   const std::shared_ptr<const View> view = CurrentView();
   const std::vector<LiveSegment>& segments = view->segments;
   // A single segment is only worth rewriting to purge tombstones.
@@ -291,7 +296,18 @@ Status Db::Impl::Compact() {
   }
   std::vector<size_t> all(segments.size());
   for (size_t i = 0; i < all.size(); ++i) all[i] = i;
-  return CompactInputs(*view, all);
+  return CompactInputs(*view, all, cancel_builds_,
+                       options_.hnsw_compaction_insert_into_largest);
+}
+
+std::unique_lock<std::mutex> Db::Impl::LockCompaction() {
+  // MergeWhenIdle() clears the flag before it looks at the counter, so one of
+  // the two stops it.
+  ++compaction_waiters_;
+  cancel_idle_merge_ = true;
+  std::unique_lock lock(compaction_mu_);
+  --compaction_waiters_;
+  return lock;
 }
 
 Status Db::Impl::RunCompactions() {
@@ -301,7 +317,9 @@ Status Db::Impl::RunCompactions() {
     const std::shared_ptr<const View> view = CurrentView();
     const std::vector<size_t> inputs = PickCompaction(*view);
     if (inputs.empty()) break;
-    if (auto st = CompactInputs(*view, inputs); !st.ok()) return st;
+    if (auto st = CompactInputs(*view, inputs, cancel_builds_,
+                                 options_.hnsw_compaction_insert_into_largest);
+        !st.ok()) return st;
   }
   return Status::Ok();
 }
@@ -345,8 +363,71 @@ std::vector<size_t> Db::Impl::PickCompaction(const View& view) const {
   return {};
 }
 
+std::vector<size_t> Db::Impl::PickIdleMerge(const View& view) const {
+  if (!ASTER_ENABLE_HNSW || !options_.background_index_build ||
+      options_.idle_compaction_ms == 0 ||
+      options_.segment_prune_epsilon > 0.0 ||  // relies on separate segments
+      (options_.compaction_tier_threshold == 0 &&
+       options_.max_segments_before_compact == 0)) {
+    return {};
+  }
+  std::vector<std::pair<uint64_t, size_t>> by_size;
+  for (size_t i = 0; i < view.segments.size(); ++i) {
+    const uint64_t bytes = SegmentBytes(*view.segments[i].segment);
+    if (bytes <= max_segment_bytes() / 2) by_size.emplace_back(bytes, i);
+  }
+  std::sort(by_size.begin(), by_size.end());
+  const uint64_t ratio = std::max<size_t>(options_.compaction_bucket_ratio, 2);
+  uint64_t smaller = 0;
+  size_t count = 0;
+  for (size_t i = 0; i < by_size.size(); ++i) {
+    if (i > 0 && by_size[i].first <= smaller * ratio) count = i + 1;
+    smaller += by_size[i].first;
+  }
+  std::vector<size_t> inputs;
+  for (size_t i = 0; i < count; ++i) inputs.push_back(by_size[i].second);
+  std::sort(inputs.begin(), inputs.end());
+  return inputs;
+}
+
+bool Db::Impl::idle_merge_pending() const {
+  return !PickIdleMerge(*CurrentView()).empty();
+}
+
+bool Db::Impl::MergeWhenIdle(uint64_t* seen) {
+  if (const uint64_t now = writes_.load(); now != *seen) {
+    *seen = now;
+    return true;
+  }
+  // One at a time in the process: a server that just started may have work of
+  // this kind in every collection.
+  static std::mutex one_merge;
+  const std::unique_lock turn(one_merge, std::try_to_lock);
+  if (!turn.owns_lock()) return true;
+  const std::unique_lock lock(compaction_mu_, std::try_to_lock);
+  if (!lock.owns_lock()) return true;
+  cancel_idle_merge_ = false;
+  if (compaction_waiters_ > 0 || cancel_builds_) return true;
+
+  const std::shared_ptr<const View> view = CurrentView();
+  const std::vector<size_t> inputs = PickIdleMerge(*view);
+  if (inputs.empty()) return false;
+  // Searches gain more from missing graphs than from a merge.
+  for (size_t i : inputs) {
+    if (view->segments[i].segment->index_state() != SegState::kReady) {
+      return true;
+    }
+  }
+  const Status st = CompactInputs(*view, inputs, cancel_idle_merge_,
+                                  /*extend_graph=*/true);
+  // After a real failure, such as a full disk, wait for the next flush.
+  return !st.ok() && cancel_idle_merge_;
+}
+
 Status Db::Impl::CompactInputs(const View& view,
-                               const std::vector<size_t>& inputs) {
+                               const std::vector<size_t>& inputs,
+                               const std::atomic<bool>& cancel,
+                               bool extend_graph) {
   SegmentMerge::Inputs segments;
   std::vector<const RowMask*> hidden;
   std::vector<std::string> input_files;
@@ -421,12 +502,12 @@ Status Db::Impl::CompactInputs(const View& view,
     // The inputs stay in service until the output's graph is ready.
     if (output.segment->packed_vectors() != nullptr &&
         output.segment->TryBeginIndexBuild()) {
-      HnswBuilder builder = NewBuilder();
+      HnswBuilder builder = NewBuilder(cancel);
       return InstallIndex(
           *output.segment,
           merge.BuildGraph(
               range, *output.segment, builder,
-              options_.hnsw_compaction_insert_into_largest
+              extend_graph
                   ? options_.hnsw_compaction_staleness_debt_threshold
                   : -1.0));
     }
@@ -441,7 +522,9 @@ Status Db::Impl::CompactInputs(const View& view,
     ranges.push_back({0, merge.row_count()});
   }
   for (const SegmentMerge::Range& range : ranges) {
-    if (auto st = add_output(range); !st.ok()) {
+    const Status st = cancel ? Status::Unavailable("compaction cancelled")
+                             : add_output(range);
+    if (!st.ok()) {
       if (durable()) {
         for (const LiveSegment& output : outputs) {
           std::remove(PathTo(SegmentName(output.segment->id())).c_str());
@@ -492,23 +575,39 @@ void Db::Impl::CompactLater() {
       segment_count() < 4 * std::max<size_t>(trigger, 4)) {
     return;
   }
-  std::lock_guard lock(compaction_mu_);
+  const auto lock = LockCompaction();
   (void)RunCompactions();
 }
 
 void Db::Impl::CompactionLoop() {
   ThreadPool::EnterBackground();
+  constexpr uint64_t kDayMs = 24ull * 3600 * 1000;  // keeps the clock in range
+  const auto idle =
+      std::chrono::milliseconds(std::min(options_.idle_compaction_ms, kDayMs));
+  uint64_t seen = 0;
+  bool watch = false;  // something to merge once writes have paused
   std::unique_lock lock(background_mu_);
   for (;;) {
-    compaction_cv_.wait(lock,
-                        [&] { return stopping_ || compaction_requested_; });
+    const auto wake = [&] { return stopping_ || compaction_requested_; };
+    bool requested = true;
+    if (watch) {
+      requested = compaction_cv_.wait_for(lock, idle, wake);
+    } else {
+      compaction_cv_.wait(lock, wake);
+    }
     if (stopping_) return;
     compaction_requested_ = false;
     lock.unlock();
-    {
-      // A failure leaves the inputs in place; the next flush tries again.
-      std::lock_guard compaction_lock(compaction_mu_);
-      (void)RunCompactions();
+    if (requested) {
+      {
+        // A failure leaves the inputs in place; the next flush tries again.
+        std::lock_guard compaction_lock(compaction_mu_);
+        (void)RunCompactions();
+      }
+      seen = writes_.load();
+      watch = idle_merge_pending();
+    } else {
+      watch = MergeWhenIdle(&seen);
     }
     lock.lock();
   }
@@ -543,14 +642,15 @@ void Db::Impl::RequestIndexBuild() {
 
 #if ASTER_ENABLE_HNSW
 
-HnswBuilder Db::Impl::NewBuilder() const {
+HnswBuilder Db::Impl::NewBuilder(
+    const std::atomic<bool>& cancel) const {
   unsigned threads = options_.index_build_threads;
 #if !defined(ASTER_PROFILE_SERVER)
   if (threads == 0) threads = 1;
 #endif
   HnswBuilder builder(options_.metric, options_.hnsw_params,
                       options_.hnsw_rng_seed, threads);
-  builder.set_cancel(&cancel_builds_);
+  builder.set_cancel(&cancel);
   return builder;
 }
 
@@ -585,7 +685,7 @@ Status Db::Impl::InstallIndex(const Segment& segment, Result<HnswGraph> graph) {
 }
 
 Status Db::Impl::BuildIndex(const std::shared_ptr<const Segment>& segment) {
-  HnswBuilder builder = NewBuilder();
+  HnswBuilder builder = NewBuilder(cancel_builds_);
   std::vector<uint32_t> ordinals;
   Result<HnswGraph> graph = Status::Internal();
   if (const CompactVectorStore* packed = segment->packed_vectors()) {
@@ -717,6 +817,7 @@ void Db::Impl::StartThreads() {
 
 Db::Impl::~Impl() {
   cancel_builds_.store(true);
+  cancel_idle_merge_.store(true);
   {
     std::lock_guard lock(background_mu_);
     stopping_ = true;
