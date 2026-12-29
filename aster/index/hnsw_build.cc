@@ -117,12 +117,10 @@ class GraphBuild {
   }
 
   HnswGraph Take(std::vector<uint32_t> row_ordinals) && {
-    return HnswGraph::FromAdjacency(
-        params_, std::move(levels_), std::move(row_ordinals), entry_,
-        [this](uint32_t node, uint16_t layer) { return Record(node, layer)[0]; },
-        [this](uint32_t node, uint16_t layer) {
-          return Record(node, layer) + 1;
-        });
+    return HnswGraph::FromRecords(params_, std::move(levels_),
+                                  std::move(row_ordinals), entry_,
+                                  std::move(base_), std::move(upper_),
+                                  std::move(upper_at_));
   }
 
  private:

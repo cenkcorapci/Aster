@@ -1,11 +1,12 @@
 #include "aster/storage/segment.h"
 
 #include <algorithm>
-#include <iterator>
+#include <string_view>
 #include <utility>
 
 #include "aster/core/features.h"
 #include "aster/core/hash.h"
+#include "aster/core/memory.h"
 #include "aster/core/status.h"
 #include "aster/index/vector_encoding.h"
 #include "aster/storage/segment_merge.h"
@@ -18,9 +19,8 @@ constexpr uint32_t kNoSlot = 0xFFFFFFFFu;
 }  // namespace
 
 Segment::Segment(uint64_t id, Metric metric,
-                 std::shared_ptr<const std::vector<Row>> rows,
-                 std::unique_ptr<VectorIndex> index, TagIndex tag_index,
-                 VectorEncoding encoding,
+                 std::shared_ptr<const RowTable> rows,
+                 std::unique_ptr<VectorIndex> index, VectorEncoding encoding,
                  std::shared_ptr<const CompactVectorStore> packed,
                  std::shared_ptr<const std::vector<uint32_t>> live_slots)
     : id_(id),
@@ -28,23 +28,21 @@ Segment::Segment(uint64_t id, Metric metric,
       rows_(std::move(rows)),
       id_filter_(rows_->size()),
       index_(std::move(index)),
-      tag_index_(std::move(tag_index)),
       vector_encoding_(encoding),
       packed_(std::move(packed)),
       live_slots_(std::move(live_slots)) {
   if (packed_ != nullptr) dimension_ = packed_->dimension();
-  for (const Row& row : *rows_) {
-    id_filter_.Insert(Hash64(row.id));
-    if (row.tombstone) continue;
-    ++live_rows_;
-    if (dimension_ == 0) dimension_ = static_cast<uint32_t>(row.vector.size());
+  for (uint32_t row = 0; row < rows_->size(); ++row) {
+    id_filter_.Insert(Hash64(rows_->id(row)));
+    if (dimension_ == 0 && !rows_->tombstone(row)) {
+      dimension_ = static_cast<uint32_t>(rows_->vector(row).size());
+    }
   }
 }
 
 std::shared_ptr<const Segment> Segment::Build(
     uint64_t id, Metric metric, std::shared_ptr<std::vector<Row>> rows) {
   auto built = Build(id, metric, std::move(rows), VectorEncoding::kFloat32);
-  // float32 Build always succeeds.
   return built.ok() ? std::move(built.value()) : nullptr;
 }
 
@@ -52,6 +50,14 @@ std::shared_ptr<const Segment> Segment::Build(uint64_t id, Metric metric,
                                               std::vector<Row> rows) {
   return Build(id, metric,
                std::make_shared<std::vector<Row>>(std::move(rows)));
+}
+
+std::shared_ptr<const Segment> Segment::Build(
+    uint64_t id, Metric metric, std::shared_ptr<const RowTable> rows) {
+  auto index = BuildExactIndex(metric, rows);
+  return std::shared_ptr<const Segment>(
+      new Segment(id, metric, std::move(rows), std::move(index),
+                  VectorEncoding::kFloat32, nullptr, nullptr));
 }
 
 Result<std::shared_ptr<const Segment>> Segment::Build(
@@ -62,49 +68,39 @@ Result<std::shared_ptr<const Segment>> Segment::Build(
     return Status::InvalidArgument("unknown vector encoding");
   }
 
-  TagIndex tags = TagIndex::Build(*rows);
   std::shared_ptr<const CompactVectorStore> packed;
   std::shared_ptr<const std::vector<uint32_t>> live_slots;
-  std::unique_ptr<VectorIndex> index;
-
-  if (encoding == VectorEncoding::kFloat32) {
-    std::shared_ptr<const std::vector<Row>> shared = std::move(rows);
-    index = BuildExactIndex(metric, shared);
-    return std::shared_ptr<const Segment>(new Segment(
-        id, metric, std::move(shared), std::move(index), std::move(tags),
-        encoding, nullptr, nullptr));
-  }
-
-  uint32_t dim = 0;
-  for (const Row& row : *rows) {
-    if (!row.tombstone && !row.vector.empty()) {
-      dim = static_cast<uint32_t>(row.vector.size());
-      break;
+  if (encoding != VectorEncoding::kFloat32) {
+    uint32_t dim = 0;
+    for (const Row& row : *rows) {
+      if (!row.tombstone && !row.vector.empty()) {
+        dim = static_cast<uint32_t>(row.vector.size());
+        break;
+      }
     }
-  }
-  auto encoded = CompactVectorStore::Encode(encoding, dim, *rows);
-  if (!encoded.ok()) return encoded.status();
-  packed = std::make_shared<const CompactVectorStore>(std::move(encoded.value()));
+    auto encoded = CompactVectorStore::Encode(encoding, dim, *rows);
+    if (!encoded.ok()) return encoded.status();
+    packed =
+        std::make_shared<const CompactVectorStore>(std::move(encoded.value()));
 
-  auto slots = std::make_shared<std::vector<uint32_t>>(rows->size(), kNoSlot);
-  uint32_t slot = 0;
-  for (size_t i = 0; i < rows->size(); ++i) {
-    if ((*rows)[i].tombstone) continue;
-    (*slots)[i] = slot++;
-    (*rows)[i].vector.clear();
-    (*rows)[i].vector.shrink_to_fit();
+    auto slots = std::make_shared<std::vector<uint32_t>>(rows->size(), kNoSlot);
+    uint32_t slot = 0;
+    for (size_t i = 0; i < rows->size(); ++i) {
+      FreeStorage((*rows)[i].vector);
+      if (!(*rows)[i].tombstone) (*slots)[i] = slot++;
+    }
+    live_slots = std::move(slots);
   }
-  live_slots = std::move(slots);
 
-  std::shared_ptr<const std::vector<Row>> shared = std::move(rows);
-  index = BuildExactIndex(metric, shared, packed, live_slots);
-  return std::shared_ptr<const Segment>(new Segment(
-      id, metric, std::move(shared), std::move(index), std::move(tags),
-      encoding, std::move(packed), std::move(live_slots)));
+  auto table = RowTable::FromRows(std::move(*rows));
+  if (!table.ok()) return table.status();
+  if (packed == nullptr) return Build(id, metric, std::move(table).value());
+  return BuildFromPacked(id, metric, std::move(table).value(),
+                         std::move(packed), std::move(live_slots), encoding);
 }
 
 Result<std::shared_ptr<const Segment>> Segment::BuildFromPacked(
-    uint64_t id, Metric metric, std::shared_ptr<std::vector<Row>> rows,
+    uint64_t id, Metric metric, std::shared_ptr<const RowTable> rows,
     std::shared_ptr<const CompactVectorStore> packed,
     std::shared_ptr<const std::vector<uint32_t>> live_slots,
     VectorEncoding encoding) {
@@ -117,19 +113,10 @@ Result<std::shared_ptr<const Segment>> Segment::BuildFromPacked(
   if (!IsKnownVectorEncoding(static_cast<uint8_t>(encoding))) {
     return Status::InvalidArgument("unknown vector encoding");
   }
-  // Ensure live rows do not retain float payloads.
-  for (Row& row : *rows) {
-    if (!row.tombstone) {
-      row.vector.clear();
-      row.vector.shrink_to_fit();
-    }
-  }
-  TagIndex tags = TagIndex::Build(*rows);
-  std::shared_ptr<const std::vector<Row>> shared = std::move(rows);
-  auto index = BuildExactIndex(metric, shared, packed, live_slots);
-  return std::shared_ptr<const Segment>(new Segment(
-      id, metric, std::move(shared), std::move(index), std::move(tags),
-      encoding, std::move(packed), std::move(live_slots)));
+  auto index = BuildExactIndex(metric, rows, packed, live_slots);
+  return std::shared_ptr<const Segment>(
+      new Segment(id, metric, std::move(rows), std::move(index), encoding,
+                  std::move(packed), std::move(live_slots)));
 }
 
 bool Segment::TryBeginIndexBuild() const {
@@ -154,9 +141,9 @@ Status Segment::DecodeRowVector(size_t ordinal, std::vector<float>* out) const {
   if (ordinal >= rows_->size()) {
     return Status::InvalidArgument("row ordinal OOB");
   }
-  const Row& row = (*rows_)[ordinal];
-  if (!row.vector.empty()) {
-    *out = row.vector;
+  const VectorView own = rows_->vector(static_cast<uint32_t>(ordinal));
+  if (!own.empty()) {
+    out->assign(own.begin(), own.end());
     return Status::Ok();
   }
   if (!packed_ || !live_slots_ || ordinal >= live_slots_->size()) {
@@ -175,9 +162,9 @@ Status Segment::DecodeRowVector(size_t ordinal, std::vector<float>* out) const {
 uint64_t Segment::VectorBytesUsed() const {
   if (packed_) return packed_->BytesUsed();
   uint64_t bytes = 0;
-  for (const Row& row : *rows_) {
-    if (row.tombstone) continue;
-    bytes += row.vector.size() * sizeof(float);
+  for (uint32_t row = 0; row < rows_->size(); ++row) {
+    if (rows_->tombstone(row)) continue;
+    bytes += rows_->vector(row).size() * sizeof(float);
   }
   return bytes;
 }
@@ -188,7 +175,7 @@ uint64_t Segment::VectorHeapBytesUsed() const {
 }
 
 Row Segment::MaterializeRow(uint32_t ordinal) const {
-  Row row = (*rows_)[ordinal];
+  Row row = rows_->Materialize(ordinal);
   if (!row.tombstone && row.vector.empty()) {
     (void)DecodeRowVector(ordinal, &row.vector);
   }
@@ -211,7 +198,7 @@ Status Segment::AppendCodes(uint32_t ordinal, VectorEncoding encoding,
     return Status::Ok();
   }
   std::vector<float> decoded;
-  VectorView vector = (*rows_)[ordinal].vector;
+  VectorView vector = rows_->vector(ordinal);
   if (vector.empty()) {
     if (auto st = DecodeRowVector(ordinal, &decoded); !st.ok()) return st;
     vector = decoded;
@@ -231,10 +218,9 @@ const std::vector<float>& Segment::Centroid() const {
     std::vector<double> sum;
     std::vector<float> tmp;
     size_t live = 0;
-    for (size_t i = 0; i < rows_->size(); ++i) {
-      const Row& row = (*rows_)[i];
-      if (row.tombstone) continue;
-      VectorView v{row.vector};
+    for (uint32_t i = 0; i < rows_->size(); ++i) {
+      if (rows_->tombstone(i)) continue;
+      VectorView v = rows_->vector(i);
       if (v.empty()) {
         if (!DecodeRowVector(i, &tmp).ok()) continue;
         v = VectorView{tmp};
@@ -259,11 +245,7 @@ uint32_t Segment::Find(std::string_view id) const {
 
 uint32_t Segment::Find(std::string_view id, uint64_t hash) const {
   if (!id_filter_.MayContain(hash)) return kNoRow;
-  const auto it = std::lower_bound(
-      rows_->begin(), rows_->end(), id,
-      [](const Row& row, std::string_view key) { return row.id < key; });
-  if (it == rows_->end() || it->id != id) return kNoRow;
-  return static_cast<uint32_t>(std::distance(rows_->begin(), it));
+  return rows_->Find(id);
 }
 
 std::optional<Row> Segment::Get(const RowId& row_id) const {
@@ -281,7 +263,7 @@ std::vector<RowHit> Segment::SearchRows(VectorView query, uint32_t top_k,
     // consume fetch_k slots (docs/indexing.md §7).
     return ExactSearchOrdinals(metric_, *rows_, packed_.get(),
                                live_slots_.get(),
-                               tag_index_.Matching(tags).ordinals(), query,
+                               tag_index().Matching(tags).ordinals(), query,
                                top_k, hidden);
   }
   // docs/indexing.md §4.2: READY → HNSW; otherwise exact scan.
@@ -295,7 +277,7 @@ std::vector<SearchHit> Segment::Search(
     const std::set<std::string>& tags) const {
   std::vector<SearchHit> hits;
   for (const RowHit& hit : SearchRows(query, top_k, ef_search, tags)) {
-    hits.push_back({(*rows_)[hit.ordinal].id, hit.score});
+    hits.push_back({RowId(rows_->id(hit.ordinal)), hit.score});
   }
   return hits;
 }
@@ -310,23 +292,21 @@ std::shared_ptr<const Segment> CompactSegments(
     bool enable_insert_into_largest, double insert_largest_staleness_debt_threshold
 #endif
 ) {
-  SegmentMerge merge(inputs, {}, [&](const Row&) { return drop_tombstones; });
+  SegmentMerge merge(inputs, {}, [&](std::string_view, const RowStamp&) {
+    return drop_tombstones;
+  });
   const SegmentMerge::Range all{0, merge.row_count()};
-  auto rows = std::make_shared<std::vector<Row>>(merge.CopyRows(all));
-
+  // Vectors of several sizes cannot share a packed store.
+  auto rows = merge.Rows(all, /*with_vectors=*/!merge.uniform_dimension());
+  if (!rows.ok()) return nullptr;
   if (!merge.uniform_dimension()) {
-    // Vectors of several sizes cannot share a packed store.
-    for (size_t i = 0; i < rows->size(); ++i) {
-      if ((*rows)[i].tombstone) continue;
-      (*rows)[i].vector = merge.VectorOf(i);
-    }
-    return Segment::Build(new_id, metric, std::move(rows));
+    return Segment::Build(new_id, metric, std::move(rows).value());
   }
 
   auto packed = merge.Pack(all, VectorEncoding::kFloat32);
   if (!packed.ok()) return nullptr;
   auto built = Segment::BuildFromPacked(
-      new_id, metric, std::move(rows), std::move(packed).value(),
+      new_id, metric, std::move(rows).value(), std::move(packed).value(),
       std::make_shared<const std::vector<uint32_t>>(merge.LiveSlots(all)),
       VectorEncoding::kFloat32);
   if (!built.ok()) return nullptr;

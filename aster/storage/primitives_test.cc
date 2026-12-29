@@ -127,16 +127,18 @@ TEST(SegmentMerge, KeepsNewestAndFirstOnATie) {
   auto tie_second =
       Segment::Build(4, Metric::kL2, {MakeRow("d", {0.0f, 0.0f}, 4)});
   SegmentMerge merge({older, newer, tie_first, tie_second}, {},
-                     [](const Row&) { return false; });
+                     [](std::string_view, const RowStamp&) { return false; });
   ASSERT_EQ(merge.row_count(), 4u);
-  const auto rows = merge.CopyRows({0, merge.row_count()});
-  ASSERT_EQ(rows.size(), 4u);
-  EXPECT_EQ(rows[0].id, "a");
-  EXPECT_EQ(rows[0].timestamp, 2u);
-  EXPECT_EQ(rows[1].id, "b");
-  EXPECT_EQ(rows[2].id, "c");
-  EXPECT_EQ(rows[3].id, "d");
-  // CopyRows omits vectors; the surviving payload is read with VectorOf.
+  const auto rows = merge.Rows({0, merge.row_count()});
+  ASSERT_TRUE(rows.ok());
+  const RowTable& table = *rows.value();
+  ASSERT_EQ(table.size(), 4u);
+  EXPECT_EQ(table.id(0), "a");
+  EXPECT_EQ(table.stamp(0).timestamp, 2u);
+  EXPECT_EQ(table.id(1), "b");
+  EXPECT_EQ(table.id(2), "c");
+  EXPECT_EQ(table.id(3), "d");
+  // Rows() omits vectors; the surviving payload is read with VectorOf.
   EXPECT_EQ(merge.VectorOf(3)[0], 1.0f);  // first input wins the tie
   EXPECT_TRUE(merge.uniform_dimension());
   EXPECT_EQ(merge.dimension(), 2u);
@@ -151,10 +153,11 @@ TEST(SegmentMerge, HiddenRowsAndDroppedTombstones) {
   // Rows are stored sorted by id: a, b, c.
   ASSERT_TRUE(hidden.Insert(0));
   SegmentMerge merge({segment}, {&hidden},
-                     [](const Row& row) { return row.tombstone; });
+                     [](std::string_view, const RowStamp&) { return true; });
   ASSERT_EQ(merge.row_count(), 1u);
-  const auto rows = merge.CopyRows({0, 1});
-  EXPECT_EQ(rows[0].id, "c");
+  const auto rows = merge.Rows({0, 1});
+  ASSERT_TRUE(rows.ok());
+  EXPECT_EQ(rows.value()->id(0), "c");
   const auto slots = merge.LiveSlots({0, 1});
   ASSERT_EQ(slots.size(), 1u);
   EXPECT_EQ(slots[0], 0u);

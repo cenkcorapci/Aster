@@ -15,6 +15,7 @@ cc_library(
         "hnsw_pin.cc",
         "hnsw_search.cc",
         "packed_scorer.cc",
+        "row_table.cc",
         "tags.cc",
         "vector_encoding.cc",
     ],
@@ -29,6 +30,7 @@ cc_library(
         "hnsw_search_layer.h",
         "packed_scorer.h",
         "row_mask.h",
+        "row_table.h",
         "tags.h",
         "topk_heap.h",
         "vector_encoding.h",
@@ -96,7 +98,10 @@ cc_test(
 cc_test(
     name = "tags_test",
     size = "small",
-    srcs = ["tags_test.cc"],
+    srcs = [
+        "row_table_test.cc",
+        "tags_test.cc",
+    ],
     deps = [
         ":index",
         "@googletest//:gtest_main",

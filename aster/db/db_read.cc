@@ -29,13 +29,15 @@ void Db::Impl::UpdateView(const std::function<void(View&)>& change) {
   retired = std::exchange(view_, std::move(next));
 }
 
-Db::Impl::Located Db::Impl::FindInSegments(const View& view, const RowId& id,
-                                           uint64_t hash) {
+Db::Impl::Located Db::Impl::FindInSegments(const View& view,
+                                           std::string_view id, uint64_t hash) {
   for (const LiveSegment& s : view.segments) {
     const uint32_t row = s.segment->Find(id, hash);
     if (row == Segment::kNoRow) continue;
     if (s.hidden != nullptr && s.hidden->Contains(row)) continue;
-    return {&s.segment->rows()[row], nullptr, s.segment.get(), row};
+    const RowTable& rows = s.segment->rows();
+    return {nullptr, s.segment.get(), row, rows.stamp(row),
+            rows.tombstone(row)};
   }
   return {};
 }
@@ -48,8 +50,8 @@ Db::Impl::Located Db::Impl::FindNewest(const View& view, const RowId& id) {
     const uint32_t entry = memtable.Find(id, hash, memtable.snapshot());
     if (entry == ConcurrentMemtable::kNone) return;
     const Row& row = memtable.row(entry);
-    if (newest.row == nullptr || NewerThan(row, *newest.row)) {
-      newest = {&row, &memtable, nullptr, entry};
+    if (!newest.found() || NewerThan(StampOf(row), newest.stamp)) {
+      newest = {&memtable, nullptr, entry, StampOf(row), row.tombstone};
     }
   };
   for (const auto& stage : view.frozen) look(stage->rows);
@@ -148,9 +150,13 @@ struct Source {
   std::vector<RowHit> hits;  // best first
   size_t next = 0;           // first hit not merged yet
 
-  const Row& RowOf(const RowHit& hit) const {
-    return memtable != nullptr ? memtable->row(hit.ordinal)
-                               : segment->rows()[hit.ordinal];
+  std::string_view IdOf(const RowHit& hit) const {
+    return memtable != nullptr ? std::string_view(memtable->row(hit.ordinal).id)
+                               : segment->rows().id(hit.ordinal);
+  }
+  RowStamp StampOfHit(const RowHit& hit) const {
+    return memtable != nullptr ? StampOf(memtable->row(hit.ordinal))
+                               : segment->rows().stamp(hit.ordinal);
   }
   size_t row_count() const {
     return memtable != nullptr ? snapshot : segment->row_count();
@@ -192,22 +198,24 @@ std::vector<SearchHit> Db::Impl::SearchView(const View& view,
 
   // Segments never return rows replaced within other segments, so only
   // memtables can invalidate a hit.
-  const auto replaced = [&](size_t from, const Row& row) {
+  const auto replaced = [&](size_t from, const RowHit& hit,
+                            std::string_view id) {
     if (!has_memtable) return false;
-    const uint64_t hash = Hash64(row.id);
+    const RowStamp stamp = sources[from].StampOfHit(hit);
+    const uint64_t hash = Hash64(id);
     for (size_t i = first_memtable; i < sources.size(); ++i) {
       if (i == from) continue;
       const uint32_t entry =
-          sources[i].memtable->Find(row.id, hash, sources[i].snapshot);
+          sources[i].memtable->Find(id, hash, sources[i].snapshot);
       if (entry == ConcurrentMemtable::kNone) continue;
-      const Row& other = sources[i].memtable->row(entry);
-      if (i < from ? !NewerThan(row, other) : NewerThan(other, row)) {
+      const RowStamp other = StampOf(sources[i].memtable->row(entry));
+      if (i < from ? !NewerThan(stamp, other) : NewerThan(other, stamp)) {
         return true;
       }
     }
     if (from < first_memtable) return false;
-    const Located sealed = FindInSegments(view, row.id, hash);
-    return sealed.row != nullptr && !NewerThan(row, *sealed.row);
+    const Located sealed = FindInSegments(view, id, hash);
+    return sealed.found() && !NewerThan(stamp, sealed.stamp);
   };
 
   const auto fetch = [&](Source& s) {
@@ -274,8 +282,8 @@ std::vector<SearchHit> Db::Impl::SearchView(const View& view,
     }
     if (best == sources.size()) break;
     const RowHit hit = sources[best].hits[sources[best].next++];
-    const Row& row = sources[best].RowOf(hit);
-    if (!replaced(best, row)) results.push_back({row.id, hit.score});
+    const std::string_view id = sources[best].IdOf(hit);
+    if (!replaced(best, hit, id)) results.push_back({RowId(id), hit.score});
   }
   return results;
 }

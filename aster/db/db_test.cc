@@ -501,7 +501,7 @@ TEST(Db, AdaptiveFetchKUsedForSelectiveFilter) {
   req.ef_search = ef;
   req.tags = {"needle"};
   Db db(SmallDb());
-  for (const Row& row : segment->rows()) {
+  for (const Row& row : segment->MaterializedRows()) {
     ASSERT_TRUE(db.Upsert(row).ok());
   }
   ASSERT_TRUE(db.Flush().ok());

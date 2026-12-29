@@ -41,6 +41,11 @@ Status Need(std::string_view b, size_t off, size_t n) {
   return Status::Ok();
 }
 
+uint32_t ReadDegree(std::string_view b, const HnswGraphLayout& layout,
+                    size_t& off) {
+  return layout.degree_bytes == 2 ? ReadU16(b, off) : ReadU32(b, off);
+}
+
 uint32_t MaxDegreeForLayer(const HnswParams& p, uint16_t layer) {
   return layer == 0 ? HnswLayer0MaxDegree(p) : p.m;
 }
@@ -60,7 +65,8 @@ Result<HnswGraphLayout> HnswUpperLayerPin::ComputeLayout(
     return Status::Corruption("hnsw pin: bad magic");
   }
   const uint16_t version = ReadU16(bytes, off);
-  if (version != HnswGraph::kFormatVersion) {
+  if (version < HnswGraph::kOldestFormatVersion ||
+      version > HnswGraph::kFormatVersion) {
     return Status::Corruption("hnsw pin: unsupported version");
   }
   const uint16_t header_bytes = ReadU16(bytes, off);
@@ -104,6 +110,7 @@ Result<HnswGraphLayout> HnswUpperLayerPin::ComputeLayout(
 
   HnswGraphLayout layout;
   layout.file_size = bytes.size();
+  layout.degree_bytes = version == 1 ? 2 : 4;
   layout.node_table_begin = HnswGraph::kHeaderBytes;
   layout.node_table_end =
       HnswGraph::kHeaderBytes + static_cast<size_t>(node_count) * 8u;
@@ -137,8 +144,8 @@ Result<HnswGraphLayout> HnswUpperLayerPin::ComputeLayout(
     for (uint32_t node = 0; node < node_count; ++node) {
       if (levels[node] < layer) continue;
       if (layer == 0) layout.layer0_offsets[node] = bo;
-      if (auto st = Need(bytes, bo, 2); !st.ok()) return st;
-      const uint16_t degree = ReadU16(bytes, bo);
+      if (auto st = Need(bytes, bo, layout.degree_bytes); !st.ok()) return st;
+      const uint32_t degree = ReadDegree(bytes, layout, bo);
       if (degree > MaxDegreeForLayer(params, layer)) {
         return Status::Corruption("hnsw pin: degree exceeds max");
       }
@@ -204,7 +211,7 @@ size_t HnswUpperLayerPin::pinned_bytes() const {
   for (uint32_t node = 0; node < node_count(); ++node) {
     bytes += sizeof(uint8_t) + sizeof(uint32_t);  // level, row ordinal
     for (uint16_t layer = 1; layer <= NodeLevel(node); ++layer) {
-      bytes += sizeof(uint16_t) +
+      bytes += layout_.degree_bytes +
                Neighbors(node, layer).size() * sizeof(uint32_t);
     }
   }
@@ -217,14 +224,14 @@ Result<std::vector<uint32_t>> HnswReadLayer0Neighbors(
     return Status::InvalidArgument("hnsw pin: layer0 node out of range");
   }
   size_t off = layout.layer0_offsets[node];
-  if (auto st = Need(file_bytes, off, 2); !st.ok()) return st;
-  const uint16_t degree = ReadU16(file_bytes, off);
+  if (auto st = Need(file_bytes, off, layout.degree_bytes); !st.ok()) return st;
+  const uint32_t degree = ReadDegree(file_bytes, layout, off);
   if (auto st = Need(file_bytes, off, static_cast<size_t>(degree) * 4);
       !st.ok()) {
     return st;
   }
   std::vector<uint32_t> nbs(degree);
-  for (uint16_t i = 0; i < degree; ++i) nbs[i] = ReadU32(file_bytes, off);
+  for (uint32_t i = 0; i < degree; ++i) nbs[i] = ReadU32(file_bytes, off);
   return nbs;
 }
 

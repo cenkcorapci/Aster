@@ -123,12 +123,16 @@ class Db::Impl {
   // --- Reading (db_read.cc) ---
   // Newest version of a row: in a memtable or in a segment.
   struct Located {
-    const Row* row = nullptr;  // null: no version anywhere; vector not set
     const ConcurrentMemtable* memtable = nullptr;
-    const Segment* segment = nullptr;
+    const Segment* segment = nullptr;  // both null: no version anywhere
     uint32_t position = 0;
+    RowStamp stamp{};
+    bool tombstone = false;
+
+    bool found() const { return memtable != nullptr || segment != nullptr; }
+    bool live() const { return found() && !tombstone; }
   };
-  static Located FindInSegments(const View& view, const RowId& id,
+  static Located FindInSegments(const View& view, std::string_view id,
                                 uint64_t hash);
   static Located FindNewest(const View& view, const RowId& id);
   Status AdmitSearch() const;
@@ -164,7 +168,7 @@ class Db::Impl {
   void CompactLater();
   // Writes rows into a new segment. `append_codes` as in SstableVectors.
   Result<std::shared_ptr<const Segment>> MakeSegment(
-      uint64_t id, std::vector<Row> rows, uint32_t dimension,
+      uint64_t id, std::shared_ptr<const RowTable> rows, uint32_t dimension,
       const std::function<Status(size_t, std::string*)>& append_codes);
   // Hides, in either segment, the rows for which the other has a newer
   // version. On equal versions `older` wins.
@@ -192,6 +196,10 @@ class Db::Impl {
   Result<std::shared_ptr<const Segment>> LoadSegment(
       uint64_t id, const std::string& path) const;
   Status RecoverSegments();
+#if ASTER_ENABLE_HNSW
+  // Graph of a segment, with layer 0 mapped unless the policy pins it.
+  Result<HnswGraph> LoadGraph(uint64_t id) const;
+#endif
   Status RecoverWal();
   void RemoveOrphans() const;
   // `paths` are redundant given the current view; the next manifest that gets

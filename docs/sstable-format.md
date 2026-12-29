@@ -126,7 +126,7 @@ All fields little-endian.
 | Offset | Type | Name | Notes |
 | --- | --- | --- | --- |
 | 0 | `u32` | `magic` | `0x41535453` |
-| 4 | `u16` | `format_version` | `1` |
+| 4 | `u16` | `format_version` | `1`, or `2` when §7.6 uses row lists |
 | 6 | `u16` | `header_bytes` | `128` (size of this header only; directory follows) |
 | 8 | `u32` | `flags` | bitfield, see below |
 | 12 | `u32` | `dimension` | vector length; `0` if `live_row_count == 0` |
@@ -371,9 +371,19 @@ u32 tag_count;
 repeated tag_count times:
   u16 tag_len;
   u8  tag_bytes[tag_len];     // UTF-8 tag string
-  u32 roaring_len;
-  u8  roaring_blob[roaring_len];  // bitset, see below
+  u32 roaring_len;            // version 2: top bit set = row list
+  u8  roaring_blob[roaring_len];  // bitset or row list, see below
 ```
+
+Tags are sorted by their bytes and unique.
+
+**Row lists (version 2).** A bitset takes `row_count / 8` bytes however rare the
+tag is, so many rare tags, such as one per user, would make the block grow with
+the square of the row count. In a version 2 file the top bit of `roaring_len`
+marks a blob that is a list instead: `(roaring_len & 0x7FFFFFFF) / 4` row
+ordinals as `u32`, strictly ascending. Writers use version 2 only when the
+bitsets would exceed 1 MiB and lists at least halve the block; all other files
+stay version 1. Releases before 1.7.0 refuse version 2 files.
 
 Bitmap membership is by **row ordinal** (position in the ID index), not by
 `vector_slot`. Empty tag set for the segment ⇒ empty block
@@ -404,7 +414,7 @@ padding). It is fixed-size:
 u32 block_crc[7];     // CRC of on-disk bytes of blocks 0..6 (see §9)
 u32 header_crc;       // CRC of bytes [0, prelude_size) = header + directory
 u32 footer_magic;     // 0x41535446 ("ASTF")
-u32 format_version;   // echo: must equal header format_version (1)
+u32 format_version;   // echo: must equal header format_version
 ```
 
 Total footer size: `7×4 + 4 + 4 + 4 = 40` bytes.
@@ -475,7 +485,7 @@ Enough to implement without other docs:
 
 1. Sort/dedupe rows by id (one `Row` per id); keep tombstones.
 2. Assign `vector_slot` for live rows in id order; build float matrix.
-3. Fill header fields; `format_version = 1`; `magic = ASTS`.
+3. Fill header fields; `format_version = 1` (`2` with row lists, §7.6); `magic = ASTS`.
 4. Build bloom over all ids; sparse entries every `sparse_stride`; ID index
    records; metadata blob region; tag bitmaps (or empty); empty tree.
 5. Choose per-block `compression` (`None` default for Tiny profile).
@@ -495,6 +505,7 @@ tests may parse with a test-only decoder).
 
 - Bump `format_version` on any incompatible change to header, directory,
   block order, or CRC scope.
+- Version 2 (1.7.0) allows row lists in the tag block (§7.6); nothing else differs.
 - Additive reserved fields stay zero until a version bump claims them.
 - Parallel [`.hnsw` format](hnsw-format.md) is versioned separately (M2).
 

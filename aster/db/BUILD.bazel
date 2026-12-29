@@ -27,6 +27,7 @@ cc_library(
     deps = [
         "//aster/core",
         "//aster/index",
+        "//aster/platform:mapped_file",
         "//aster/platform:s3",
         "//aster/query",
         "//aster/storage",

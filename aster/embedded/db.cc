@@ -91,6 +91,9 @@ Status Db::Upsert(Row row) {
   if (!row.tombstone && row.vector.size() != options_.dimension) {
     return Status::InvalidArgument("vector dimension mismatch");
   }
+  if (!HasStorableNames(row)) {
+    return Status::InvalidArgument("id or tag too long");
+  }
   memtable_.Apply(std::move(row));
   if (memtable_.row_count() >= options_.memtable_flush_rows) {
     return Flush();
@@ -174,7 +177,9 @@ Status Db::Flush() {
   if (memtable_.empty()) return Status::Ok();
   const uint64_t id = next_segment_id_++;
   auto rows = std::make_shared<std::vector<Row>>(memtable_.Take());
-  segments_.push_back(Segment::Build(id, options_.metric, std::move(rows)));
+  auto segment = Segment::Build(id, options_.metric, std::move(rows));
+  if (segment == nullptr) return Status::Internal("flush failed");
+  segments_.push_back(std::move(segment));
   return MaybeCompact();
 }
 
@@ -191,6 +196,7 @@ Status Db::Compact() {
   const uint64_t id = next_segment_id_++;
   auto compacted = CompactSegments(id, options_.metric, segments_,
                                    /*drop_tombstones=*/true);
+  if (compacted == nullptr) return Status::Internal("compaction failed");
   segments_.clear();
   segments_.push_back(std::move(compacted));
   return Status::Ok();

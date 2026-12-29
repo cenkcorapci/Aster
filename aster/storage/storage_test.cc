@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <set>
 #include <string>
@@ -264,8 +265,8 @@ TEST(Segment, IndexBuildStateMachine) {
 
   ASSERT_TRUE(segment->TryBeginIndexBuild());
 #if ASTER_ENABLE_HNSW
-  std::vector<IndexEntry> entries = {{"a", segment->rows()[0].vector},
-                                     {"b", segment->rows()[1].vector}};
+  std::vector<IndexEntry> entries = {{"a", segment->rows().vector(0)},
+                                     {"b", segment->rows().vector(1)}};
   auto hnsw = BuildHnswIndex(Metric::kL2, HnswParams{}, std::move(entries), 1);
   segment->CompleteIndexBuild(std::move(hnsw));
   EXPECT_EQ(segment->index_state(), SegState::kReady);
@@ -355,10 +356,10 @@ TEST(Compaction, RebuildsReadyHnswOverLiveRows) {
   // merge those graphs — rebuild from the LWW live row set instead.
   ASSERT_TRUE(s1->TryBeginIndexBuild());
   s1->CompleteIndexBuild(RebuildHnswFromLiveRows(Metric::kL2, HnswParams{},
-                                                 s1->rows(), 1));
+                                                 s1->MaterializedRows(), 1));
   ASSERT_TRUE(s2->TryBeginIndexBuild());
   s2->CompleteIndexBuild(RebuildHnswFromLiveRows(Metric::kL2, HnswParams{},
-                                                 s2->rows(), 2));
+                                                 s2->MaterializedRows(), 2));
   EXPECT_TRUE(s1->search_uses_hnsw());
   EXPECT_TRUE(s2->search_uses_hnsw());
 
@@ -573,6 +574,61 @@ TEST(Sstable, MmapColdVectorsAvoidHeapPayload) {
   auto hits = built.value()->Search(q, /*top_k=*/1, /*ef_search=*/0);
   ASSERT_EQ(hits.size(), 1u);
   EXPECT_EQ(hits[0].id, "id00042");
+  std::remove(path.c_str());
+}
+
+TEST(Sstable, RowsAreReadFromTheFile) {
+  const std::string path = ::testing::TempDir() + "/seg_row_views.ast";
+  constexpr size_t kN = 1000;
+  std::vector<Row> rows;
+  for (size_t i = 0; i < kN; ++i) {
+    char id[32];
+    std::snprintf(id, sizeof(id), "document-%06zu", i);
+    rows.push_back(MakeRow(id, {static_cast<float>(i), 1.0f}, i + 1));
+    rows.back().metadata = std::string(200, 'm');
+  }
+  ASSERT_TRUE(WriteSstable(path, 4, Metric::kL2, rows).ok());
+  for (const Residency residency : {Residency::kCold, Residency::kPinned}) {
+    StoragePolicy policy;
+    policy.vectors = residency;
+    auto reader = SstableReader::Open(path, policy);
+    ASSERT_TRUE(reader.ok());
+    auto payload = std::move(reader).value()->ReleaseForSegment();
+    ASSERT_TRUE(payload.ok());
+    const RowTable& table = *payload.value().rows;
+    ASSERT_EQ(table.size(), kN);
+    EXPECT_EQ(table.Materialize(777).metadata, rows[777].metadata);
+    EXPECT_EQ(table.Find("document-000777"), 777u);
+    if (residency == Residency::kCold) {
+      EXPECT_EQ(table.HeapBytesUsed(), kN * sizeof(uint32_t));
+    }
+  }
+  std::remove(path.c_str());
+}
+
+TEST(Sstable, ManyRareTagsStaySmall) {
+  const std::string path = ::testing::TempDir() + "/seg_rare_tags.ast";
+  constexpr size_t kN = 5000;  // bitsets would take kN * kN / 8 = 3 MB
+  std::vector<Row> rows;
+  for (size_t i = 0; i < kN; ++i) {
+    char id[32];
+    std::snprintf(id, sizeof(id), "id%06zu", i);
+    rows.push_back(MakeRow(id, {static_cast<float>(i)}, i + 1));
+    rows.back().tags = {"user-" + std::to_string(i)};
+  }
+  for (const CompressionCodec codec :
+       {CompressionCodec::kNone, CompressionCodec::kLz4}) {
+    if (codec != CompressionCodec::kNone && !CompressionEnabled()) continue;
+    SstableWriteOptions options;
+    options.compression = codec;
+    ASSERT_TRUE(WriteSstable(path, 5, Metric::kL2, rows, options).ok());
+    EXPECT_LT(std::filesystem::file_size(path), size_t{1} << 20);
+    auto reader = SstableReader::Open(path);
+    ASSERT_TRUE(reader.ok()) << reader.status().message();
+    const auto row = reader.value()->Get("id004321");
+    ASSERT_TRUE(row.has_value());
+    EXPECT_EQ(row->tags, std::set<std::string>{"user-4321"});
+  }
   std::remove(path.c_str());
 }
 

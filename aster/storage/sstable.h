@@ -4,13 +4,13 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
 #include "aster/core/status.h"
 #include "aster/core/types.h"
 #include "aster/index/bloom.h"
+#include "aster/index/row_table.h"
 #include "aster/index/vector_encoding.h"
 #include "aster/platform/mapped_file.h"
 #include "aster/storage/storage_policy.h"
@@ -54,15 +54,16 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
                     const std::vector<Row>& rows,
                     const SstableWriteOptions& options = {});
 
-// Same file, but reads vectors through `vectors` and ignores Row::vector.
+// Same file, but reads vectors through `vectors`.
 // Uncompressed vector blocks are streamed, so no copy of them is held.
 Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
-                    const std::vector<Row>& rows, const SstableVectors& vectors,
+                    const RowTable& rows, const SstableVectors& vectors,
                     const SstableWriteOptions& options);
 
 // Memory-mapped SSTable for point lookups and segment reopen.
-// Uncompressed vector blocks are viewed in-place (no anonymous payload copy).
-// Compressed blocks keep a decompressed heap image for that block only.
+// Uncompressed id, metadata and vector blocks are viewed in place, without a
+// heap copy, unless the policy pins them. Compressed blocks keep a decompressed
+// heap image for that block only.
 class SstableReader {
  public:
   static Result<std::unique_ptr<SstableReader>> Open(
@@ -95,14 +96,13 @@ class SstableReader {
   // Materialize all rows (including tombstones) in id order. Decodes vectors.
   std::vector<Row> LoadAll() const;
 
-  // Like LoadAll, but moves metadata out of the reader. Vectors are decoded
-  // into each Row for API compatibility; prefer ReleaseForSegment() on reopen.
+  // LoadAll, after which the reader is empty.
   std::vector<Row> TakeAll();
 
-  // Lowest-RAM reopen handoff: metadata rows with empty vectors + packed store
-  // + live_slots parallel to rows. Clears reader state.
+  // Lowest-RAM reopen handoff: rows and packed vectors, both viewing the mapped
+  // file where possible, + live_slots parallel to rows. Clears reader state.
   struct SegmentPayload {
-    std::shared_ptr<std::vector<Row>> rows;  // vectors empty for live rows
+    std::shared_ptr<const RowTable> rows;
     std::shared_ptr<const CompactVectorStore> packed;
     std::shared_ptr<const std::vector<uint32_t>> live_slots;
     VectorEncoding encoding = VectorEncoding::kFloat32;
@@ -114,40 +114,19 @@ class SstableReader {
  private:
   SstableReader() = default;
 
-  StoragePolicy policy_{};
-  std::shared_ptr<MappedFile> mapped_;
-  // Owned copies of decompressed (or small) blocks that are not views.
-  std::string bloom_owned_;
-  std::string sparse_owned_;
-  std::string id_owned_;
-  std::string vector_owned_;  // only when compressed or pinned
-  std::string meta_owned_;
-  std::string tags_owned_;
+  Row MaterializeRow(uint32_t row) const;
+  void Clear();
 
+  StoragePolicy policy_{};
   uint64_t segment_id_ = 0;
   uint64_t row_count_ = 0;
-  uint64_t live_row_count_ = 0;
   uint32_t dimension_ = 0;
   Metric metric_ = Metric::kL2;
   VectorEncoding vector_encoding_ = VectorEncoding::kFloat32;
-  uint32_t sparse_stride_ = 16;
   BloomFilter bloom_;
+  // Both keep the mapping, or their decompressed blocks, alive.
+  std::shared_ptr<const RowTable> rows_;  // null once released
   std::shared_ptr<CompactVectorStore> packed_vectors_;
-
-  struct IdEntry {
-    RowId id;
-    uint8_t flags = 0;
-    Timestamp timestamp = 0;
-    Version version = 0;
-    uint32_t vector_slot = 0xFFFFFFFFu;
-    uint32_t metadata_offset = 0;
-    uint32_t metadata_len = 0;
-  };
-
-  std::vector<IdEntry> id_entries_;
-  std::string_view metadata_blob_;
-  std::vector<std::set<std::string>> row_tags_;
-  std::vector<std::pair<std::string, uint32_t>> sparse_;
 };
 
 }  // namespace aster

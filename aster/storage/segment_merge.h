@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "aster/core/features.h"
@@ -27,13 +28,16 @@ class SegmentMerge {
  public:
   using Inputs = std::vector<std::shared_ptr<const Segment>>;
 
+  using DropTombstone =
+      std::function<bool(std::string_view id, const RowStamp& stamp)>;
+
   // hidden[i] lists rows of inputs[i] to leave out because a newer version
   // exists elsewhere; it may be null, and `hidden` may be empty.
   // drop_tombstone decides, per surviving tombstone, whether it is purged;
   // that is only safe when no older version of the row can exist outside
   // `inputs` (tla/AsterLsmIndex.tla NoResurrection).
   SegmentMerge(Inputs inputs, std::vector<const RowMask*> hidden,
-               const std::function<bool(const Row&)>& drop_tombstone);
+               const DropTombstone& drop_tombstone);
 
   size_t row_count() const { return rows_.size(); }
   // Whether all surviving vectors have dimension().
@@ -50,8 +54,9 @@ class SegmentMerge {
   // stored with `encoding`.
   std::vector<Range> Split(uint64_t max_bytes, VectorEncoding encoding) const;
 
-  // The rows of a range without their vectors.
-  std::vector<Row> CopyRows(Range range) const;
+  // The rows of a range, encoded.
+  Result<std::shared_ptr<const RowTable>> Rows(Range range,
+                                               bool with_vectors = false) const;
   // Per row of the range its position among the live rows, or UINT32_MAX.
   std::vector<uint32_t> LiveSlots(Range range) const;
   // Vector of a surviving live row.
@@ -75,8 +80,11 @@ class SegmentMerge {
     uint32_t input;
     uint32_t ordinal;
   };
-  const Row& RowAt(size_t row) const {
-    return inputs_[rows_[row].input]->rows()[rows_[row].ordinal];
+  const RowTable& TableOf(size_t row) const {
+    return inputs_[rows_[row].input]->rows();
+  }
+  bool IsTombstone(size_t row) const {
+    return TableOf(row).tombstone(rows_[row].ordinal);
   }
 
   Inputs inputs_;

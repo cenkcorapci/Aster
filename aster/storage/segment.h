@@ -13,6 +13,7 @@
 #include "aster/core/status.h"
 #include "aster/core/types.h"
 #include "aster/index/row_mask.h"
+#include "aster/index/row_table.h"
 #include "aster/index/tags.h"
 #include "aster/index/vector_encoding.h"
 #include "aster/index/vector_index.h"
@@ -35,13 +36,12 @@ enum class SegState : uint8_t {
 //
 // Searches may run while the HNSW graph is built and installed: whoever moves
 // the state PENDING→BUILDING owns the build, and the graph becomes visible
-// with the final step to READY, which is never left again. Rows and the exact
-// index share one vector copy (shared_ptr) so search stays cache-friendly
-// without doubling RAM.
+// with the final step to READY, which is never left again.
 //
-// When `vector_encoding != float32`, live float payloads are replaced by a
-// CompactVectorStore (docs/vector-encoding.md): Row::vector is empty for live
-// rows and Get()/search decode on demand — large RAM savings for sealed data.
+// Rows are kept encoded in a RowTable and vectors in a CompactVectorStore
+// (docs/vector-encoding.md); both usually view the mapped SSTable, so neither
+// takes heap memory. Get() and search decode on demand. Segments built from
+// float32 rows keep the vectors in the RowTable instead.
 class Segment {
  public:
   // `rows` must be sorted by id and deduplicated (one version per id).
@@ -53,18 +53,21 @@ class Segment {
       uint64_t id, Metric metric,
       std::shared_ptr<std::vector<Row>> rows);
 
-  // Build and optionally pack live vectors with `encoding`. float32 keeps the
-  // historical layout (vectors stay on each Row) unless a packed store is
-  // supplied via BuildFromPacked.
+  // Segment over rows that hold their own vectors, if any.
+  static std::shared_ptr<const Segment> Build(
+      uint64_t id, Metric metric, std::shared_ptr<const RowTable> rows);
+
+  // Build and pack live vectors with `encoding`. float32 leaves the vectors
+  // with the rows.
   static Result<std::shared_ptr<const Segment>> Build(
       uint64_t id, Metric metric, std::shared_ptr<std::vector<Row>> rows,
       VectorEncoding encoding);
 
-  // Lowest-RAM sealed segment: rows have empty live vectors; codes live in
-  // `packed` (often a MappedFile view). `live_slots[i]` maps row ordinal →
-  // packed slot (UINT32_MAX for tombstones).
+  // Lowest-RAM sealed segment: codes live in `packed` (often a MappedFile
+  // view). `live_slots[i]` maps row ordinal → packed slot (UINT32_MAX for
+  // tombstones).
   static Result<std::shared_ptr<const Segment>> BuildFromPacked(
-      uint64_t id, Metric metric, std::shared_ptr<std::vector<Row>> rows,
+      uint64_t id, Metric metric, std::shared_ptr<const RowTable> rows,
       std::shared_ptr<const CompactVectorStore> packed,
       std::shared_ptr<const std::vector<uint32_t>> live_slots,
       VectorEncoding encoding);
@@ -72,12 +75,12 @@ class Segment {
   uint64_t id() const { return id_; }
   size_t row_count() const { return rows_->size(); }
   // Rows that are not tombstones.
-  size_t live_row_count() const { return live_rows_; }
-  const std::vector<Row>& rows() const { return *rows_; }
-  std::shared_ptr<const std::vector<Row>> ShareRows() const { return rows_; }
+  size_t live_row_count() const { return rows_->live_size(); }
+  const RowTable& rows() const { return *rows_; }
+  std::shared_ptr<const RowTable> ShareRows() const { return rows_; }
   // Dimension of the first live vector; 0 without any.
   uint32_t dimension() const { return dimension_; }
-  const TagIndex& tag_index() const { return tag_index_; }
+  const TagIndex& tag_index() const { return rows_->tag_index(); }
   VectorEncoding vector_encoding() const { return vector_encoding_; }
   const CompactVectorStore* packed_vectors() const {
     return packed_ ? packed_.get() : nullptr;
@@ -94,7 +97,7 @@ class Segment {
   // Anonymous heap retaining vector payloads (0 when file-backed).
   uint64_t VectorHeapBytesUsed() const;
 
-  // Rows with float32 vectors materialized (for compaction / HNSW build).
+  // Copies of all rows with float32 vectors.
   std::vector<Row> MaterializedRows() const;
 
   SegState index_state() const {
@@ -135,7 +138,7 @@ class Segment {
 
   // Position in rows() of the row with this id, or kNoRow. `hash` is
   // Hash64(id); passing it saves rehashing when probing several segments.
-  static constexpr uint32_t kNoRow = 0xFFFFFFFFu;
+  static constexpr uint32_t kNoRow = RowTable::kNoRow;
   uint32_t Find(std::string_view id, uint64_t hash) const;
   uint32_t Find(std::string_view id) const;
 
@@ -164,9 +167,8 @@ class Segment {
 
  private:
   Segment(uint64_t id, Metric metric,
-          std::shared_ptr<const std::vector<Row>> rows,
-          std::unique_ptr<VectorIndex> index, TagIndex tag_index,
-          VectorEncoding encoding,
+          std::shared_ptr<const RowTable> rows,
+          std::unique_ptr<VectorIndex> index, VectorEncoding encoding,
           std::shared_ptr<const CompactVectorStore> packed,
           std::shared_ptr<const std::vector<uint32_t>> live_slots);
 
@@ -174,12 +176,10 @@ class Segment {
 
   uint64_t id_;
   Metric metric_;
-  std::shared_ptr<const std::vector<Row>> rows_;  // never null
-  size_t live_rows_ = 0;
+  std::shared_ptr<const RowTable> rows_;  // never null
   uint32_t dimension_ = 0;
   IdFilter id_filter_;
   std::unique_ptr<VectorIndex> index_;  // exact; always present
-  TagIndex tag_index_;
   VectorEncoding vector_encoding_ = VectorEncoding::kFloat32;
   std::shared_ptr<const CompactVectorStore> packed_;
   // Parallel to rows_: packed slot for live rows, else UINT32_MAX.

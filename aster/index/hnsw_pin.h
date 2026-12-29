@@ -21,6 +21,7 @@ namespace aster {
 // backends can pin upper layers without retaining layer 0 in RAM.
 // Offsets are absolute file offsets; end values are exclusive.
 struct HnswGraphLayout {
+  size_t degree_bytes = 4;  // size of a list length; 2 in version 1
   size_t file_size = 0;
   size_t node_table_begin = HnswGraph::kHeaderBytes;
   size_t node_table_end = HnswGraph::kHeaderBytes;

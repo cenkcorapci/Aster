@@ -3,6 +3,35 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
+## [1.7.0] - 2026-12-29
+
+Much less memory. 100,000 documents of 100 dimensions need about 7 MiB besides page
+cache, down from about 63 MiB. The HTTP API and the clients are unchanged.
+
+### Changed
+- Ids, versions and metadata of sealed segments are read from the mapped file
+  instead of being copied to the heap.
+- The base layer of search graphs is read from its mapped file. In C++,
+  `storage_policy.graph_base = Residency::kPinned` keeps it on the heap.
+- Flushes, merges and graph builds make fewer copies, and give memory back to the
+  system when they are done.
+- C++: `Segment::rows()` returns a `RowTable`, and `SegmentMerge::Rows` replaces
+  `CopyRows`.
+
+### Fixed
+- The write buffer kept every vector twice.
+- Many rare tags, such as one per user, no longer make files and memory grow with the
+  square of the number of documents. 30,000 small documents with a tag each took
+  117 MiB on disk and now take 10 MiB.
+- C++: ids and tags longer than 65,535 bytes are refused when written. They used to
+  damage the segment.
+
+### Upgrading
+- Data of earlier releases opens as it is.
+- Going back to 1.6.0 works, with graphs built again, unless a collection has many
+  rare tags: segments whose tag bitmaps would exceed 1 MiB use a new format that
+  earlier releases refuse. Take a backup first if you may need to go back.
+
 ## [1.6.0] - 2026-12-28
 
 All client libraries can now configure and manage the database. The storage format

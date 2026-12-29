@@ -8,6 +8,7 @@
 #include "aster/core/features.h"
 #include "aster/core/types.h"
 #include "aster/index/row_mask.h"
+#include "aster/index/row_table.h"
 #include "aster/index/vector_encoding.h"
 
 #if ASTER_ENABLE_HNSW
@@ -61,23 +62,23 @@ struct IndexEntry {
 std::unique_ptr<VectorIndex> BuildExactIndex(Metric metric,
                                              std::vector<IndexEntry> entries);
 
-// Zero-copy build over Segment-owned rows (vectors live once in `rows`).
+// Zero-copy build over rows that hold their own vectors.
 std::unique_ptr<VectorIndex> BuildExactIndex(
-    Metric metric, std::shared_ptr<const std::vector<Row>> rows);
+    Metric metric, std::shared_ptr<const RowTable> rows);
 
 // Exact index over packed codes: `live_slots[row_ordinal]` is the store slot
 // for live rows (UINT32_MAX if tombstone / empty). Scores codes directly;
 // large scans are split across ThreadPool::Shared() on the Server profile.
 std::unique_ptr<VectorIndex> BuildExactIndex(
-    Metric metric, std::shared_ptr<const std::vector<Row>> rows,
+    Metric metric, std::shared_ptr<const RowTable> rows,
     std::shared_ptr<const CompactVectorStore> packed,
     std::shared_ptr<const std::vector<uint32_t>> live_slots);
 
 // Exact top_k over the given rows only (sorted ordinals, e.g. a tag filter's
 // matches). Rows without a vector and rows in `hidden` are skipped.
 std::vector<RowHit> ExactSearchOrdinals(
-    Metric metric, const std::vector<Row>& rows,
-    const CompactVectorStore* packed, const std::vector<uint32_t>* live_slots,
+    Metric metric, const RowTable& rows, const CompactVectorStore* packed,
+    const std::vector<uint32_t>* live_slots,
     std::span<const uint32_t> ordinals, VectorView query, uint32_t top_k,
     const RowMask* hidden = nullptr);
 
@@ -94,7 +95,7 @@ std::unique_ptr<VectorIndex> BuildHnswIndex(Metric metric, HnswParams params,
 // Null when the graph does not fit the rows.
 std::unique_ptr<VectorIndex> LoadHnswIndexFromGraph(
     Metric metric, HnswGraph graph,
-    std::shared_ptr<const std::vector<Row>> rows,
+    std::shared_ptr<const RowTable> rows,
     std::shared_ptr<const CompactVectorStore> packed = nullptr,
     std::shared_ptr<const std::vector<uint32_t>> live_slots = nullptr);
 std::unique_ptr<VectorIndex> LoadHnswIndexFromGraph(

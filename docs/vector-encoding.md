@@ -80,8 +80,8 @@ db->Flush();  // packs + remaps the sealed segment; WAL/memtable stay float32
   payload size, `VectorHeapBytesUsed()` is anonymous RAM.
 - `Get` materializes one vector; exact / HNSW search scores packed codes
   without keeping a float32 copy of the corpus.
-- HNSW build expands via `MaterializedRows()` once, persists `.hnsw`, then
-  READY search reuses the sealed packed/mmap store.
+- HNSW builds read the packed codes in place, persist `.hnsw`, then READY search
+  reuses the sealed packed/mmap store.
 
 ### Residency (`StoragePolicy`)
 

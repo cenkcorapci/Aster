@@ -22,6 +22,7 @@
 #include "aster/core/thread_pool.h"
 #include "aster/db/db_impl.h"
 #include "aster/db/row_codec.h"
+#include "aster/platform/mapped_file.h"
 #include "aster/platform/s3_storage.h"
 #include "aster/storage/manifest.h"
 #include "aster/storage/sstable.h"
@@ -128,16 +129,29 @@ Result<std::shared_ptr<const Segment>> Db::Impl::LoadSegment(
   auto released = reader.value()->ReleaseForSegment();
   if (!released.ok()) return released.status();
   SstableReader::SegmentPayload payload = std::move(released).value();
-  if (payload.packed != nullptr) {
-    return Segment::BuildFromPacked(id, options_.metric,
-                                    std::move(payload.rows),
-                                    std::move(payload.packed),
-                                    std::move(payload.live_slots),
-                                    payload.encoding);
+  if (payload.packed == nullptr) {  // nothing but tombstones
+    return Segment::Build(id, options_.metric, std::move(payload.rows));
   }
-  return Segment::Build(id, options_.metric, std::move(payload.rows),
-                        options_.vector_encoding);
+  return Segment::BuildFromPacked(id, options_.metric, std::move(payload.rows),
+                                  std::move(payload.packed),
+                                  std::move(payload.live_slots),
+                                  payload.encoding);
 }
+
+#if ASTER_ENABLE_HNSW
+Result<HnswGraph> Db::Impl::LoadGraph(uint64_t id) const {
+  auto mapped = MappedFile::Open(PathTo(HnswName(id)));
+  if (!mapped.ok()) return mapped.status();
+  const std::shared_ptr<MappedFile> file = std::move(mapped).value();
+  if (options_.storage_policy.graph_base == Residency::kPinned) {
+    return HnswGraph::Load(file->view());
+  }
+  auto graph = HnswGraph::LoadView(file->view(), file);
+  // Loading read the file front to back; searches jump around in it.
+  if (graph.ok()) file->AdviseRandom(0, file->size());
+  return graph;
+}
+#endif
 
 Status Db::Impl::RecoverSegments() {
   if (!FileExists(PathTo("MANIFEST"))) return Status::Ok();
@@ -162,7 +176,7 @@ Status Db::Impl::RecoverSegments() {
     // (tla CrashRecover).
     if (!entry.hnsw_path.empty() && (*out)->TryBeginIndexBuild()) {
       std::unique_ptr<VectorIndex> index;
-      auto graph = HnswGraph::LoadFromFile(PathTo(entry.hnsw_path));
+      auto graph = LoadGraph(entry.segment_id);
       if (graph.ok()) {
         index = LoadHnswIndexFromGraph(
             options_.metric, std::move(graph).value(), (*out)->ShareRows(),

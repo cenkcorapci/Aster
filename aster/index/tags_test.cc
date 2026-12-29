@@ -79,6 +79,50 @@ TEST(TagIndex, PayloadRoundTrip) {
   EXPECT_EQ(back.MatchCount({"odd"}), 1u);
 }
 
+TEST(TagIndex, ListsRoundTripAndAreSmallerForRareTags) {
+  std::vector<Row> rows;
+  for (int i = 0; i < 2000; ++i) {
+    rows.push_back(MakeRow(std::to_string(i),
+                           {"all", "user-" + std::to_string(i)}));
+  }
+  const TagIndex index = TagIndex::Build(rows);
+  const std::string lists = index.SerializePayload(/*lists=*/true);
+  EXPECT_EQ(lists.size(), index.PayloadBytes(true));
+  EXPECT_EQ(index.SerializePayload().size(), index.PayloadBytes(false));
+  EXPECT_LT(lists.size() * 5, index.PayloadBytes(false));
+
+  bool damaged = true;
+  const TagIndex back = TagIndex::ParsePayload(lists, 2000, &damaged);
+  EXPECT_FALSE(damaged);
+  EXPECT_EQ(back.MatchCount({"all"}), 2000u);
+  EXPECT_EQ(back.Matching({"user-1234"}).ordinals(),
+            std::vector<uint32_t>{1234});
+
+  // No prefix of it parses cleanly.
+  for (size_t size = 1; size < lists.size(); size += 97) {
+    (void)TagIndex::ParsePayload(std::string_view(lists).substr(0, size), 2000,
+                                 &damaged);
+    EXPECT_TRUE(damaged) << size;
+  }
+  // Rows outside the segment are refused.
+  (void)TagIndex::ParsePayload(lists, 1000, &damaged);
+  EXPECT_TRUE(damaged);
+}
+
+TEST(TagIndex, KnowsTheTagsOfEachRow) {
+  const std::vector<Row> rows = {MakeRow("a", {"x", "z"}), MakeRow("b", {}),
+                                 MakeRow("c", {"y"}), MakeRow("d", {"x", "y"})};
+  const TagIndex index = TagIndex::Build(rows);
+  const TagIndex back = TagIndex::ParsePayload(index.SerializePayload(), 4);
+  for (const TagIndex* i : {&index, &back}) {
+    for (uint32_t row = 0; row < 5; ++row) {
+      std::set<std::string> tags;
+      i->ForEachTagOf(row, [&](const std::string& tag) { tags.insert(tag); });
+      EXPECT_EQ(tags, row < 4 ? rows[row].tags : std::set<std::string>{});
+    }
+  }
+}
+
 TEST(AdaptiveFetchK, FloorCeilingAndSelectivity) {
   const uint32_t k = 10;
   const uint32_t ef = 128;

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "aster/core/features.h"
+#include "aster/core/memory.h"
 #include "aster/core/thread_pool.h"
 #include "aster/index/distance.h"
 #include "aster/index/packed_scorer.h"
@@ -106,28 +107,28 @@ std::vector<TopKHeap::Entry> ScanPacked(const PackedQuery& query, size_t n,
   return heap.TakeSorted();
 }
 
-std::vector<SearchHit> WithIds(const std::vector<Row>& rows,
+std::vector<SearchHit> WithIds(const RowTable& rows,
                                const std::vector<RowHit>& hits) {
   std::vector<SearchHit> out;
   out.reserve(hits.size());
-  for (const RowHit& hit : hits) out.push_back({rows[hit.ordinal].id, hit.score});
+  for (const RowHit& hit : hits) {
+    out.push_back({RowId(rows.id(hit.ordinal)), hit.score});
+  }
   return out;
 }
 
-// Exact index over a shared row vector (one float copy in Segment::rows).
+// Exact index over rows that hold their own vectors.
 class ExactIndex final : public VectorIndex {
  public:
-  ExactIndex(Metric metric, std::shared_ptr<const std::vector<Row>> rows)
+  ExactIndex(Metric metric, std::shared_ptr<const RowTable> rows)
       : metric_(metric), rows_(std::move(rows)) {
     if (!rows_) return;
     live_.reserve(rows_->size());
-    for (size_t i = 0; i < rows_->size(); ++i) {
-      const Row& row = (*rows_)[i];
-      if (row.tombstone || row.vector.empty()) continue;
-      live_.push_back(static_cast<uint32_t>(i));
-      if (metric_ == Metric::kCosine) {
-        norms_.push_back(std::sqrt(Dot(row.vector, row.vector)));
-      }
+    for (uint32_t i = 0; i < rows_->size(); ++i) {
+      const VectorView v = rows_->vector(i);
+      if (rows_->tombstone(i) || v.empty()) continue;
+      live_.push_back(i);
+      if (metric_ == Metric::kCosine) norms_.push_back(std::sqrt(Dot(v, v)));
     }
   }
 
@@ -140,7 +141,7 @@ class ExactIndex final : public VectorIndex {
     const float qnorm = QueryNorm(metric_, query);
     TopKHeap heap(top_k);
     for (size_t j = 0; j < live_.size(); ++j) {
-      const std::vector<float>& vec = (*rows_)[live_[j]].vector;
+      const VectorView vec = rows_->vector(live_[j]);
       if (vec.size() != query.size()) continue;  // rows of mixed dimension
       if (hidden != nullptr && hidden->Contains(live_[j])) continue;
       heap.Push(ScoreRow(metric_, query, qnorm, vec,
@@ -160,7 +161,7 @@ class ExactIndex final : public VectorIndex {
 
  private:
   Metric metric_;
-  std::shared_ptr<const std::vector<Row>> rows_;
+  std::shared_ptr<const RowTable> rows_;
   std::vector<uint32_t> live_;
   std::vector<float> norms_;  // parallel to live_ when metric is Cosine
 };
@@ -169,7 +170,7 @@ class ExactIndex final : public VectorIndex {
 class ExactIndexPacked final : public VectorIndex {
  public:
   ExactIndexPacked(Metric metric,
-                   std::shared_ptr<const std::vector<Row>> rows,
+                   std::shared_ptr<const RowTable> rows,
                    std::shared_ptr<const CompactVectorStore> packed,
                    std::shared_ptr<const std::vector<uint32_t>> live_slots)
       : metric_(metric),
@@ -177,12 +178,13 @@ class ExactIndexPacked final : public VectorIndex {
         packed_(std::move(packed)),
         live_slots_(std::move(live_slots)) {
     if (!rows_ || !packed_ || !live_slots_) return;
-    const size_t n = std::min(rows_->size(), live_slots_->size());
+    const size_t n = std::min<size_t>(rows_->size(), live_slots_->size());
     ordinals_.reserve(n);
     bool dense = true;  // the i-th live row sits in slot i
     for (size_t i = 0; i < n; ++i) {
       const uint32_t slot = (*live_slots_)[i];
-      if ((*rows_)[i].tombstone || slot >= packed_->size()) continue;
+      // Tombstones have no slot.
+      if (slot >= packed_->size()) continue;
       dense = dense && slot == ordinals_.size();
       ordinals_.push_back(static_cast<uint32_t>(i));
     }
@@ -190,7 +192,7 @@ class ExactIndexPacked final : public VectorIndex {
     dense_slots_ = dense;
     // Without tombstones position == ordinal == slot; keep no per-row state.
     if (dense && live_ == rows_->size()) {
-      ordinals_ = {};
+      FreeStorage(ordinals_);
     } else {
       ordinals_.shrink_to_fit();
     }
@@ -237,7 +239,7 @@ class ExactIndexPacked final : public VectorIndex {
   }
 
   Metric metric_;
-  std::shared_ptr<const std::vector<Row>> rows_;
+  std::shared_ptr<const RowTable> rows_;
   std::shared_ptr<const CompactVectorStore> packed_;
   std::shared_ptr<const std::vector<uint32_t>> live_slots_;
   size_t live_ = 0;
@@ -249,24 +251,26 @@ class ExactIndexPacked final : public VectorIndex {
 
 std::unique_ptr<VectorIndex> BuildExactIndex(Metric metric,
                                              std::vector<IndexEntry> entries) {
-  auto rows = std::make_shared<std::vector<Row>>();
-  rows->reserve(entries.size());
+  std::vector<Row> rows;
+  rows.reserve(entries.size());
   for (auto& e : entries) {
     Row row;
     row.id = std::move(e.id);
     row.vector.assign(e.vector.begin(), e.vector.end());
-    rows->push_back(std::move(row));
+    rows.push_back(std::move(row));
   }
+  auto table = RowTable::FromRows(std::move(rows));
+  if (!table.ok()) return nullptr;
+  return std::make_unique<ExactIndex>(metric, std::move(table).value());
+}
+
+std::unique_ptr<VectorIndex> BuildExactIndex(
+    Metric metric, std::shared_ptr<const RowTable> rows) {
   return std::make_unique<ExactIndex>(metric, std::move(rows));
 }
 
 std::unique_ptr<VectorIndex> BuildExactIndex(
-    Metric metric, std::shared_ptr<const std::vector<Row>> rows) {
-  return std::make_unique<ExactIndex>(metric, std::move(rows));
-}
-
-std::unique_ptr<VectorIndex> BuildExactIndex(
-    Metric metric, std::shared_ptr<const std::vector<Row>> rows,
+    Metric metric, std::shared_ptr<const RowTable> rows,
     std::shared_ptr<const CompactVectorStore> packed,
     std::shared_ptr<const std::vector<uint32_t>> live_slots) {
   return std::make_unique<ExactIndexPacked>(metric, std::move(rows),
@@ -275,8 +279,8 @@ std::unique_ptr<VectorIndex> BuildExactIndex(
 }
 
 std::vector<RowHit> ExactSearchOrdinals(
-    Metric metric, const std::vector<Row>& rows,
-    const CompactVectorStore* packed, const std::vector<uint32_t>* live_slots,
+    Metric metric, const RowTable& rows, const CompactVectorStore* packed,
+    const std::vector<uint32_t>* live_slots,
     std::span<const uint32_t> ordinals, VectorView query, uint32_t top_k,
     const RowMask* hidden) {
   if (ordinals.empty() || top_k == 0 || query.empty()) return {};
@@ -308,14 +312,11 @@ std::vector<RowHit> ExactSearchOrdinals(
   TopKHeap heap(top_k);
   for (uint32_t ord : ordinals) {
     if (ord >= rows.size()) continue;
-    const Row& row = rows[ord];
-    if (row.tombstone || row.vector.size() != query.size() || skip(ord)) {
-      continue;
-    }
-    const float norm = metric == Metric::kCosine
-                           ? std::sqrt(Dot(row.vector, row.vector))
-                           : 0.0f;
-    heap.Push(ScoreRow(metric, query, qnorm, row.vector, norm), ord);
+    const VectorView v = rows.vector(ord);
+    if (rows.tombstone(ord) || v.size() != query.size() || skip(ord)) continue;
+    const float norm =
+        metric == Metric::kCosine ? std::sqrt(Dot(v, v)) : 0.0f;
+    heap.Push(ScoreRow(metric, query, qnorm, v, norm), ord);
   }
   for (const auto& e : heap.TakeSorted()) out.push_back({e.ordinal, e.score});
   return out;

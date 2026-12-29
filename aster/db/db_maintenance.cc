@@ -8,6 +8,7 @@
 
 #include "aster/core/features.h"
 #include "aster/core/hash.h"
+#include "aster/core/memory.h"
 #include "aster/core/thread_pool.h"
 #include "aster/db/db_impl.h"
 #include "aster/storage/compaction.h"
@@ -58,12 +59,15 @@ Status Db::Impl::RotateAndFlush() {
 }
 
 Status Db::Impl::FlushFrozen() {
+  size_t freed = 0;  // by the previous round, whose view is gone by now
   for (;;) {
+    NoteFreedMemory(freed);
     const std::shared_ptr<const View> view = CurrentView();
     if (view->frozen.empty()) {
       return manifest_stale_.load() ? PublishManifest() : Status::Ok();
     }
     const Status st = FlushStage(view->frozen.front());
+    freed = view->frozen.front()->rows.approximate_bytes();
     {
       std::lock_guard lock(write_mu_);
       flush_error_ = st;
@@ -77,26 +81,35 @@ Status Db::Impl::FlushStage(const std::shared_ptr<Stage>& stage) {
   const ConcurrentMemtable& memtable = stage->rows;
   const std::vector<uint32_t> entries = memtable.SortedEntries();
 
-  // Readers keep using the memtable, so rows are copied out of it.
-  std::vector<Row> rows;
-  rows.reserve(entries.size());
   uint32_t dimension = 0;
   bool uniform = true;
   for (uint32_t entry : entries) {
-    rows.push_back(memtable.row(entry));
-    rows.back().vector = {};
-    if (rows.back().tombstone) continue;
+    if (memtable.row(entry).tombstone) continue;
     const auto size = static_cast<uint32_t>(memtable.vector(entry).size());
     if (dimension == 0) dimension = size;
     uniform = uniform && size == dimension;
   }
+  // Readers keep using the memtable, so rows are copied out of it.
+  RowTableBuilder builder;
+  builder.Reserve(entries.size());
+  for (uint32_t entry : entries) {
+    const Row& row = memtable.row(entry);
+    builder.Add(row.id, StampOf(row), row.tombstone, row.metadata);
+    for (const std::string& tag : row.tags) builder.AddTag(tag);
+    if (!uniform) {
+      const VectorView v = memtable.vector(entry);
+      builder.SetVector({v.begin(), v.end()});
+    }
+  }
+  auto rows = std::move(builder).Finish();
+  if (!rows.ok()) return rows.status();
 
   const uint64_t id = next_segment_id_.fetch_add(1);
   Result<std::shared_ptr<const Segment>> made = Status::Internal();
   if (uniform) {
     const VectorEncoding encoding = options_.vector_encoding;
     made = MakeSegment(
-        id, std::move(rows), dimension,
+        id, std::move(rows).value(), dimension,
         [&](size_t row, std::string* out) -> Status {
           const size_t begin = out->size();
           const size_t bytes =
@@ -110,11 +123,7 @@ Status Db::Impl::FlushStage(const std::shared_ptr<Stage>& stage) {
   } else if (!durable() &&
              options_.vector_encoding == VectorEncoding::kFloat32) {
     // Vectors of several sizes stay on their rows.
-    for (size_t i = 0; i < rows.size(); ++i) {
-      const VectorView v = memtable.vector(entries[i]);
-      rows[i].vector.assign(v.begin(), v.end());
-    }
-    made = Segment::Build(id, options_.metric, std::move(rows));
+    made = Segment::Build(id, options_.metric, std::move(rows).value());
   } else {
     made = Status::InvalidArgument("inconsistent vector dimension");
   }
@@ -142,7 +151,7 @@ Status Db::Impl::FlushStage(const std::shared_ptr<Stage>& stage) {
 }
 
 Result<std::shared_ptr<const Segment>> Db::Impl::MakeSegment(
-    uint64_t id, std::vector<Row> rows, uint32_t dimension,
+    uint64_t id, std::shared_ptr<const RowTable> rows, uint32_t dimension,
     const std::function<Status(size_t, std::string*)>& append_codes) {
   if (durable()) {
     // Written, then reopened through mmap: sealed vectors are not kept on the
@@ -151,10 +160,11 @@ Result<std::shared_ptr<const Segment>> Db::Impl::MakeSegment(
     SstableWriteOptions write_options;
     write_options.vector_encoding = options_.vector_encoding;
     write_options.sync = sync_files();
-    Status st = WriteSstable(PathTo(name), id, options_.metric, rows,
+    Status st = WriteSstable(PathTo(name), id, options_.metric, *rows,
                              {dimension, append_codes}, write_options);
     if (st.ok()) st = MirrorObject(name);
     if (st.ok()) {
+      rows.reset();
       auto loaded = LoadSegment(id, PathTo(name));
       if (loaded.ok()) return loaded;
       st = loaded.status();
@@ -166,14 +176,14 @@ Result<std::shared_ptr<const Segment>> Db::Impl::MakeSegment(
   if (dimension == 0) {  // nothing but tombstones and rows without a vector
     return Segment::Build(id, options_.metric, std::move(rows));
   }
-  std::vector<uint32_t> slots(rows.size(), 0xFFFFFFFFu);
+  std::vector<uint32_t> slots(rows->size(), RowTable::kNoSlot);
   std::vector<uint8_t> payload;
   payload.reserve(static_cast<size_t>(
-      PackedPayloadBytes(options_.vector_encoding, dimension, rows.size())));
+      PackedPayloadBytes(options_.vector_encoding, dimension, rows->live_size())));
   std::string codes;
   uint32_t live = 0;
-  for (size_t i = 0; i < rows.size(); ++i) {
-    if (rows[i].tombstone) continue;
+  for (uint32_t i = 0; i < rows->size(); ++i) {
+    if (rows->tombstone(i)) continue;
     codes.clear();
     if (auto st = append_codes(i, &codes); !st.ok()) return st;
     payload.insert(payload.end(), codes.begin(), codes.end());
@@ -183,7 +193,7 @@ Result<std::shared_ptr<const Segment>> Db::Impl::MakeSegment(
       options_.vector_encoding, dimension, live, std::move(payload));
   if (!store.ok()) return store.status();
   return Segment::BuildFromPacked(
-      id, options_.metric, std::make_shared<std::vector<Row>>(std::move(rows)),
+      id, options_.metric, std::move(rows),
       std::make_shared<const CompactVectorStore>(std::move(store).value()),
       std::make_shared<const std::vector<uint32_t>>(std::move(slots)),
       options_.vector_encoding);
@@ -198,16 +208,16 @@ void Db::Impl::HideReplaced(LiveSegment& older, LiveSegment& newer) {
       newer.segment->row_count() <= older.segment->row_count();
   const LiveSegment& probe = probe_newer ? newer : older;
   const LiveSegment& target = probe_newer ? older : newer;
-  const std::vector<Row>& rows = probe.segment->rows();
+  const RowTable& rows = probe.segment->rows();
   std::vector<uint32_t> lost_older, lost_newer;
   for (uint32_t i = 0; i < rows.size(); ++i) {
     if (hidden(probe, i)) continue;
-    const uint32_t j = target.segment->Find(rows[i].id);
+    const uint32_t j = target.segment->Find(rows.id(i));
     if (j == Segment::kNoRow || hidden(target, j)) continue;
     const uint32_t in_older = probe_newer ? j : i;
     const uint32_t in_newer = probe_newer ? i : j;
-    if (NewerThan(newer.segment->rows()[in_newer],
-                  older.segment->rows()[in_older])) {
+    if (NewerThan(newer.segment->rows().stamp(in_newer),
+                  older.segment->rows().stamp(in_older))) {
       lost_older.push_back(in_older);
     } else {
       lost_newer.push_back(in_newer);
@@ -220,7 +230,7 @@ void Db::Impl::HideReplaced(LiveSegment& older, LiveSegment& newer) {
                     ? std::make_shared<RowMask>(*s.hidden)
                     : std::make_shared<RowMask>(s.segment->row_count());
     for (uint32_t row : lost) {
-      if (mask->Insert(row) && !s.segment->rows()[row].tombstone) {
+      if (mask->Insert(row) && !s.segment->rows().tombstone(row)) {
         --s.live_rows;
       }
     }
@@ -461,14 +471,15 @@ Status Db::Impl::CompactInputs(const View& view,
   for (const auto& stage : view.frozen) memtables.push_back(&stage->rows);
   memtables.push_back(&view.active->rows);
   const SegmentMerge merge(
-      std::move(segments), std::move(hidden), [&](const Row& tombstone) {
+      std::move(segments), std::move(hidden),
+      [&](std::string_view id, const RowStamp& stamp) {
         if (!full) return false;
-        const uint64_t hash = Hash64(tombstone.id);
+        const uint64_t hash = Hash64(id);
         for (const ConcurrentMemtable* memtable : memtables) {
           const uint32_t entry =
-              memtable->Find(tombstone.id, hash, ConcurrentMemtable::kNone);
+              memtable->Find(id, hash, ConcurrentMemtable::kNone);
           if (entry != ConcurrentMemtable::kNone &&
-              !NewerThan(memtable->row(entry), tombstone)) {
+              !NewerThan(StampOf(memtable->row(entry)), stamp)) {
             return false;
           }
         }
@@ -478,20 +489,18 @@ Status Db::Impl::CompactInputs(const View& view,
   std::vector<LiveSegment> outputs;
   const auto add_output = [&](SegmentMerge::Range range) -> Status {
     const uint64_t id = next_segment_id_.fetch_add(1);
-    std::vector<Row> rows = merge.CopyRows(range);
+    auto rows = merge.Rows(range, /*with_vectors=*/!merge.uniform_dimension());
+    if (!rows.ok()) return rows.status();
     Result<std::shared_ptr<const Segment>> made = Status::Internal();
     if (merge.uniform_dimension()) {
-      made = MakeSegment(id, std::move(rows), merge.dimension(),
+      made = MakeSegment(id, std::move(rows).value(), merge.dimension(),
                          [&](size_t row, std::string* out) {
                            return merge.AppendCodes(range.begin + row,
                                                     options_.vector_encoding,
                                                     out);
                          });
     } else {
-      for (size_t i = 0; i < rows.size(); ++i) {
-        if (!rows[i].tombstone) rows[i].vector = merge.VectorOf(range.begin + i);
-      }
-      made = Segment::Build(id, options_.metric, std::move(rows));
+      made = Segment::Build(id, options_.metric, std::move(rows).value());
     }
     if (!made.ok()) return made.status();
     LiveSegment output;
@@ -661,8 +670,18 @@ Status Db::Impl::InstallIndex(const Segment& segment, Result<HnswGraph> graph) {
     graph.value().set_segment_id(segment.id());
     if (durable()) {
       // Not synced: a graph lost in a power failure is simply built again.
-      st = WriteFileAtomic(PathTo(name), graph.value().Serialize(),
-                           /*sync=*/false);
+      auto file = AtomicFile::Create(PathTo(name));
+      st = file.ok() ? graph.value().Write([&](std::string_view piece) {
+        return file.value().Append(piece);
+      })
+                     : file.status();
+      if (st.ok()) st = file.value().Commit(/*sync=*/false);
+      // From here on the graph is read from its file.
+      graph = Status::Internal();
+      if (st.ok()) {
+        graph = LoadGraph(segment.id());
+        if (!graph.ok()) st = graph.status();
+      }
       if (st.ok()) st = MirrorObject(name);
       if (st.ok()) st = PinHnswUpperLayers(segment.id());
     }
@@ -672,6 +691,10 @@ Status Db::Impl::InstallIndex(const Segment& segment, Result<HnswGraph> graph) {
     index = LoadHnswIndexFromGraph(
         options_.metric, std::move(graph).value(), segment.ShareRows(),
         segment.SharePackedVectors(), segment.ShareLiveSlots());
+    // What the build needed for its lists.
+    NoteFreedMemory(segment.live_row_count() *
+                    (HnswLayer0MaxDegree(options_.hnsw_params) + 1) *
+                    sizeof(uint32_t));
     if (index == nullptr) st = Status::Internal("hnsw graph does not fit rows");
   }
   if (st.ok()) {
@@ -698,8 +721,9 @@ Status Db::Impl::BuildIndex(const std::shared_ptr<const Segment>& segment) {
   } else {
     std::vector<std::vector<float>> vectors;
     for (uint32_t row = 0; row < segment->row_count(); ++row) {
-      if (segment->rows()[row].vector.empty()) continue;
-      vectors.push_back(segment->rows()[row].vector);
+      const VectorView v = segment->rows().vector(row);
+      if (v.empty()) continue;
+      vectors.emplace_back(v.begin(), v.end());
       ordinals.push_back(row);
     }
     graph = builder.Build(vectors, ordinals);

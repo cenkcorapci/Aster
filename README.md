@@ -50,8 +50,10 @@ Other ways to run it: [install from source](#install), [embed it in C++](#embed-
 
 ## Why Aster
 
-- **Small footprint.** Sealed vectors are memory-mapped, not copied to the heap,
-  and can be stored as float32, float16, int8 or binary.
+- **Small footprint.** Sealed vectors, ids, metadata and search graphs are
+  memory-mapped, not copied to the heap: 100,000 documents of 100 dimensions need
+  about [7 MiB](docs/ram-efficiency.md#170-versus-160) besides page cache, which the
+  system can take back. Vectors can be stored as float32, float16, int8 or binary.
 - **Durable.** With a data directory, writes go to a write-ahead log, then to immutable
   segments with compaction and crash recovery.
 - **Searchable while indexing.** New segments answer exact scans until their HNSW

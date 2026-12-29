@@ -13,13 +13,16 @@ class Cursor {
  public:
   Cursor(const Segment& segment, const RowMask* hidden)
       : rows_(segment.rows()), hidden_(hidden) {
-    const auto by_id = [](const Row& a, const Row& b) { return a.id < b.id; };
     // Segments are sorted; tolerate hand-made ones that are not.
-    if (!std::is_sorted(rows_.begin(), rows_.end(), by_id)) {
+    bool sorted = true;
+    for (uint32_t i = 1; i < rows_.size() && sorted; ++i) {
+      sorted = rows_.id(i - 1) <= rows_.id(i);
+    }
+    if (!sorted) {
       order_.resize(rows_.size());
       for (uint32_t i = 0; i < order_.size(); ++i) order_[i] = i;
       std::sort(order_.begin(), order_.end(), [&](uint32_t a, uint32_t b) {
-        return by_id(rows_[a], rows_[b]);
+        return rows_.id(a) < rows_.id(b);
       });
     }
     SkipHidden();
@@ -29,7 +32,7 @@ class Cursor {
   uint32_t ordinal() const {
     return order_.empty() ? static_cast<uint32_t>(next_) : order_[next_];
   }
-  const Row& row() const { return rows_[ordinal()]; }
+  std::string_view id() const { return rows_.id(ordinal()); }
   void Advance() {
     ++next_;
     SkipHidden();
@@ -42,7 +45,7 @@ class Cursor {
     }
   }
 
-  const std::vector<Row>& rows_;
+  const RowTable& rows_;
   const RowMask* hidden_;
   std::vector<uint32_t> order_;
   size_t next_ = 0;
@@ -52,7 +55,7 @@ class Cursor {
 
 SegmentMerge::SegmentMerge(
     Inputs inputs, std::vector<const RowMask*> hidden,
-    const std::function<bool(const Row&)>& drop_tombstone)
+    const DropTombstone& drop_tombstone)
     : inputs_(std::move(inputs)) {
   size_t total = 0;
   std::vector<Cursor> cursors;
@@ -67,7 +70,7 @@ SegmentMerge::SegmentMerge(
   // Equal ids leave the heap in input order, so of two rows with the same
   // timestamp and version the one written first wins, as in a memtable.
   const auto later = [&](uint32_t a, uint32_t b) {
-    const int order = cursors[a].row().id.compare(cursors[b].row().id);
+    const int order = cursors[a].id().compare(cursors[b].id());
     return order != 0 ? order > 0 : a > b;
   };
   std::make_heap(heap.begin(), heap.end(), later);
@@ -84,24 +87,27 @@ SegmentMerge::SegmentMerge(
 
   while (!heap.empty()) {
     Source newest{heap.front(), cursors[heap.front()].ordinal()};
-    const Row* row = &cursors[heap.front()].row();
+    const std::string_view id = cursors[heap.front()].id();
+    RowStamp stamp = inputs_[newest.input]->rows().stamp(newest.ordinal);
     advance();
-    while (!heap.empty() && cursors[heap.front()].row().id == row->id) {
-      const Row& other = cursors[heap.front()].row();
-      if (NewerThan(other, *row)) {
-        newest = {heap.front(), cursors[heap.front()].ordinal()};
-        row = &other;
+    while (!heap.empty() && cursors[heap.front()].id() == id) {
+      const Source other{heap.front(), cursors[heap.front()].ordinal()};
+      const RowStamp written =
+          inputs_[other.input]->rows().stamp(other.ordinal);
+      if (NewerThan(written, stamp)) {
+        newest = other;
+        stamp = written;
       }
       advance();
     }
-    if (row->tombstone) {
-      if (!drop_tombstone(*row)) rows_.push_back(newest);
+    const Segment& input = *inputs_[newest.input];
+    if (input.rows().tombstone(newest.ordinal)) {
+      if (!drop_tombstone(id, stamp)) rows_.push_back(newest);
       continue;
     }
-    const Segment& input = *inputs_[newest.input];
-    const uint32_t dimension = row->vector.empty()
-                                   ? input.dimension()
-                                   : static_cast<uint32_t>(row->vector.size());
+    const VectorView own = input.rows().vector(newest.ordinal);
+    const uint32_t dimension =
+        own.empty() ? input.dimension() : static_cast<uint32_t>(own.size());
     if (dimension_ == 0) dimension_ = dimension;
     if (dimension != dimension_) uniform_dimension_ = false;
     rows_.push_back(newest);
@@ -117,9 +123,11 @@ std::vector<SegmentMerge::Range> SegmentMerge::Split(
   size_t begin = 0;
   uint64_t bytes = 0;
   for (size_t i = 0; i < rows_.size(); ++i) {
-    const Row& row = RowAt(i);
-    uint64_t size = kRowOverhead + row.id.size() + row.metadata.size();
-    if (!row.tombstone) size += vector_bytes;
+    const RowTable& table = TableOf(i);
+    const uint32_t row = rows_[i].ordinal;
+    uint64_t size =
+        kRowOverhead + table.id(row).size() + table.metadata(row).size();
+    if (!table.tombstone(row)) size += vector_bytes;
     if (i > begin && bytes + size > max_bytes) {
       ranges.push_back({begin, i});
       begin = i;
@@ -131,26 +139,27 @@ std::vector<SegmentMerge::Range> SegmentMerge::Split(
   return ranges;
 }
 
-std::vector<Row> SegmentMerge::CopyRows(Range range) const {
-  std::vector<Row> out(range.end - range.begin);
+Result<std::shared_ptr<const RowTable>> SegmentMerge::Rows(
+    Range range, bool with_vectors) const {
+  RowTableBuilder out;
+  out.Reserve(range.end - range.begin);
   for (size_t i = range.begin; i < range.end; ++i) {
-    const Row& from = RowAt(i);
-    Row& to = out[i - range.begin];
-    to.id = from.id;
-    to.metadata = from.metadata;
-    to.tags = from.tags;
-    to.timestamp = from.timestamp;
-    to.version = from.version;
-    to.tombstone = from.tombstone;
+    const RowTable& table = TableOf(i);
+    const uint32_t row = rows_[i].ordinal;
+    out.Add(table.id(row), table.stamp(row), table.tombstone(row),
+            table.metadata(row));
+    table.tag_index().ForEachTagOf(
+        row, [&](const std::string& tag) { out.AddTag(tag); });
+    if (with_vectors && !table.tombstone(row)) out.SetVector(VectorOf(i));
   }
-  return out;
+  return std::move(out).Finish();
 }
 
 std::vector<uint32_t> SegmentMerge::LiveSlots(Range range) const {
   std::vector<uint32_t> slots(range.end - range.begin, kNoSlot);
   uint32_t next = 0;
   for (size_t i = range.begin; i < range.end; ++i) {
-    if (!RowAt(i).tombstone) slots[i - range.begin] = next++;
+    if (!IsTombstone(i)) slots[i - range.begin] = next++;
   }
   return slots;
 }
@@ -173,7 +182,7 @@ Result<std::shared_ptr<const CompactVectorStore>> SegmentMerge::Pack(
   std::string codes;
   uint64_t count = 0;
   for (size_t i = range.begin; i < range.end; ++i) {
-    if (RowAt(i).tombstone) continue;
+    if (IsTombstone(i)) continue;
     codes.clear();
     if (auto st = AppendCodes(i, encoding, &codes); !st.ok()) return st;
     payload.insert(payload.end(), codes.begin(), codes.end());

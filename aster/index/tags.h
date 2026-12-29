@@ -2,10 +2,12 @@
 
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "aster/core/types.h"
@@ -44,12 +46,17 @@ class TagBitmap {
                                     uint32_t universe_size);
 
  private:
+  friend class TagIndex;
+  friend class TagIndexBuilder;
   std::vector<uint32_t> ordinals_;  // sorted, unique
 };
 
-// Per-segment tag → bitmap index (docs/indexing.md §7, docs/design.md).
+// Per-segment tag index (docs/indexing.md §7, docs/design.md): the rows of each
+// tag and the tags of each row.
 class TagIndex {
  public:
+  using Tag = std::pair<std::string, TagBitmap>;
+
   TagIndex() = default;
 
   static TagIndex Build(const std::vector<Row>& rows);
@@ -70,15 +77,52 @@ class TagIndex {
   // σ = |matching| / row_count. Returns 1.0 when no filter or empty segment.
   double Selectivity(const std::set<std::string>& wanted) const;
 
-  const std::map<std::string, TagBitmap>& tags() const { return tags_; }
+  // Sorted by tag.
+  const std::vector<Tag>& tags() const { return tags_; }
 
-  // SSTable §7.6 uncompressed payload (tag_count + tag + roaring_blob…).
-  std::string SerializePayload() const;
-  static TagIndex ParsePayload(std::string_view payload, uint32_t row_count);
+  // Calls fn(const std::string&) for each tag of a row, in sorted order.
+  template <typename Fn>
+  void ForEachTagOf(uint32_t row, Fn&& fn) const {
+    if (row >= row_count_ || tags_.empty()) return;
+    for (uint32_t i = row_begin_[row]; i < row_begin_[row + 1]; ++i) {
+      fn(tags_[row_tags_[i]].first);
+    }
+  }
+
+  // Heap bytes held by the index.
+  size_t MemoryUsage() const;
+
+  // SSTable §7.6 uncompressed payload (tag_count + tag + blob…). `lists` says
+  // whether the rows of a tag may be stored as a list where that is smaller
+  // than a bitset.
+  std::string SerializePayload(bool lists = false) const;
+  size_t PayloadBytes(bool lists) const;
+  // Stops at the first damaged tag and sets `*damaged` when there is one.
+  static TagIndex ParsePayload(std::string_view payload, uint32_t row_count,
+                               bool* damaged = nullptr);
 
  private:
+  friend class TagIndexBuilder;
+  // Reads the next tag; false when damaged.
+  bool ParseTag(std::string_view payload, size_t& off);
+  void IndexRows();
+
   uint32_t row_count_ = 0;
-  std::map<std::string, TagBitmap> tags_;
+  std::vector<Tag> tags_;
+  // Tags of row r: row_tags_[row_begin_[r] .. row_begin_[r + 1]), positions in
+  // tags_. Empty without tags.
+  std::vector<uint32_t> row_begin_;
+  std::vector<uint32_t> row_tags_;
+};
+
+// Collects a TagIndex row by row; rows must come in ascending order.
+class TagIndexBuilder {
+ public:
+  void Add(std::string_view tag, uint32_t row);
+  TagIndex Finish(uint32_t row_count) &&;
+
+ private:
+  std::map<std::string, TagBitmap, std::less<>> tags_;
 };
 
 // Adaptive over-fetch for filtered ANN (docs/indexing.md §7):

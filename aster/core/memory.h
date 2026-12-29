@@ -13,6 +13,19 @@ namespace aster {
 // plus sizeof(Row) overhead). Used for write-path memory budgeting.
 size_t EstimateRowBytes(const Row& row);
 
+// Empties a container and frees its memory. `c = {}` would not: it picks the
+// initializer_list assignment, which keeps the capacity.
+template <typename Container>
+void FreeStorage(Container& c) {
+  Container().swap(c);
+}
+
+// Tells that about `bytes` of heap memory were just freed. Allocators keep such
+// memory for later; once enough has piled up in the process this asks them to
+// hand it back to the operating system. Does nothing where the allocator does
+// that by itself (musl) or cannot (bare metal).
+void NoteFreedMemory(size_t bytes);
+
 // Bump / arena allocator for short-lived write-path buffers.
 // Allocations are freed only on Reset() or destruction — no per-object free.
 // Not thread-safe; Db serializes writers on mu_.

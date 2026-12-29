@@ -3,7 +3,36 @@
 #include <algorithm>
 #include <cstdlib>
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+#elif defined(__APPLE__)
+#include <malloc/malloc.h>
+#endif
+#if defined(__GLIBC__) || defined(__APPLE__)
+#include <atomic>
+#endif
+
 namespace aster {
+
+void NoteFreedMemory(size_t bytes) {
+#if defined(__GLIBC__) || defined(__APPLE__)
+  // Walking the heap takes milliseconds, so small amounts wait for company.
+  constexpr size_t kWorthwhile = size_t{16} << 20;
+  static std::atomic<size_t> pending{0};
+  if (pending.fetch_add(bytes, std::memory_order_relaxed) + bytes <
+      kWorthwhile) {
+    return;
+  }
+  pending.store(0, std::memory_order_relaxed);
+#if defined(__GLIBC__)
+  (void)::malloc_trim(0);
+#else
+  (void)::malloc_zone_pressure_relief(nullptr, 0);
+#endif
+#else
+  (void)bytes;
+#endif
+}
 namespace {
 
 constexpr size_t kAlign = 8;

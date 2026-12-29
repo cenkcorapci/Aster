@@ -41,10 +41,30 @@ struct Row {
   bool tombstone = false;       // deletion marker; purged at compaction
 };
 
+// Ids and tags are stored with a 16-bit length.
+inline constexpr size_t kMaxIdOrTagBytes = 65535;
+inline bool HasStorableNames(const Row& row) {
+  if (row.id.size() > kMaxIdOrTagBytes) return false;
+  for (const std::string& tag : row.tags) {
+    if (tag.size() > kMaxIdOrTagBytes) return false;
+  }
+  return true;
+}
+
+// When a row was written.
+struct RowStamp {
+  Timestamp timestamp = 0;
+  Version version = 0;
+};
+inline RowStamp StampOf(const Row& row) { return {row.timestamp, row.version}; }
+
 // LWW ordering: (timestamp, version) — higher wins.
-inline bool NewerThan(const Row& a, const Row& b) {
+inline bool NewerThan(const RowStamp& a, const RowStamp& b) {
   if (a.timestamp != b.timestamp) return a.timestamp > b.timestamp;
   return a.version > b.version;
+}
+inline bool NewerThan(const Row& a, const Row& b) {
+  return NewerThan(StampOf(a), StampOf(b));
 }
 
 // One approximate-nearest-neighbor hit.

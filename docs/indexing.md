@@ -546,9 +546,10 @@ directly, for all metrics. Optional float rerank remains a future knob.
 ### 10.2 Memory layout
 
 Per segment (hot → cold): entry point + upper layers (tiny, always RAM);
-layer-0 adjacency (the bulk of the graph: up to `N · M0 · 4` bytes, in RAM today);
+layer-0 adjacency (the bulk of the graph: up to `N · M0 · 4` bytes, **mmap** from the
+`.hnsw` file unless `storage_policy.graph_base` is pinned);
 vector block (**mmap**; OS page cache is the cache;
-`VectorHeapBytesUsed()` reports anonymous copies only); metadata (cold,
+`VectorHeapBytesUsed()` reports anonymous copies only); ids and metadata (**mmap**,
 never touched by traversal).
 
 Rule of thumb at `M=16` (`M0=32`): graph ≈ 128 B/vector. With cold mmap +

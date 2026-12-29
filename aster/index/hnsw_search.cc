@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "aster/core/memory.h"
 #include "aster/index/hnsw_build.h"
 #include "aster/index/hnsw_search_layer.h"
 #include "aster/index/packed_scorer.h"
@@ -80,14 +81,16 @@ class HnswIndex final : public VectorIndex {
   // RowOrdinal(node) of `graph` indexes `rows`; `node_slots` is empty when
   // node i is stored in slot i.
   HnswIndex(Metric metric, HnswGraph graph,
-            std::shared_ptr<const std::vector<Row>> rows,
+            std::shared_ptr<const RowTable> rows,
             std::shared_ptr<const CompactVectorStore> vectors,
             std::vector<uint32_t> node_slots)
       : metric_(metric),
         graph_(std::move(graph)),
         rows_(std::move(rows)),
         vectors_(std::move(vectors)),
-        node_slots_(std::move(node_slots)) {}
+        node_slots_(std::move(node_slots)) {
+    graph_.ShrinkToFit();
+  }
 
   size_t size() const override { return graph_.node_count(); }
   const HnswGraph* graph() const override { return &graph_; }
@@ -123,7 +126,7 @@ class HnswIndex final : public VectorIndex {
                                 uint32_t ef_search) const override {
     std::vector<SearchHit> hits;
     for (const RowHit& hit : SearchRows(query, top_k, ef_search, nullptr)) {
-      hits.push_back({(*rows_)[hit.ordinal].id, hit.score});
+      hits.push_back({RowId(rows_->id(hit.ordinal)), hit.score});
     }
     return hits;
   }
@@ -159,7 +162,7 @@ class HnswIndex final : public VectorIndex {
 
   Metric metric_;
   HnswGraph graph_;
-  std::shared_ptr<const std::vector<Row>> rows_;
+  std::shared_ptr<const RowTable> rows_;
   std::shared_ptr<const CompactVectorStore> vectors_;
   std::vector<uint32_t> node_slots_;
 };
@@ -194,10 +197,13 @@ std::unique_ptr<VectorIndex> BuildOver(Metric metric, const HnswParams& params,
   auto built = HnswBuilder(metric, params, rng_seed)
                    .Build(*store, std::move(ordinals));
   if (!built.ok()) return nullptr;
-  auto rows = std::make_shared<std::vector<Row>>(ids.size());
-  for (size_t i = 0; i < ids.size(); ++i) (*rows)[i].id = std::move(ids[i]);
+  RowTableBuilder rows;
+  rows.Reserve(ids.size());
+  for (const RowId& id : ids) rows.Add(id, {}, false, {});
+  auto table = std::move(rows).Finish();
+  if (!table.ok()) return nullptr;
   return std::make_unique<HnswIndex>(metric, std::move(built).value(),
-                                     std::move(rows), std::move(store),
+                                     std::move(table).value(), std::move(store),
                                      std::vector<uint32_t>{});
 }
 
@@ -205,7 +211,7 @@ std::unique_ptr<VectorIndex> BuildOver(Metric metric, const HnswParams& params,
 
 std::unique_ptr<VectorIndex> LoadHnswIndexFromGraph(
     Metric metric, HnswGraph graph,
-    std::shared_ptr<const std::vector<Row>> rows,
+    std::shared_ptr<const RowTable> rows,
     std::shared_ptr<const CompactVectorStore> packed,
     std::shared_ptr<const std::vector<uint32_t>> live_slots) {
   if (rows == nullptr) return nullptr;
@@ -217,9 +223,9 @@ std::unique_ptr<VectorIndex> LoadHnswIndexFromGraph(
     for (uint32_t node = 0; node < n; ++node) {
       const uint32_t ord = graph.RowOrdinal(node);
       if (ord >= rows->size()) return nullptr;
-      const Row& row = (*rows)[ord];
-      if (row.tombstone || row.vector.empty()) return nullptr;
-      vectors.emplace_back(row.vector);
+      const VectorView v = rows->vector(ord);
+      if (rows->tombstone(ord) || v.empty()) return nullptr;
+      vectors.emplace_back(v);
     }
     auto store = PackFloat32(vectors);
     if (store == nullptr) return nullptr;
@@ -234,21 +240,22 @@ std::unique_ptr<VectorIndex> LoadHnswIndexFromGraph(
     const uint32_t ord = graph.RowOrdinal(node);
     if (ord >= rows->size() || ord >= live_slots->size()) return nullptr;
     const uint32_t slot = (*live_slots)[ord];
-    if ((*rows)[ord].tombstone || slot == kNoSlot || slot >= packed->size()) {
-      return nullptr;
-    }
+    // Tombstones have no slot.
+    if (slot == kNoSlot || slot >= packed->size()) return nullptr;
     node_slots[node] = slot;
     identity = identity && slot == node;
   }
-  if (identity) node_slots = {};
+  if (identity) FreeStorage(node_slots);
   return std::make_unique<HnswIndex>(metric, std::move(graph), std::move(rows),
                                      std::move(packed), std::move(node_slots));
 }
 
 std::unique_ptr<VectorIndex> LoadHnswIndexFromGraph(
     Metric metric, HnswGraph graph, const std::vector<Row>& rows) {
+  auto table = RowTable::FromRows(rows);
+  if (!table.ok()) return nullptr;
   return LoadHnswIndexFromGraph(metric, std::move(graph),
-                                std::make_shared<std::vector<Row>>(rows));
+                                std::move(table).value());
 }
 
 std::vector<std::pair<uint32_t, float>> HnswSearch(

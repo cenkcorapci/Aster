@@ -172,10 +172,10 @@ Coordinator → replica set → parallel segment HNSW → merge → filter → r
 | Tier | Keep hot | Default residency |
 | --- | --- | --- |
 | Hot | Upper HNSW layers, manifests, blooms, sparse indexes, tag dict | pinned |
-| Warm | Lower graph / adjacency (cached when beneficial) | cold / cached |
-| Cold | Vector payloads, metadata | **mmap cold** (shipped for sealed vectors) |
+| Warm | Lower graph / adjacency | **mmap cold** |
+| Cold | Vector payloads, ids, metadata | **mmap cold** |
 
-Sealed SSTable vector blocks use `MappedFile` + `StoragePolicy`
+Sealed SSTables and graphs use `MappedFile` + `StoragePolicy`
 ([vector-encoding.md](vector-encoding.md)): cold demand-pages, cached
 prefaults, pinned heap-copies. Design rationale and deferred milestones:
 [ram-efficiency.md](ram-efficiency.md). SSD: mmap vectors, larger segments.

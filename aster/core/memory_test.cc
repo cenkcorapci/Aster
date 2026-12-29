@@ -11,6 +11,17 @@
 namespace aster {
 namespace {
 
+TEST(FreeStorage, GivesTheCapacityBack) {
+  std::vector<float> v(1000);
+  FreeStorage(v);
+  EXPECT_EQ(v.capacity(), 0u);
+}
+
+TEST(NoteFreedMemory, IsHarmless) {
+  NoteFreedMemory(0);
+  NoteFreedMemory(size_t{1} << 30);
+}
+
 TEST(EstimateRowBytes, CountsPayloadFields) {
   Row row;
   row.id = "abc";

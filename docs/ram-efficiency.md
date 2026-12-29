@@ -68,7 +68,8 @@ readers drop their segment ref).
 | Cosine on packed | Score int8 and binary codes directly | No decoding on the hot path |
 | PQ / OPQ | Deferred | Encoding already compresses; PQ helps when the *traversal* working set itself must be tiny — after mmap |
 | Whole-segment compression | Not for vector/graph pages | Random ANN access; Zstd/LZ4 belong on metadata / cold blobs |
-| Graph layer-0 mmap | Planned after locality relayout | Cold random HNSW without page locality is a latency trap |
+| Row ids, versions, metadata | Read in place from the mapped file | One heap object per row outweighed everything else once vectors were mapped |
+| Graph layer-0 mmap | Default since 1.7.0; `graph_base = kPinned` keeps it on the heap | With enough memory it is as fast as the heap; short of memory the system can drop its pages instead of killing the process |
 | Clustered disk index (SPANN/HFresh-style) | Later optional index type | Predictable I/O at huge scale; not required to break RAM∝N |
 | `O_DIRECT` / io_uring | Later | Correct mmap + measurable page cache first |
 | Public API | Additive `storage_policy` | Existing `vector_encoding` unchanged |
@@ -78,6 +79,11 @@ readers drop their segment ref).
 **Shipped**
 
 - `MappedFile` for sealed `.ast` reads
+- `RowTable`: ids, versions and metadata viewed in the mapped `.ast` file. A row takes
+  4 heap bytes, plus 8 per tag
+- HNSW layer 0 viewed in the mapped `.hnsw` file, upper layers on the heap
+- Row lists for rare tags ([sstable-format.md](sstable-format.md) §7.6)
+- Freed memory goes back to the system after flushes and graph builds
 - `CompactVectorStore` file-backed views (`HeapBytesUsed() == 0` when mapped)
 - `StoragePolicy` / `Residency` (`cold` / `cached` / `pinned`)
 - Bounded `PageCache` helper for hot-page promotion
@@ -87,8 +93,8 @@ readers drop their segment ref).
 
 **Deferred (ordered)**
 
-1. mmap / cold layer-0 graph with pinned upper layers (needs locality-aware
-   compaction for acceptable latency)
+1. Locality-aware order of nodes, so that a graph larger than memory needs fewer
+   page faults per search
 2. Approximate traversal + exact batch rerank over-fetch
 3. PQ64/PQ96 (then OPQ if recall warrants)
 4. Async NVMe / record cache when page faults dominate
@@ -317,6 +323,32 @@ bazel-bin/aster/bench/ann_raw_bench \
   --n 60000 --nq 1000 --dim 784 --k-gt 100 --metric l2 \
   --single-upsert
 ```
+
+### 1.7.0 versus 1.6.0
+
+The published 1.6.0 image and a 1.7.0 image, one container each with 4 CPUs on
+Docker for an Apple M4, `float32`, cosine, `M=16`. Documents have a 17-byte id, a
+small metadata string and tags, and were sent over HTTP 500 at a time. "Settled" is
+one segment with its graph. Values are MiB from the container's cgroup; anonymous
+memory cannot be reclaimed, page cache can. One run each.
+
+| Workload | Measure | 1.6.0 | 1.7.0 |
+| --- | --- | ---: | ---: |
+| 100,000 × 100, 3 of 50 tags each | Anonymous, after searches | 62.6 | 7.0 |
+| | Anonymous, after a restart | 59.9 | 5.5 |
+| | Total with page cache, after searches | 128.3 | 72.6 |
+| | Peak while loading and indexing | 341.5 | 201.8 |
+| 30,000 × 32, one unique tag each | Anonymous, after searches | 23.0 | 8.3 |
+| | Total with page cache, after searches | 146.0 | 23.9 |
+| | Peak while loading and indexing | 366.3 | 38.4 |
+| | Data on disk | 117.3 | 10.2 |
+
+The first workload is dominated by 38 MiB of vectors and 13 MiB of graph, which now
+are page cache only. The second one shows the cost of rare tags, which used to grow
+with the square of the number of documents.
+
+Buffered writes also take less: until 1.6.0 the write buffer kept every vector
+twice.
 
 ## Longer-term scale targets
 

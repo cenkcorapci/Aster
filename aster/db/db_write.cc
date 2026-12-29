@@ -56,6 +56,9 @@ Status Db::Impl::Write(std::span<Row> rows) {
         row.vector.size() != options_.dimension) {
       return Status::InvalidArgument("vector dimension mismatch");
     }
+    if (!HasStorableNames(row)) {
+      return Status::InvalidArgument("id or tag too long");
+    }
   }
   if (rows.empty()) return Status::Ok();
 
@@ -299,8 +302,9 @@ Status Db::Impl::CheckQuotaLocked(const Row& row, int* live_change) {
 
   const std::shared_ptr<const View> view = CurrentView();  // owns `existing`
   const Located existing = FindNewest(*view, row.id);
-  const bool was_live = existing.row != nullptr && !existing.row->tombstone;
-  const bool wins = existing.row == nullptr || NewerThan(row, *existing.row);
+  const bool was_live = existing.live();
+  const bool wins =
+      !existing.found() || NewerThan(StampOf(row), existing.stamp);
   const bool is_live = wins ? !row.tombstone : was_live;
   *live_change = int{is_live} - int{was_live};
 
@@ -334,10 +338,8 @@ size_t Db::Impl::CountLiveRowsLocked() const {
       const Row& row = stage->rows.row(entry);
       const Located newest = FindNewest(*view, row.id);
       // Count each row once, where its newest version is.
-      if (newest.row != &row) continue;
-      const Located sealed =
-          FindInSegments(*view, row.id, Hash64(row.id));
-      if (sealed.row != nullptr && !sealed.row->tombstone) --live;
+      if (newest.memtable != &stage->rows || newest.position != entry) continue;
+      if (FindInSegments(*view, row.id, Hash64(row.id)).live()) --live;
       if (!row.tombstone) ++live;
     }
   }

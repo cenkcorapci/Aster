@@ -139,13 +139,13 @@ bool ConcurrentMemtable::Apply(Row row) {
       }
       float* slot = chunk->vectors + size_t{dimension} * offset;
       std::copy(stored.vector.begin(), stored.vector.end(), slot);
-      stored.vector = {};
+      FreeStorage(stored.vector);
       h.vector = slot;
     } else {
       h.vector = stored.vector.data();  // odd one out keeps its own storage
     }
   } else {
-    stored.vector = {};
+    FreeStorage(stored.vector);
   }
 
   bytes_.fetch_add(bytes, std::memory_order_relaxed);

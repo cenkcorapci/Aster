@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "aster/core/crc32.h"
 #include "aster/index/bloom.h"
 #include "aster/index/distance.h"
 #include "aster/index/vector_encoding.h"
@@ -84,11 +86,12 @@ TEST(ExactIndex, PackedInt8ScoresMatchIndividualScoring) {
                                              vectors.data(), 3);
   ASSERT_TRUE(encoded.ok());
   auto packed = std::make_shared<CompactVectorStore>(std::move(encoded.value()));
-  auto rows = std::make_shared<std::vector<Row>>(4);
-  (*rows)[0].id = "two";
-  (*rows)[1].tombstone = true;
-  (*rows)[2].id = "zero";
-  (*rows)[3].id = "one";
+  std::vector<Row> four(4);
+  four[0].id = "two";
+  four[1].tombstone = true;
+  four[2].id = "zero";
+  four[3].id = "one";
+  auto rows = RowTable::FromRows(std::move(four)).value();
   auto slots = std::make_shared<std::vector<uint32_t>>(
       std::initializer_list<uint32_t>{2, 0xFFFFFFFFu, 0, 1});
   auto index = BuildExactIndex(Metric::kL2, rows, packed, slots);
@@ -232,6 +235,74 @@ TEST(HnswGraph, SerializeLoadRoundTripFile) {
   std::remove(path.c_str());
   ASSERT_TRUE(loaded.ok()) << loaded.status().message();
   EXPECT_EQ(loaded.value(), g);
+}
+
+// The file format of releases up to 1.6: 16-bit list lengths.
+std::string SerializeVersion1(const HnswGraph& g) {
+  const std::string now = g.Serialize();
+  const auto put = [](std::string& out, uint64_t v, int bytes) {
+    for (int i = 0; i < bytes; ++i) out.push_back(static_cast<char>(v >> (8 * i)));
+  };
+  std::string body = now.substr(HnswGraph::kHeaderBytes, g.node_count() * 8);
+  for (uint16_t layer = 0; layer <= g.max_level(); ++layer) {
+    for (uint32_t node = 0; node < g.node_count(); ++node) {
+      if (g.NodeLevel(node) < layer) continue;
+      const NeighborList list = g.Neighbors(node, layer);
+      put(body, list.size(), 2);
+      for (uint32_t id : list) put(body, id, 4);
+    }
+  }
+  std::string out = now.substr(0, 4);
+  put(out, 1, 2);
+  out += now.substr(6, 46);
+  put(out, body.size(), 4);
+  put(out, 0, 4);
+  put(out, Crc32(out.data(), out.size()), 4);
+  out += body;
+  put(out, Crc32(body.data(), body.size()), 4);
+  put(out, HnswGraph::kFooterMagic, 4);
+  put(out, 1, 2);
+  put(out, 0, 6);
+  return out;
+}
+
+TEST(HnswGraph, ReadsVersion1) {
+  const HnswGraph g = MakeFixtureGraph();
+  const auto bytes = std::make_shared<std::string>(SerializeVersion1(g));
+  auto loaded = HnswGraph::Load(*bytes);
+  ASSERT_TRUE(loaded.ok()) << loaded.status().message();
+  EXPECT_EQ(loaded.value(), g);
+  // Its lists are not aligned, so they are copied.
+  auto view = HnswGraph::LoadView(*bytes, bytes);
+  ASSERT_TRUE(view.ok());
+  EXPECT_FALSE(view.value().is_view());
+  EXPECT_EQ(view.value(), g);
+}
+
+TEST(HnswGraph, ViewReadsLayer0InPlace) {
+  const HnswGraph g = MakeFixtureGraph();
+  auto bytes = std::make_shared<std::string>(g.Serialize());
+  const std::weak_ptr<std::string> alive = bytes;
+  {
+    auto loaded = HnswGraph::LoadView(*bytes, bytes);
+    ASSERT_TRUE(loaded.ok()) << loaded.status().message();
+    bytes.reset();
+    EXPECT_FALSE(alive.expired());
+    const HnswGraph view = loaded.value();  // copies share the bytes
+    EXPECT_TRUE(view.is_view());
+    EXPECT_EQ(view, g);
+    EXPECT_LT(view.MemoryUsage(), g.MemoryUsage());
+    EXPECT_EQ(view.Serialize(), g.Serialize());
+
+    // Changing it moves the lists to the heap first.
+    HnswGraph changed = view;
+    ASSERT_TRUE(changed.SetNeighbors(2, 0, {0}).ok());
+    EXPECT_FALSE(changed.is_view());
+    EXPECT_EQ(changed.Neighbors(2, 0), (std::vector<uint32_t>{0}));
+    EXPECT_EQ(changed.Neighbors(1, 0), g.Neighbors(1, 0));
+    EXPECT_EQ(view, g);
+  }
+  EXPECT_TRUE(alive.expired());
 }
 
 TEST(HnswGraph, EmptyGraphRoundTrip) {
