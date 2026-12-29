@@ -194,3 +194,22 @@ compressed blocks. Filtering by price reads the prices of the candidates and not
 Measured on an Apple M-series laptop with one million rows: 1.94 bytes per word of a text and 3.25
 per sparse value on disk. Median time of a search for the 10 best: 0.13 ms for one word, 0.24 for
 three, 0.46 for eight, and 6.1 ms for a sparse vector with 10 values, 16.3 for 30.
+
+One collection with vectors of 128 dimensions and five columns: a title of 8 words with an index, a
+text of 40 words, a brand, a price and a stock count. Median times of one client on an Apple M4,
+without HTTP (`bazel run -c opt //aster/bench:columns_bench -- 1000000`):
+
+| Search | 200,000 rows | 1,000,000 rows |
+| --- | --- | --- |
+| Vector, the same as without columns | 0.10 ms | 0.11 ms |
+| Vector, all columns returned | 0.39 ms | 0.41 ms |
+| Three words | 0.08 ms | 0.25 ms |
+| Vector and three words | 0.56 ms | 0.98 ms |
+| Filter and sort 100 candidates | 0.34 ms | 0.41 ms |
+| Filter and sort 1,000 candidates | 3.2 ms | 4.0 ms |
+| Filter and sort 10,000 candidates | 9.3 ms | 80 ms |
+| Group and sum up 1,000 candidates | 3.2 ms | 4.0 ms |
+
+The columns and the index of the title add 125 bytes per row on disk to the 700 of the vector, its
+links and the id. The vectors are evenly random, the hardest case for a graph. Finding 10,000
+candidates is what takes the 80 ms; reading and sorting the columns is the small part.

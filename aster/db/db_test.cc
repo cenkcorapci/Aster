@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <random>
 #include <set>
 #include <string>
 #include <thread>
@@ -16,6 +17,7 @@
 #include "aster/core/features.h"
 #include "aster/core/memory.h"
 #include "aster/core/status.h"
+#include "aster/index/distance.h"
 #include "aster/index/tags.h"
 #include "aster/storage/segment.h"
 
@@ -1150,4 +1152,36 @@ TEST(DbTest, ReplicasCompareAndMergeRows) {
 }
 
 }  // namespace
+// Asking for a large part of a collection compares everything, so nothing is
+// missed.
+TEST(Db, WideSearchesAreExact) {
+  Db::Options options;
+  options.dimension = 16;
+  options.metric = Metric::kL2;
+  Db db(options);
+  std::mt19937 rng(3);
+  std::normal_distribution<float> normal;
+  std::vector<std::vector<float>> all;
+  for (int i = 0; i < 8000; ++i) {
+    std::vector<float> v(16);
+    for (float& x : v) x = normal(rng);
+    all.push_back(v);
+    ASSERT_TRUE(db.Upsert({.id = std::to_string(i), .vector = v, .timestamp = 1}).ok());
+  }
+  ASSERT_TRUE(db.Flush().ok());
+  ASSERT_TRUE(db.BuildPendingIndexes().ok());
+  const std::vector<float> query(16, 0.1f);
+  std::vector<std::pair<float, int>> exact;
+  for (int i = 0; i < 8000; ++i) {
+    exact.push_back({-Score(Metric::kL2, query, all[i]), i});
+  }
+  std::sort(exact.begin(), exact.end());
+  const auto hits = db.TrySearch({.vector = query, .top_k = 2000});
+  ASSERT_TRUE(hits.ok());
+  ASSERT_EQ(hits.value().size(), 2000u);
+  for (size_t i = 0; i < 2000; ++i) {
+    ASSERT_EQ(hits.value()[i].id, std::to_string(exact[i].second)) << i;
+  }
+}
+
 }  // namespace aster

@@ -3,7 +3,7 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
-## [Unreleased]
+## [1.9.0] - 2026-12-29
 
 Documents have typed values, and searches find words and sparse vectors in them, filter, sort,
 group and sum up by them. Documents can expire, collections can be split over the nodes of a
@@ -37,6 +37,9 @@ cluster, and running searches can be seen and stopped.
 - Clusters: upgrade every node before you use columns, expiry or virtual nodes. Older releases
   refuse such collections and documents, and cannot open a data directory that has them.
 - Rust: `Document` and `Hit` have new public fields. Scala: recompile against the new version.
+
+- Searches for a large part of a segment compare all its vectors instead of walking the graph.
+  That is exact, and 5 times as fast for 10,000 candidates of 200,000 rows.
 
 ### Fixed
 - A search over several named vectors that ran while a document was replaced could score its old

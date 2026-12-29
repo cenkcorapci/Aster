@@ -336,6 +336,11 @@ std::optional<Row> Segment::Get(const RowId& row_id) const {
   return MaterializeRow(ordinal);
 }
 
+// Vectors that a scan compares in the CPU time that a graph search needs per
+// candidate it keeps: 10 to 26, by dimension and encoding (docs/indexing.md
+// §4.2).
+static constexpr uint64_t kScanPerCandidate = 16;
+
 std::vector<RowHit> Segment::SearchRows(VectorView query, uint32_t top_k,
                                         uint32_t ef_search,
                                         const std::set<std::string>& tags,
@@ -353,7 +358,15 @@ std::vector<RowHit> Segment::SearchRows(VectorView query, uint32_t top_k,
   }
   // docs/indexing.md §4.2: READY → HNSW; otherwise exact scan.
   const VectorIndex* index = hnsw_index(field);
-  if (index == nullptr) index = searched.exact.get();
+  if (index == nullptr) {
+    index = searched.exact.get();
+  } else if (index->graph() != nullptr &&
+             index->size() <= uint64_t{std::max(top_k, ef_search)} *
+                                  kScanPerCandidate) {
+    // A beam this wide visits a good part of the graph in random order. Going
+    // through all vectors in storage order is faster, and exact.
+    index = searched.exact.get();
+  }
   return index->SearchRows(query, top_k, ef_search, hidden);
 }
 

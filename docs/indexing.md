@@ -273,7 +273,8 @@ NODE-SEARCH(q, k, ef, tags):
   for source in view:                         # segments in parallel if cores are idle
       hits[source] ← memtable:        exact scan
                      tags not empty:  exact scan of rows with all tags (section 7)
-                     segment READY:   s.hnsw.search(q, want, ef)
+                     segment READY and 16 · max(want, ef) < rows:
+                                      s.hnsw.search(q, want, ef)
                      otherwise:       s.exact_scan(q, want)
   results ← []
   for hit in merge(hits) by score desc:
@@ -283,6 +284,11 @@ NODE-SEARCH(q, k, ef, tags):
       if a source ran out of hits: want ← 4 · want there, fetch again, restart
   return results
 ```
+
+A wide beam does not pay: it visits much of the graph in random order. In the CPU time
+that a graph search needs per candidate it keeps, a scan compares 10 to 26 vectors
+(100,000 vectors of 128 and 768 dimensions, float32 and int8, Apple M4), and it uses
+several cores. So from 16 on, all vectors are compared, which is also exact.
 
 Two subtleties, both bugs-in-waiting if skipped:
 

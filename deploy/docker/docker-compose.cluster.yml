@@ -2,7 +2,7 @@
 #   docker compose -f deploy/docker/docker-compose.cluster.yml up
 #   curl -H 'X-Api-Key: change-me' localhost:8081/v1/cluster
 x-node: &node
-  image: ghcr.io/cenkcorapci/aster:${ASTER_VERSION:-1.8.1}
+  image: ghcr.io/cenkcorapci/aster:${ASTER_VERSION:-1.9.0}
   restart: unless-stopped
 
 x-environment: &environment
