@@ -156,7 +156,9 @@ void PartitionedStore::Sweep() const {
       continue;
     }
     // The list may lack what is new. The first part is made before the others,
-    // so without it, or with another epoch, nobody will need this one.
+    // so without it, or with another epoch, nobody will need this one. Only if
+    // that is really so, and not just what this node has heard.
+    if (!store_->CatchUp().ok()) return;
     const auto now = store_->Describe(name);
     const bool gone = now.ok() ? now.value().epoch != epoch
                                : now.status().code() == StatusCode::kNotFound;
@@ -287,6 +289,15 @@ Status PartitionedStore::Write(const std::string& collection,
                     return store_->Write(part, rows, options);
                   });
   }
+  // The parts check their own. If one refused, others would have written theirs.
+  for (const Row& row : rows) {
+    if (!HasStorableNames(row)) {
+      return Status::InvalidArgument("id or tag too long");
+    }
+    if (row.tombstone) continue;
+    if (auto st = shape.vectors.Check(row.vector); !st.ok()) return st;
+    if (auto st = shape.columns.Check(row.fields); !st.ok()) return st;
+  }
   std::vector<std::vector<Row>> by_part(n);
   for (Row& row : rows) {
     by_part[PartOf(row.id, n)].push_back(std::move(row));
@@ -353,6 +364,9 @@ Result<std::vector<SearchHit>> PartitionedStore::Find(
   const uint32_t offset = request.offset;
   request.top_k += offset;
   request.offset = 0;
+  // Documents are spread evenly, so twice the share of a part is plenty.
+  request.max_column_bytes = std::max<uint64_t>(
+      request.max_column_bytes / shape.virtual_nodes * 2, uint64_t{1} << 20);
   // Fused scores depend on the other candidates, so they are known last.
   if (fused) request.min_score.reset();
 
@@ -380,10 +394,12 @@ Result<std::vector<SearchHit>> PartitionedStore::Find(
       });
     }
   } else {
-    std::sort(hits.begin(), hits.end(),
-              [](const SearchHit& a, const SearchHit& b) {
-                return a.score != b.score ? a.score > b.score : a.id < b.id;
-              });
+    // Equal ones stay in the order of the parts: the next page has to begin
+    // where this one ends, and each part goes on where it was.
+    std::stable_sort(hits.begin(), hits.end(),
+                     [](const SearchHit& a, const SearchHit& b) {
+                       return a.score > b.score;
+                     });
   }
   hits.erase(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(
                                std::min<size_t>(offset, hits.size())));

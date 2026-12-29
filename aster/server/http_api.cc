@@ -619,19 +619,21 @@ Status ParseReturned(const json::Object& body, const ColumnSchema& schema,
   if (!body.Has("columns")) return Status::Ok();
   const auto names = body.GetStringArray("columns");
   if (!names) return Status::InvalidArgument("columns must be names of columns");
+  std::vector<bool> chosen(schema.columns().size(), false);
   for (const std::string& name : *names) {
     if (name == "*") {
-      for (size_t i = 0; i < schema.columns().size(); ++i) out->push_back(i);
+      chosen.assign(chosen.size(), true);
       continue;
     }
     const size_t column = schema.IndexOf(name);
     if (column == ColumnSchema::kNone) {
       return Status::InvalidArgument("unknown column: " + name);
     }
-    out->push_back(column);
+    chosen[column] = true;
   }
-  std::sort(out->begin(), out->end());
-  out->erase(std::unique(out->begin(), out->end()), out->end());
+  for (size_t i = 0; i < chosen.size(); ++i) {
+    if (chosen[i]) out->push_back(i);
+  }
   return Status::Ok();
 }
 
@@ -665,7 +667,10 @@ Result<RefinedHits> Search(const CollectionStore& store,
     if (!hits.ok()) return hits.status();
     const bool more = hits.value().size() >= candidates;
     out = Refine(refinement, shape->columns, std::move(hits).value(), offset,
-                 limit);
+                 limit, search.cancel);
+    if (search.cancel != nullptr && *search.cancel) {
+      return Status::Cancelled("query stopped");
+    }
     if (out.full || !more || refinement.candidates > 0 ||
         candidates == kMaxCandidates) {
       return out;

@@ -94,6 +94,7 @@ class ClusterCatalog : public CollectionStore {
                CatalogFlushStats* stats = nullptr) override;
   Status Compact(const std::string& collection) override;
   Status FlushAll(size_t* flushed) override;
+  Status CatchUp() const override { return Refresh(); }
   Result<std::shared_ptr<const CollectionShape>> Shape(
       const std::string& collection) const override;
   UsageStats Usage() const override;

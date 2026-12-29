@@ -16,7 +16,9 @@ using Op = Refinement::Op;
 using Function = Refinement::Function;
 using Value = std::optional<std::string_view>;
 
-bool Meets(const Refinement::Condition& condition, ColumnType type,
+// `listed`: the values of kIn and kNotIn, ascending.
+bool Meets(const Refinement::Condition& condition,
+           const std::vector<std::string_view>& listed, ColumnType type,
            Value value) {
   if (condition.op == Op::kMissing) return !value;
   if (condition.op == Op::kPresent) return value.has_value();
@@ -25,14 +27,15 @@ bool Meets(const Refinement::Condition& condition, ColumnType type,
   const auto equals = [&](const std::string& other) {
     return CompareValues(type, *value, other) == 0;
   };
-  const std::vector<std::string>& values = condition.values;
-  if (condition.op == Op::kIn) {
-    return std::any_of(values.begin(), values.end(), equals);
+  if (condition.op == Op::kIn || condition.op == Op::kNotIn) {
+    const bool found = std::binary_search(
+        listed.begin(), listed.end(), *value,
+        [&](std::string_view a, std::string_view b) {
+          return CompareValues(type, a, b) < 0;
+        });
+    return found == (condition.op == Op::kIn);
   }
-  if (condition.op == Op::kNotIn) {
-    return std::none_of(values.begin(), values.end(), equals);
-  }
-  const std::string& other = values[0];
+  const std::string& other = condition.values[0];
   switch (condition.op) {
     case Op::kEq: return equals(other);
     case Op::kNe: return !equals(other);
@@ -152,7 +155,7 @@ std::vector<size_t> Refinement::Columns() const {
 
 RefinedHits Refine(const Refinement& refinement, const ColumnSchema& schema,
                    std::vector<SearchHit> candidates, size_t offset,
-                   size_t limit) {
+                   size_t limit, const std::atomic<bool>* cancel) {
   // The values that are used, taken out once: values[row * columns + slot].
   const std::vector<size_t> columns = refinement.Columns();
   std::vector<size_t> slots(schema.columns().size(), 0);
@@ -178,15 +181,35 @@ RefinedHits Refine(const Refinement& refinement, const ColumnSchema& schema,
   std::vector<size_t> rows(candidates.size());
   std::iota(rows.begin(), rows.end(), size_t{0});
   if (!refinement.where.empty()) {
+    struct Test {
+      const Refinement::Condition* condition;
+      std::vector<std::string_view> listed;
+    };
+    std::vector<std::vector<Test>> any;
+    for (const auto& all : refinement.where) {
+      std::vector<Test>& tests = any.emplace_back();
+      for (const Refinement::Condition& condition : all) {
+        Test& test = tests.emplace_back(Test{&condition, {}});
+        if (condition.op != Op::kIn && condition.op != Op::kNotIn) continue;
+        test.listed.assign(condition.values.begin(), condition.values.end());
+        const ColumnType type = type_of(condition.column);
+        std::sort(test.listed.begin(), test.listed.end(),
+                  [&](std::string_view a, std::string_view b) {
+                    return CompareValues(type, a, b) < 0;
+                  });
+      }
+    }
+    bool stopped = false;
     std::erase_if(rows, [&](size_t row) {
-      return std::none_of(
-          refinement.where.begin(), refinement.where.end(), [&](const auto& all) {
-            return std::all_of(
-                all.begin(), all.end(), [&](const auto& condition) {
-                  return Meets(condition, type_of(condition.column),
-                               value_of(row, condition.column));
-                });
-          });
+      if (row % 64 == 0 && cancel != nullptr && *cancel) stopped = true;
+      if (stopped) return true;
+      return std::none_of(any.begin(), any.end(), [&](const auto& all) {
+        return std::all_of(all.begin(), all.end(), [&](const Test& test) {
+          const size_t column = test.condition->column;
+          return Meets(*test.condition, test.listed, type_of(column),
+                       value_of(row, column));
+        });
+      });
     });
   }
   if (!refinement.sort.empty()) {

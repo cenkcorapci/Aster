@@ -277,6 +277,9 @@ Result<std::vector<Db::Impl::Target>> Db::Impl::ResolveTargets(
               : row.segment->MaterializeRow(row.position).vector;
     } else if (IsBitMetric(schema_.metrics()[0])) {
       if (auto st = schema_.CheckField(0, target.vector); !st.ok()) return st;
+    } else if (const uint32_t size = schema_.fields()[0].dimension;
+               size != 0 && target.vector.size() != size) {
+      return Status::InvalidArgument("vector dimension mismatch");
     }
     targets.push_back(std::move(target));
     return targets;
@@ -512,7 +515,16 @@ Status Db::Impl::AddColumns(const Reading& reading,
   const Segment* open = nullptr;
   std::optional<ColumnStore::Reader> reader;
   std::string value;
+  uint64_t bytes = 0;
   for (const auto& [row, hit] : rows) {
+    if (bytes > request.max_column_bytes) {
+      return Status::InvalidArgument(
+          "the columns of these documents are too large to read at once: ask for "
+          "fewer candidates, hits or columns");
+    }
+    if (request.cancel != nullptr && *request.cancel) {
+      return Status::Cancelled("query stopped");
+    }
     if (row.segment != nullptr && row.segment != open) {
       reader.emplace(row.segment->rows().columns());
       open = row.segment;
@@ -527,6 +539,7 @@ Status Db::Impl::AddColumns(const Reading& reading,
         AppendField(column, value, &hit->fields);
       }
     }
+    bytes += hit->fields.size();
   }
   return Status::Ok();
 }
@@ -583,7 +596,7 @@ std::vector<SearchHit> Db::Impl::SearchTargets(
       if (row.memtable != nullptr) {
         const VectorView v =
             schema_.PartOf(row.memtable->vector(row.position), target.field);
-        if (!v.empty()) {
+        if (!v.empty() && v.size() == target.vector.size()) {
           score = Score(schema_.metrics()[target.field], target.vector, v);
         }
         continue;

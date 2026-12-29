@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -76,9 +77,10 @@ struct RefinedHits {
 };
 
 // Skips `offset` and returns `limit` hits; of groups with group_by. Groups come
-// in the order of their first row.
+// in the order of their first row. Once `cancel` is true, the result is of no
+// use.
 RefinedHits Refine(const Refinement& refinement, const ColumnSchema& schema,
                    std::vector<SearchHit> candidates, size_t offset,
-                   size_t limit);
+                   size_t limit, const std::atomic<bool>* cancel = nullptr);
 
 }  // namespace aster

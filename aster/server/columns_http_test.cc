@@ -459,6 +459,43 @@ TEST_F(ColumnsHttp, QueriesCanBeStopped) {
   EXPECT_EQ(Raw("GET", "/v1/queries").body, R"({"queries":[]})");
 }
 
+TEST_F(ColumnsHttp, VectorsOfAnotherSizeAreRefused) {
+  Ok("PUT", "c", R"({"dimension":3,"columns":{"t":{"type":"text","search":true}}})");
+  Ok("PUT", "c/docs/a", R"({"vector":[1,2,3],"columns":{"t":"lamp"}})");
+  std::string longer = "0";
+  for (int i = 0; i < 100000; ++i) longer += ",0";
+  for (const std::string& vector : {std::string("1"), longer}) {
+    for (const char* match : {"", R"(,"match":{"column":"t","text":"lamp"})"}) {
+      const HttpResponse r =
+          Call("POST", "c/search", "{\"vector\":[" + vector + "]" + match + "}");
+      EXPECT_EQ(r.status, 400) << r.body;
+    }
+  }
+}
+
+TEST_F(ColumnsHttp, SmallRequestsStaySmall) {
+  Ok("PUT", "c", R"({"dimension":1,"columns":{"n":"int","raw":"json"}})");
+  // Repeated names change nothing, repeated settings are refused.
+  Ok("PUT", "c/docs/a", R"({"vector":[1],"columns":{"n":1}})");
+  EXPECT_NE(Call("POST", "c/search",
+                 R"({"vector":[1],"columns":["*","n","*","n"]})")
+                .body.find(R"("columns":{"n":1}})"),
+            std::string::npos);
+  Refused("POST", "c/search",
+          R"({"vector":[1],"refine":{"sort":"n","sort":"n"}})", "given twice");
+  // More than a search may read into memory.
+  const std::string large = R"({"vector":[1],"columns":{"n":1,"raw":")" +
+                            std::string(65000, 'x') + "\"}}";
+  for (int i = 0; i < 1100; ++i) {
+    Ok("PUT", "c/docs/" + std::to_string(i), large);
+  }
+  Refused("POST", "c/search",
+          R"({"vector":[1],"top_k":1,"columns":["raw"],"refine":{"candidates":1100,"sort":"n"}})",
+          "fewer candidates");
+  EXPECT_EQ(Call("POST", "c/search",
+                 R"({"vector":[1],"top_k":1000,"columns":["n"]})").status, 200);
+}
+
 TEST_F(ColumnsHttp, VirtualNodesGiveTheSameAnswers) {
   api_.reset();
   catalog_.reset();
@@ -625,6 +662,43 @@ TEST_F(ColumnsHttp, VirtualNodesSurviveCrashes) {
     Ok("DELETE", "c");
     EXPECT_TRUE(names().empty());
   }
+}
+
+TEST_F(ColumnsHttp, PartsAgreeOnPagesAndBatches) {
+  api_.reset();
+  catalog_.reset();
+  Catalog::Options options;
+  options.data_dir = dir_;
+  auto catalog = Catalog::Open(options);
+  ASSERT_TRUE(catalog.ok());
+  PartitionedStore store(std::move(catalog).value());
+  api_ = std::make_unique<ApiHandler>(&store);
+  Ok("PUT", "c", R"({"virtual_nodes":8,"dimension":1,
+      "columns":{"t":{"type":"string","search":true}}})");
+  // One that is wrong, and none is written.
+  std::string docs;
+  for (int i = 0; i < 200; ++i) {
+    docs += "{\"id\":\"d" + std::to_string(i) +
+            R"(","vector":[1],"columns":{"t":"lamp"}},)";
+  }
+  Refused("POST", "c/docs",
+          "{\"docs\":[" + docs + R"({"id":"x","vector":[1,2]}]})", "dimension");
+  EXPECT_EQ(Hits("c", R"({"vector":[1]})"), "");
+  docs.pop_back();
+  Ok("POST", "c/docs", "{\"docs\":[" + docs + "]}");
+  // All score the same, and every page has others.
+  for (const char* what : {R"("vector":[1])", R"("match":{"column":"t","text":"lamp"})"}) {
+    std::set<std::string> seen;
+    for (int offset = 0; offset < 200; offset += 10) {
+      const auto r = Call("POST", "c/search", std::string("{") + what +
+                          ",\"top_k\":10,\"offset\":" + std::to_string(offset) + "}");
+      const auto hits = json::GetObjectArray(r.body, "hits");
+      ASSERT_TRUE(hits.has_value()) << r.body;
+      for (const std::string& hit : *hits) seen.insert(*json::GetString(hit, "id"));
+    }
+    EXPECT_EQ(seen.size(), 200u) << what;
+  }
+  api_.reset();
 }
 
 TEST(JsonValid, TakesJsonOnly) {

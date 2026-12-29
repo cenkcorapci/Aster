@@ -234,7 +234,7 @@ curl -s "${KEY[@]}" -X POST "$BASE/v1/collections/shop/search" \
   document without one of the vectors gets nothing for it.
 - With several vectors `min_score` applies to the combined score.
 
-There is no search for sparse vectors or keywords (BM25), and no request with several
+Words and sparse vectors can take part as well: see below. There is no request with several
 independent searches: send those in parallel.
 
 ## Columns, full-text and sparse search

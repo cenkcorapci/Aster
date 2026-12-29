@@ -167,6 +167,8 @@ struct SearchRequest {
   float weight = 1.0f;
   // Columns to return in SearchHit::fields.
   std::vector<std::string> columns;
+  // A search whose columns take more memory than this fails.
+  uint64_t max_column_bytes = uint64_t{64} << 20;
   // Ends the search with kCancelled once true. Must outlive it.
   const std::atomic<bool>* cancel = nullptr;
   // Who asks, for the nodes of a cluster to stop their parts of it as well.

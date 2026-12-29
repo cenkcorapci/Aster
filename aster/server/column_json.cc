@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <set>
 #include <span>
 #include <utility>
 
@@ -526,7 +527,10 @@ Status ParseMatch(std::string_view match, std::vector<MatchQuery>* out) {
 
 Status ParseRefinement(const json::Object& refine, const ColumnSchema& schema,
                        Refinement* out) {
+  std::set<std::string_view> seen;
   for (const auto& [key, value] : refine.members()) {
+    // The limits below are for each key.
+    if (!seen.insert(key).second) return Bad("refine: " + key + " given twice");
     if (value == "null") continue;
     const auto whole = [&, &k = key](uint32_t max, uint32_t* number) {
       const auto got = refine.GetInt(k);

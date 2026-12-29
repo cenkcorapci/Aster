@@ -1,6 +1,7 @@
 // Columns, full-text search, sparse vectors and expiry in a Db, compared with a
 // map that is obviously right.
 
+#include <cstring>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <string>
 #include <thread>
 
+#include "aster/db/row_codec.h"
 #include "aster/db/db.h"
 #include "aster/db/db_test_util.h"
 #include "aster/index/column.h"
@@ -450,6 +452,45 @@ TEST(Columns, SearchSeesOneState) {
   }
   stop = true;
   writer.join();
+}
+
+// Releases before 1.9 read the size of the vector there. This one cannot be, so
+// they refuse the row instead of keeping it forever and without its columns.
+TEST(RowCodec, OlderReleasesRefuseWhatTheyWouldLose) {
+  Row row;
+  row.id = "a";
+  row.timestamp = 7;
+  row.vector = {1, 2};
+  row.tags = {"t"};
+  const size_t size_at = 4 + 1 + 8 + 8 + 1;
+  const auto size_in = [&](const std::string& bytes) {
+    uint32_t size;
+    std::memcpy(&size, bytes.data() + size_at, 4);
+    return size;
+  };
+  std::string plain;
+  EncodeRow(row, &plain);
+  EXPECT_EQ(size_in(plain), 2u);
+  for (const bool expires : {false, true}) {
+    Row extended = row;
+    if (expires) {
+      extended.expires_at = 9;
+    } else {
+      AppendField(0, "x", &extended.fields);
+    }
+    std::string bytes;
+    EncodeRow(extended, &bytes);
+    EXPECT_EQ(size_in(bytes), 0xFFFFFFFFu);
+    const auto back = DecodeRow(bytes);
+    ASSERT_TRUE(back.ok());
+    EXPECT_EQ(back.value().vector, row.vector);
+    EXPECT_EQ(back.value().tags, row.tags);
+    EXPECT_EQ(back.value().fields, extended.fields);
+    EXPECT_EQ(back.value().expires_at, extended.expires_at);
+    for (size_t n = 0; n < bytes.size(); ++n) {
+      EXPECT_FALSE(DecodeRow(std::string_view(bytes).substr(0, n)).ok()) << n;
+    }
+  }
 }
 
 }  // namespace

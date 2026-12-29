@@ -194,6 +194,8 @@ class CollectionStore {
   virtual Result<CollectionInfo> UpdateCollection(
       const std::string& name, const CollectionChanges& changes) = 0;
   virtual Status DropCollection(const std::string& name) = 0;
+  // Learns of all collections that others have changed. Fails if it cannot.
+  virtual Status CatchUp() const { return Status::Ok(); }
   virtual std::vector<CollectionInfo> ListCollections() const = 0;
   virtual Result<CollectionInfo> Describe(const std::string& name) const = 0;
 

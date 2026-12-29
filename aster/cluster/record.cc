@@ -146,6 +146,7 @@ void Encode(const SearchRequest& request, Writer* out) {
     out->Bool(query.all);
   }
   EncodeNames(request.columns, out);
+  out->U64(request.max_column_bytes);
   out->Bytes(request.query_id);
   out->Bytes(request.client);
 }
@@ -183,6 +184,7 @@ SearchRequest DecodeSearch(Reader* in) {
     query.all = in->Bool();
   }
   request.columns = DecodeNames(in);
+  request.max_column_bytes = in->U64();
   request.query_id = in->String();
   request.client = in->String();
   return request;
