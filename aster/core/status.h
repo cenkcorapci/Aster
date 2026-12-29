@@ -18,6 +18,7 @@ enum class StatusCode {
   kUnavailable,
   kResourceExhausted,
   kInternal,
+  kCancelled,
 };
 
 class Status {
@@ -44,6 +45,9 @@ class Status {
   }
   static Status ResourceExhausted(std::string m = "") {
     return Status(StatusCode::kResourceExhausted, std::move(m));
+  }
+  static Status Cancelled(std::string m = "") {
+    return Status(StatusCode::kCancelled, std::move(m));
   }
   static Status Internal(std::string m = "") {
     return Status(StatusCode::kInternal, std::move(m));

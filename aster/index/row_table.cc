@@ -31,7 +31,8 @@ Result<std::shared_ptr<const RowTable>> RowTable::FromRows(
 
 Result<std::shared_ptr<const RowTable>> RowTable::FromEncoded(
     std::string_view records, std::string_view metadata, uint32_t row_count,
-    TagIndex tags, std::shared_ptr<const void> keep_alive) {
+    TagIndex tags, std::shared_ptr<const void> keep_alive,
+    std::string_view columns) {
   const Status bad = Status::Corruption("row records do not fit their block");
   if (records.size() > kMaxBlockBytes ||
       records.size() / (2 + kFieldBytes) < row_count) {
@@ -58,7 +59,23 @@ Result<std::shared_ptr<const RowTable>> RowTable::FromEncoded(
   if (offset != records.size()) return bad;
   table->tags_ = std::move(tags);
   table->keep_alive_ = std::move(keep_alive);
+  if (auto st = table->SetColumns(columns); !st.ok()) return st;
   return std::shared_ptr<const RowTable>(std::move(table));
+}
+
+Status RowTable::SetColumns(std::string_view payload) {
+  auto columns = ColumnStore::Parse(payload, size());
+  if (!columns.ok()) return columns.status();
+  columns_ = std::move(columns).value();
+  has_expiry_ = columns_.Has(ColumnStore::kExpiry);
+  for (size_t i = 0; i < kMaxColumns; ++i) {
+    const std::string_view postings = columns_.Postings(i);
+    if (postings.empty()) continue;
+    auto index = PostingIndex::Parse(postings, size());
+    if (!index.ok()) return index.status();
+    postings_.emplace_back(static_cast<uint8_t>(i), std::move(index).value());
+  }
+  return Status::Ok();
 }
 
 Row RowTable::Materialize(uint32_t row) const {
@@ -74,6 +91,8 @@ Row RowTable::Materialize(uint32_t row) const {
   out.tombstone = tombstone(row);
   const VectorView v = vector(row);
   out.vector.assign(v.begin(), v.end());
+  if (!columns_.empty()) out.fields = columns_.Fields(row);
+  out.expires_at = expires_at(row);
   return out;
 }
 
@@ -142,11 +161,16 @@ Result<std::shared_ptr<const RowTable>> RowTableBuilder::Finish() && {
   struct Owned {
     std::string records;
     std::string metadata;
+    std::string columns;
   };
   auto owned = std::make_shared<Owned>(
-      Owned{std::move(records_), std::move(metadata_)});
+      Owned{std::move(records_), std::move(metadata_), std::move(columns_)});
   owned->records.shrink_to_fit();
   owned->metadata.shrink_to_fit();
+  owned->columns.shrink_to_fit();
+  if (owned->columns.size() > kMaxBlockBytes) {
+    return Status::InvalidArgument("columns exceed the segment size limit");
+  }
   offsets_.shrink_to_fit();
   if (!vectors_.empty()) {
     vectors_.resize(offsets_.size());
@@ -156,13 +180,15 @@ Result<std::shared_ptr<const RowTable>> RowTableBuilder::Finish() && {
   std::shared_ptr<RowTable> table(new RowTable());
   table->records_ = owned->records;
   table->metadata_ = owned->metadata;
-  table->owned_bytes_ = owned->records.capacity() + owned->metadata.capacity();
-  table->keep_alive_ = std::move(owned);
+  table->owned_bytes_ = owned->records.capacity() +
+                        owned->metadata.capacity() + owned->columns.capacity();
   table->tags_ =
       std::move(tags_).Finish(static_cast<uint32_t>(offsets_.size()));
   table->offsets_ = std::move(offsets_);
   table->vectors_ = std::move(vectors_);
   table->live_ = live_;
+  if (auto st = table->SetColumns(owned->columns); !st.ok()) return st;
+  table->keep_alive_ = std::move(owned);
   return std::shared_ptr<const RowTable>(std::move(table));
 }
 

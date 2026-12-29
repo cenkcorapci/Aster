@@ -55,7 +55,7 @@ class Cursor {
 
 SegmentMerge::SegmentMerge(
     Inputs inputs, std::vector<const RowMask*> hidden,
-    const DropTombstone& drop_tombstone)
+    const DropTombstone& drop_tombstone, Timestamp now)
     : inputs_(std::move(inputs)) {
   size_t total = 0;
   std::vector<Cursor> cursors;
@@ -102,7 +102,10 @@ SegmentMerge::SegmentMerge(
       advance();
     }
     const Segment& input = *inputs_[newest.input];
-    if (input.rows().tombstone(newest.ordinal)) {
+    const Timestamp expires = input.rows().expires_at(newest.ordinal);
+    newest.tombstone = input.rows().tombstone(newest.ordinal) ||
+                       (expires != 0 && expires <= now);
+    if (newest.tombstone) {
       if (!drop_tombstone(id, stamp)) rows_.push_back(newest);
       continue;
     }
@@ -126,9 +129,11 @@ std::vector<SegmentMerge::Range> SegmentMerge::Split(
   for (size_t i = 0; i < rows_.size(); ++i) {
     const RowTable& table = TableOf(i);
     const uint32_t row = rows_[i].ordinal;
-    uint64_t size =
-        kRowOverhead + table.id(row).size() + table.metadata(row).size();
-    if (!table.tombstone(row)) size += vector_bytes;
+    uint64_t size = kRowOverhead + table.id(row).size();
+    if (!IsTombstone(i)) {
+      size += table.metadata(row).size() + vector_bytes +
+              table.columns().payload().size() / table.size();
+    }
     if (i > begin && bytes + size > max_bytes) {
       ranges.push_back({begin, i});
       begin = i;
@@ -141,17 +146,69 @@ std::vector<SegmentMerge::Range> SegmentMerge::Split(
 }
 
 Result<std::shared_ptr<const RowTable>> SegmentMerge::Rows(
-    Range range, bool with_vectors) const {
+    Range range, bool with_vectors, const ColumnSchema& columns) const {
   RowTableBuilder out;
   out.Reserve(range.end - range.begin);
   for (size_t i = range.begin; i < range.end; ++i) {
     const RowTable& table = TableOf(i);
     const uint32_t row = rows_[i].ordinal;
-    out.Add(table.id(row), table.stamp(row), table.tombstone(row),
-            table.metadata(row));
+    if (IsTombstone(i)) {
+      out.Add(table.id(row), table.stamp(row), true,
+              table.tombstone(row) ? table.metadata(row) : std::string_view());
+      if (!table.tombstone(row)) continue;
+    } else {
+      out.Add(table.id(row), table.stamp(row), false, table.metadata(row));
+    }
     table.tag_index().ForEachTagOf(
         row, [&](const std::string& tag) { out.AddTag(tag); });
-    if (with_vectors && !table.tombstone(row)) out.SetVector(VectorOf(i));
+    if (with_vectors && !IsTombstone(i)) out.SetVector(VectorOf(i));
+  }
+  out.SetColumns(ColumnsOf(range, columns));
+  return std::move(out).Finish();
+}
+
+std::string SegmentMerge::ColumnsOf(Range range,
+                                    const ColumnSchema& columns) const {
+  const auto has_columns = [](const std::shared_ptr<const Segment>& input) {
+    return !input->rows().columns().empty();
+  };
+  if (std::none_of(inputs_.begin(), inputs_.end(), has_columns)) return {};
+  std::vector<ColumnStore::Reader> readers;
+  for (const auto& input : inputs_) readers.emplace_back(input->rows().columns());
+  ColumnStoreBuilder out(columns.columns());
+  for (size_t i = range.begin; i < range.end; ++i) {
+    if (IsTombstone(i)) {
+      out.Add({}, 0);
+      continue;
+    }
+    const uint32_t row = rows_[i].ordinal;
+    out.Add(readers[rows_[i].input].Fields(row), TableOf(i).expires_at(row));
+  }
+  // Inverted indexes are merged as they are: no text is read again.
+  std::vector<std::vector<uint32_t>> now(inputs_.size());
+  for (size_t column = 0; column < columns.columns().size(); ++column) {
+    const ColumnInfo& info = columns.columns()[column];
+    if (!info.searchable()) continue;
+    if (now[0].empty()) {
+      for (size_t i = 0; i < inputs_.size(); ++i) {
+        now[i].assign(inputs_[i]->row_count(), PostingMergeInput::kGone);
+      }
+      for (size_t i = range.begin; i < range.end; ++i) {
+        if (IsTombstone(i)) continue;
+        now[rows_[i].input][rows_[i].ordinal] =
+            static_cast<uint32_t>(i - range.begin);
+      }
+    }
+    std::vector<PostingMergeInput> lists;
+    for (size_t i = 0; i < inputs_.size(); ++i) {
+      if (const PostingIndex* index = inputs_[i]->rows().postings(column)) {
+        lists.push_back({index, &now[i]});
+      }
+    }
+    out.AddPostings(column,
+                    MergePostings(info.type != ColumnType::kSparse,
+                                  static_cast<uint32_t>(range.end - range.begin),
+                                  lists));
   }
   return std::move(out).Finish();
 }

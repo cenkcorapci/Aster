@@ -26,6 +26,7 @@ void PutBytes(std::string* out, std::string_view bytes) {
 class Reader {
  public:
   explicit Reader(std::string_view data) : data_(data) {}
+  bool empty() const { return data_.empty(); }
 
   template <typename T>
   bool Int(T* v) {
@@ -85,6 +86,10 @@ void EncodeRow(const Row& row, std::string* out) {
   PutBytes(out, row.metadata);
   PutInt(out, static_cast<uint32_t>(row.tags.size()));
   for (const std::string& tag : row.tags) PutBytes(out, tag);
+  if (!row.fields.empty() || row.expires_at != 0) {  // since 1.9
+    PutBytes(out, row.fields);
+    PutInt(out, uint64_t{row.expires_at});
+  }
 }
 
 Result<Row> DecodeRow(std::string_view payload) {
@@ -104,6 +109,13 @@ Result<Row> DecodeRow(std::string_view payload) {
     std::string_view tag;
     if (!in.Bytes(&tag)) return Status::Corruption("wal tag truncated");
     row.tags.insert(row.tags.end(), std::string(tag));
+  }
+  if (!in.empty()) {
+    std::string_view fields;
+    if (!in.Bytes(&fields) || !in.Int(&row.expires_at)) {
+      return Status::Corruption("wal columns truncated");
+    }
+    row.fields = fields;
   }
   row.id = id;
   row.metadata = metadata;

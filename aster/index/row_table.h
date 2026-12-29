@@ -9,6 +9,8 @@
 
 #include "aster/core/status.h"
 #include "aster/core/types.h"
+#include "aster/index/column_store.h"
+#include "aster/index/postings.h"
 #include "aster/index/tags.h"
 
 namespace aster {
@@ -33,7 +35,8 @@ class RowTable {
   // hold exactly `row_count` rows.
   static Result<std::shared_ptr<const RowTable>> FromEncoded(
       std::string_view records, std::string_view metadata, uint32_t row_count,
-      TagIndex tags, std::shared_ptr<const void> keep_alive);
+      TagIndex tags, std::shared_ptr<const void> keep_alive,
+      std::string_view columns = {});
 
   uint32_t size() const { return static_cast<uint32_t>(offsets_.size()); }
   // Rows that are not tombstones.
@@ -55,6 +58,21 @@ class RowTable {
     return metadata_.substr(Load<uint32_t>(p + 22), Load<uint32_t>(p + 26));
   }
   const TagIndex& tag_index() const { return tags_; }
+  // Values of the rows' columns, and Row::expires_at.
+  const ColumnStore& columns() const { return columns_; }
+  bool has_expiry() const { return has_expiry_; }
+  Timestamp expires_at(uint32_t row) const {
+    return has_expiry_ ? static_cast<Timestamp>(
+                             columns_.Int(ColumnStore::kExpiry, row))
+                       : 0;
+  }
+  // Inverted index of a searchable column; null if no row has a value there.
+  const PostingIndex* postings(size_t column) const {
+    for (const auto& [of, index] : postings_) {
+      if (of == column) return &index;
+    }
+    return nullptr;
+  }
 
   // Vector of a row that was given one; empty for all others, whose vectors
   // are in a CompactVectorStore.
@@ -105,11 +123,16 @@ class RowTable {
   std::shared_ptr<const void> keep_alive_;
   std::string_view records_;
   std::string_view metadata_;
-  size_t owned_bytes_ = 0;         // of the two, on the heap
+  size_t owned_bytes_ = 0;         // of all payloads, on the heap
   std::vector<uint32_t> offsets_;  // row -> its record
   TagIndex tags_;
+  ColumnStore columns_;
+  bool has_expiry_ = false;
+  std::vector<std::pair<uint8_t, PostingIndex>> postings_;
   std::vector<std::vector<float>> vectors_;
   uint32_t live_ = 0;
+
+  Status SetColumns(std::string_view payload);
 };
 
 // Encodes rows one by one, so that no second copy of them is needed.
@@ -121,12 +144,15 @@ class RowTableBuilder {
   // For the row added last.
   void AddTag(std::string_view tag);
   void SetVector(std::vector<float> vector);
+  // Of all rows: what a ColumnStoreBuilder made.
+  void SetColumns(std::string payload) { columns_ = std::move(payload); }
 
   Result<std::shared_ptr<const RowTable>> Finish() &&;
 
  private:
   std::string records_;
   std::string metadata_;
+  std::string columns_;
   std::vector<uint32_t> offsets_;
   TagIndexBuilder tags_;
   std::vector<std::vector<float>> vectors_;

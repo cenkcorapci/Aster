@@ -145,3 +145,21 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+cc_test(
+    name = "columns_test",
+    size = "small",
+    srcs = [
+        "columns_test.cc",
+        "db_test_util.h",
+    ],
+    shard_count = 5,
+    target_compatible_with = select({
+        "//platforms:is_baremetal": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":db",
+        "@googletest//:gtest_main",
+    ],
+)

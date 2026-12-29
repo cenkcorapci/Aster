@@ -285,7 +285,7 @@ bool ColumnStore::Get(size_t column, uint32_t row, std::string* value) const {
 }
 
 bool ColumnStore::GetFrom(const Stream& stream, uint32_t row,
-                          std::string* value) const {
+                          std::string* value, Reader::Chunk* kept) const {
   const std::string_view s = stream.bytes;
   const uint8_t* p = Bytes(s);
   switch (stream.kind) {
@@ -320,8 +320,13 @@ bool ColumnStore::GetFrom(const Stream& stream, uint32_t row,
       const auto from = LoadLe<uint32_t>(p + 8 + 8 * low);
       const auto to = LoadLe<uint32_t>(p + 16 + 8 * low);
       const std::string_view chunk = s.substr(from, to - from);
-      thread_local std::string image;
-      if (!Unpack(chunk, &image)) return false;
+      thread_local std::string scratch;
+      std::string& image = kept != nullptr ? kept->image : scratch;
+      if (kept == nullptr || kept->of != chunk.data()) {
+        if (kept != nullptr) kept->of = nullptr;
+        if (!Unpack(chunk, &image)) return false;
+        if (kept != nullptr) kept->of = chunk.data();
+      }
       std::string_view rest = image;
       const uint32_t rows = first(low + 1) - first(low);
       uint64_t skip = 0, length = 0;
@@ -348,6 +353,18 @@ std::string ColumnStore::Fields(uint32_t row) const {
   for (const Stream& stream : streams_) {  // in the order of the columns
     if (stream.kind == Kind::kPostings || stream.column == kExpiry) continue;
     if (GetFrom(stream, row, &value)) AppendField(stream.column, value, &fields);
+  }
+  return fields;
+}
+
+std::string ColumnStore::Reader::Fields(uint32_t row) {
+  std::string fields, value;
+  for (size_t i = 0; i < chunks_.size(); ++i) {
+    const Stream& stream = store_->streams_[i];
+    if (stream.kind == Kind::kPostings || stream.column == kExpiry) continue;
+    if (store_->GetFrom(stream, row, &value, &chunks_[i])) {
+      AppendField(stream.column, value, &fields);
+    }
   }
   return fields;
 }

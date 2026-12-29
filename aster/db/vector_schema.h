@@ -22,10 +22,15 @@ class VectorSchema {
  public:
   VectorSchema() = default;
   // `unnamed` counts when `named` is empty. Its dimension may be 0: unknown.
+  // `optional`: rows may come without any vector, as they have columns. If the
+  // dimension is 0 as well, none of them has one.
   static Result<VectorSchema> Make(VectorField unnamed,
-                                   std::vector<VectorField> named);
+                                   std::vector<VectorField> named,
+                                   bool optional = false);
 
   bool named() const { return named_; }
+  // Rows have no vectors at all, only columns.
+  bool none() const { return none_; }
   const std::vector<VectorField>& fields() const { return fields_; }
   const std::vector<Metric>& metrics() const { return metrics_; }
   static constexpr size_t kNone = static_cast<size_t>(-1);
@@ -44,6 +49,8 @@ class VectorSchema {
 
  private:
   bool named_ = false;
+  bool none_ = false;
+  bool optional_ = false;
   std::vector<VectorField> fields_;
   std::vector<Metric> metrics_;
   VectorLayout layout_;

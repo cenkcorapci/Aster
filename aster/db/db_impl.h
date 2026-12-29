@@ -33,6 +33,7 @@
 
 #include "aster/db/db.h"
 #include "aster/index/row_mask.h"
+#include "aster/index/search_terms.h"
 #include "aster/storage/concurrent_memtable.h"
 #include "aster/storage/segment_merge.h"
 
@@ -61,6 +62,8 @@ class Db::Impl {
 
   size_t segment_count() const;
   bool idle_merge_pending() const;
+  // Whether any segment has rows that will expire.
+  bool expiry_pending() const;
   size_t memtable_rows() const;
   size_t approximate_row_count() const;
   size_t approximate_write_memory_bytes() const;
@@ -74,6 +77,8 @@ class Db::Impl {
   // Whether the options make sense; nothing can be stored otherwise.
   const Status& setup() const { return setup_; }
   const VectorSchema& schema() const { return schema_; }
+  const ColumnSchema& columns() const { return columns_; }
+  Timestamp Now() const;
   void SetSearchDefaults(size_t field, uint32_t ef_search, uint32_t probes) {
     if (field >= schema_.fields().size()) return;
     if (ef_search > 0) ef_search_[field] = ef_search;
@@ -148,27 +153,55 @@ class Db::Impl {
     bool found() const { return memtable != nullptr || segment != nullptr; }
     bool live() const { return found() && !tombstone; }
   };
+  // One state of the Db for all of a read: what is written, or expires, while
+  // it runs makes no difference to it.
+  struct Reading {
+    struct Memtable {
+      const ConcurrentMemtable* rows;
+      uint32_t snapshot;
+    };
+    std::shared_ptr<const View> view;
+    std::vector<Memtable> memtables;  // oldest first
+    Timestamp now = 0;
+  };
+  Reading Read() const;
+  // Rows that have expired are located as tombstones.
   static Located FindInSegments(const View& view, std::string_view id,
-                                uint64_t hash);
-  static Located FindNewest(const View& view, const RowId& id);
+                                uint64_t hash, Timestamp now);
+  static Located FindNewest(const Reading& reading, std::string_view id);
   Status AdmitSearch() const;
-  // A vector to search a field for.
+  // What to search a searchable column for.
+  struct Match {
+    size_t column = 0;
+    PostingIndex::Request request;  // but for top_k and the masks
+    // Rows of each memtable that match, best first.
+    std::vector<std::vector<RowHit>> in_memtables;
+  };
+  // A vector to search a field for, or words or a sparse vector for a column.
   struct Target {
     size_t field = 0;
     std::vector<float> vector;
     float weight = 1.0f;
+    std::shared_ptr<Match> match = nullptr;  // null: a vector
   };
   // What a request asks for; empty when that cannot match anything.
-  Result<std::vector<Target>> ResolveTargets(const View& view,
+  Result<std::vector<Target>> ResolveTargets(const Reading& reading,
                                              const SearchRequest& request) const;
-  std::vector<SearchHit> SearchField(const View& view, const Target& target,
-                                     uint32_t top_k,
-                                     const SearchRequest& request) const;
-  // Candidates of every target, ranked by request.fusion.
-  std::vector<SearchHit> SearchFields(const View& view,
-                                      const std::vector<Target>& targets,
-                                      uint32_t top_k,
+  Result<Target> ResolveMatch(const Reading& reading, const MatchQuery& query,
+                              const SearchRequest& request) const;
+  // Score of a memtable's row, or NaN if it does not match.
+  float MatchScore(const Match& match, const Row& row) const;
+  std::vector<SearchHit> SearchTarget(const Reading& reading,
+                                      const Target& target, uint32_t top_k,
                                       const SearchRequest& request) const;
+  // Candidates of every target, ranked by request.fusion.
+  std::vector<SearchHit> SearchTargets(const Reading& reading,
+                                       const std::vector<Target>& targets,
+                                       uint32_t top_k,
+                                       const SearchRequest& request) const;
+  // Fills SearchHit::fields.
+  Status AddColumns(const Reading& reading, const SearchRequest& request,
+                    std::vector<SearchHit>* hits) const;
   std::vector<bool> FarSegments(const View& view, VectorView query) const;
 
   // --- Flush, compaction, index builds (db_maintenance.cc) ---
@@ -275,6 +308,8 @@ class Db::Impl {
 
   Status setup_;
   VectorSchema schema_;
+  ColumnSchema columns_;
+  std::unique_ptr<SearchTerms> search_terms_;
   std::array<std::atomic<uint32_t>, VectorLayout::kMaxParts> ef_search_{};
   std::array<std::atomic<uint32_t>, VectorLayout::kMaxParts> probes_{};
   Options options_;  // storage_mode and limits live in the members below

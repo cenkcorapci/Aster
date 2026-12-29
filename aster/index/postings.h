@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -9,7 +10,6 @@
 #include "aster/core/status.h"
 #include "aster/index/row_mask.h"
 #include "aster/index/text_analyzer.h"
-#include "aster/index/vector_index.h"
 
 namespace aster {
 
@@ -77,6 +77,11 @@ class PostingIndex {
   };
   // Exact, best first.
   std::vector<RowHit> Search(const Request& request) const;
+
+  // Scores of these rows, ascending, for the same request: NaN for those that
+  // do not match. top_k and the masks are ignored.
+  std::vector<float> ScoreRows(const Request& request,
+                               std::span<const uint32_t> rows) const;
 
   // Calls `visit` with each posting of a term, by row. Weights are those of
   // float16, or counts.
@@ -155,7 +160,7 @@ class PostingBuilder {
 // now, or kGone.
 struct PostingMergeInput {
   const PostingIndex* index;
-  std::vector<uint32_t> rows;
+  const std::vector<uint32_t>* rows;
   static constexpr uint32_t kGone = 0xFFFFFFFFu;
 };
 std::string MergePostings(bool text, uint32_t rows,

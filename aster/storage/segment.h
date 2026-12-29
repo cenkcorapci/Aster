@@ -156,6 +156,14 @@ class Segment {
   // BUILDING → PENDING (build interrupted / abandoned).
   void AbortIndexBuild() const;
 
+  // Rows a search has to skip at a point in time: `hidden`, which may be null,
+  // and those that expired. A row that expired within the last second may be
+  // missing, so ask rows().expires_at() about hits. Null if there are none.
+  std::shared_ptr<const RowMask> HiddenAt(
+      Timestamp now, const std::shared_ptr<const RowMask>& hidden) const;
+  // Rows that have expired and are not tombstones yet, as of the last search.
+  size_t expired_count(Timestamp now) const;
+
   // Mean of live vectors (lazily computed once, thread-safe). Empty when the
   // segment has no live vectors. Used for SPANN-style query-aware pruning.
   const std::vector<float>& Centroid() const;
@@ -223,6 +231,19 @@ class Segment {
   std::shared_ptr<const std::vector<uint32_t>> live_slots_;
 
   mutable std::atomic<SegState> index_state_{SegState::kPending};
+
+  // What HiddenAt() returned last.
+  struct Expired {
+    std::shared_ptr<const RowMask> hidden;  // the input
+    std::shared_ptr<const RowMask> all;
+    size_t count = 0;    // of rows that expired
+    Timestamp made = 0;
+    Timestamp next = 0;  // when the next row expires
+  };
+  Expired ExpiredAt(Timestamp now,
+                    const std::shared_ptr<const RowMask>* hidden) const;
+  mutable std::mutex expired_mu_;
+  mutable Expired expired_;
 
   mutable std::once_flag centroid_once_;
   mutable std::vector<float> centroid_;

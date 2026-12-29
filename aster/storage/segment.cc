@@ -1,6 +1,7 @@
 #include "aster/storage/segment.h"
 
 #include <algorithm>
+#include <limits>
 #include <string_view>
 #include <utility>
 
@@ -252,6 +253,46 @@ Status Segment::AppendCodes(uint32_t ordinal, const VectorLayout& layout,
   out->resize(begin + layout.stride());
   return layout.Encode(vector,
                        reinterpret_cast<uint8_t*>(out->data()) + begin);
+}
+
+Segment::Expired Segment::ExpiredAt(
+    Timestamp now, const std::shared_ptr<const RowMask>* hidden) const {
+  constexpr Timestamp kPause = 1'000'000;
+  std::lock_guard lock(expired_mu_);
+  const bool same = hidden == nullptr || expired_.hidden == *hidden;
+  // Also when the clock was set back.
+  const bool stale = expired_.made == 0 || now < expired_.made ||
+                     (now >= expired_.next && now >= expired_.made + kPause);
+  if (same && !stale) return expired_;
+  Expired fresh;
+  fresh.hidden = hidden == nullptr ? expired_.hidden : *hidden;
+  fresh.made = now;
+  fresh.next = std::numeric_limits<Timestamp>::max();
+  auto all = fresh.hidden != nullptr
+                 ? std::make_shared<RowMask>(*fresh.hidden)
+                 : std::make_shared<RowMask>(rows_->size());
+  for (uint32_t row = 0; row < rows_->size(); ++row) {
+    const Timestamp at = rows_->expires_at(row);
+    if (at == 0) continue;
+    if (at <= now) {
+      all->Insert(row);
+      ++fresh.count;
+    } else {
+      fresh.next = std::min(fresh.next, at);
+    }
+  }
+  fresh.all = fresh.count > 0 ? std::move(all) : fresh.hidden;
+  expired_ = fresh;
+  return fresh;
+}
+
+std::shared_ptr<const RowMask> Segment::HiddenAt(
+    Timestamp now, const std::shared_ptr<const RowMask>& hidden) const {
+  return rows_->has_expiry() ? ExpiredAt(now, &hidden).all : hidden;
+}
+
+size_t Segment::expired_count(Timestamp now) const {
+  return rows_->has_expiry() ? ExpiredAt(now, nullptr).count : 0;
 }
 
 const std::vector<float>& Segment::Centroid() const {

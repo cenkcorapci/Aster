@@ -6,6 +6,12 @@
 
 namespace aster {
 
+// One search result inside a segment: position in Segment::rows() and score.
+struct RowHit {
+  uint32_t ordinal = 0;
+  float score = 0.0f;
+};
+
 // Set of row ordinals a search has to skip: rows of a segment replaced by a
 // newer version stored elsewhere.
 class RowMask {

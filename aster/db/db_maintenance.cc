@@ -29,7 +29,8 @@ namespace {
 constexpr uint64_t kRowOverhead = 64;
 
 uint64_t SegmentBytes(const Segment& segment) {
-  return segment.VectorBytesUsed() + segment.row_count() * kRowOverhead;
+  return segment.VectorBytesUsed() + segment.row_count() * kRowOverhead +
+         segment.rows().columns().payload().size();
 }
 
 }  // namespace
@@ -48,7 +49,7 @@ Status Db::Impl::Flush() {
     const auto lock = LockCompaction();
     if (auto st = RunCompactions(); !st.ok()) return st;
   }
-  if (idle_merge_pending()) RequestCompaction();
+  if (idle_merge_pending() || expiry_pending()) RequestCompaction();
   return Status::Ok();
 }
 
@@ -95,15 +96,24 @@ Status Db::Impl::FlushStage(const std::shared_ptr<Stage>& stage) {
   // Readers keep using the memtable, so rows are copied out of it.
   RowTableBuilder builder;
   builder.Reserve(entries.size());
+  SegmentColumns columns(columns_, static_cast<uint32_t>(entries.size()));
+  const Timestamp now = Now();
   for (uint32_t entry : entries) {
     const Row& row = memtable.row(entry);
+    if (!row.tombstone && row.dead(now)) {
+      builder.Add(row.id, StampOf(row), true, {});
+      columns.Add({}, {}, 0);
+      continue;
+    }
     builder.Add(row.id, StampOf(row), row.tombstone, row.metadata);
+    columns.Add(row.fields, row.terms, row.expires_at);
     for (const std::string& tag : row.tags) builder.AddTag(tag);
     if (!uniform) {
       const VectorView v = memtable.vector(entry);
       builder.SetVector({v.begin(), v.end()});
     }
   }
+  builder.SetColumns(std::move(columns).Finish());
   auto rows = std::move(builder).Finish();
   if (!rows.ok()) return rows.status();
 
@@ -303,8 +313,10 @@ Status Db::Impl::Compact() {
   const std::vector<LiveSegment>& segments = view->segments;
   // A single segment is only worth rewriting to purge tombstones.
   if (segments.empty() ||
-      (segments.size() == 1 && segments[0].segment->live_row_count() ==
-                                   segments[0].segment->row_count())) {
+      (segments.size() == 1 &&
+       segments[0].segment->live_row_count() ==
+           segments[0].segment->row_count() &&
+       segments[0].segment->expired_count(Now()) == 0)) {
     return Status::Ok();
   }
   std::vector<size_t> all(segments.size());
@@ -347,6 +359,17 @@ uint64_t Db::Impl::max_segment_bytes() const {
 }
 
 std::vector<size_t> Db::Impl::PickCompaction(const View& view) const {
+  // Expired rows take up room until a merge drops them.
+  if (expiry_pending()) {
+    const Timestamp now = Now();
+    for (size_t i = 0; i < view.segments.size(); ++i) {
+      const Segment& segment = *view.segments[i].segment;
+      if (segment.expired_count(now) * 4 >= segment.row_count() &&
+          segment.expired_count(now) > 0) {
+        return {i};
+      }
+    }
+  }
   // Segments that cannot double any more are left alone: merging them again
   // would only rewrite them.
   std::vector<size_t> eligible;
@@ -401,6 +424,14 @@ std::vector<size_t> Db::Impl::PickIdleMerge(const View& view) const {
   for (size_t i = 0; i < count; ++i) inputs.push_back(by_size[i].second);
   std::sort(inputs.begin(), inputs.end());
   return inputs;
+}
+
+bool Db::Impl::expiry_pending() const {
+  const auto view = CurrentView();
+  return std::any_of(view->segments.begin(), view->segments.end(),
+                     [](const LiveSegment& s) {
+                       return s.segment->rows().has_expiry();
+                     });
 }
 
 bool Db::Impl::idle_merge_pending() const {
@@ -497,13 +528,15 @@ Status Db::Impl::CompactInputs(const View& view,
           }
         }
         return true;
-      });
+      },
+      Now());
 
   const VectorLayout layout = schema_.LayoutFor(merge.dimension());
   std::vector<LiveSegment> outputs;
   const auto add_output = [&](SegmentMerge::Range range) -> Status {
     const uint64_t id = next_segment_id_.fetch_add(1);
-    auto rows = merge.Rows(range, /*with_vectors=*/!merge.uniform_dimension());
+    auto rows = merge.Rows(range, /*with_vectors=*/!merge.uniform_dimension(),
+                           columns_);
     if (!rows.ok()) return rows.status();
     Result<std::shared_ptr<const Segment>> made = Status::Internal();
     if (merge.uniform_dimension()) {
@@ -614,6 +647,8 @@ void Db::Impl::CompactionLoop() {
   const auto idle =
       std::chrono::milliseconds(std::min(options_.idle_compaction_ms, kDayMs));
   uint64_t seen = 0;
+  const auto expiry_check =
+      std::chrono::milliseconds(std::min(options_.expiry_check_ms, kDayMs));
   bool watch = false;  // something to merge once writes have paused
   std::unique_lock lock(background_mu_);
   for (;;) {
@@ -621,6 +656,8 @@ void Db::Impl::CompactionLoop() {
     bool requested = true;
     if (watch) {
       requested = compaction_cv_.wait_for(lock, idle, wake);
+    } else if (expiry_pending()) {
+      (void)compaction_cv_.wait_for(lock, expiry_check, wake);
     } else {
       compaction_cv_.wait(lock, wake);
     }

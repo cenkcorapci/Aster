@@ -45,7 +45,8 @@ size_t AlignUp(size_t n) {
 
 size_t EstimateRowBytes(const Row& row) {
   size_t bytes = row.id.size() + row.vector.size() * sizeof(float) +
-                 row.metadata.size() + sizeof(Row);
+                 row.metadata.size() + row.fields.size() + row.terms.size() +
+                 sizeof(Row);
   for (const auto& tag : row.tags) bytes += tag.size();
   return bytes;
 }

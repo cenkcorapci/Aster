@@ -43,6 +43,24 @@ class ColumnStore {
   // All values of a row, as in Row::fields.
   std::string Fields(uint32_t row) const;
 
+  // Reads rows one after the other without unpacking a chunk again for each.
+  // For one thread.
+  class Reader {
+   public:
+    explicit Reader(const ColumnStore& store)
+        : store_(&store), chunks_(store.streams_.size()) {}
+    std::string Fields(uint32_t row);
+
+   private:
+    friend class ColumnStore;
+    struct Chunk {
+      const char* of = nullptr;
+      std::string image;
+    };
+    const ColumnStore* store_;
+    std::vector<Chunk> chunks_;
+  };
+
   // The inverted index of a column (postings.h), or empty.
   std::string_view Postings(size_t column) const;
 
@@ -58,7 +76,8 @@ class ColumnStore {
     std::string_view bytes;
   };
   const Stream* Find(size_t column) const;
-  bool GetFrom(const Stream& stream, uint32_t row, std::string* value) const;
+  bool GetFrom(const Stream& stream, uint32_t row, std::string* value,
+               Reader::Chunk* kept = nullptr) const;
   bool CheckStream(const Stream& stream) const;
 
   std::string_view payload_;

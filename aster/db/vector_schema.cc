@@ -29,8 +29,15 @@ Status SetEncoding(VectorField* field) {
 }  // namespace
 
 Result<VectorSchema> VectorSchema::Make(VectorField unnamed,
-                                        std::vector<VectorField> named) {
+                                        std::vector<VectorField> named,
+                                        bool optional) {
   VectorSchema out;
+  out.optional_ = optional;
+  out.none_ = optional && named.empty() && unnamed.dimension == 0;
+  if (out.none_) {
+    unnamed.index = IndexKind::kFlat;
+    unnamed.encoding = VectorEncoding::kFloat32;
+  }
   out.named_ = !named.empty();
   if (out.named_) {
     out.fields_ = std::move(named);
@@ -92,7 +99,9 @@ Status VectorSchema::Join(const NamedVectors& vectors,
   if (!named_) {
     return Status::InvalidArgument("vectors of this collection have no names");
   }
-  if (vectors.empty()) return Status::InvalidArgument("vectors required");
+  if (vectors.empty() && !optional_) {
+    return Status::InvalidArgument("vectors required");
+  }
   joined->assign(layout_.dimension(), std::numeric_limits<float>::quiet_NaN());
   for (const auto& [name, vector] : vectors) {
     const size_t field = IndexOf(name);
@@ -149,6 +158,11 @@ Status VectorSchema::CheckField(size_t index, VectorView vector) const {
 }
 
 Status VectorSchema::Check(VectorView joined) const {
+  if (none_) {
+    return joined.empty() ? Status::Ok()
+                          : Status::InvalidArgument(
+                                "rows of this collection have no vectors");
+  }
   if (!named_) return CheckField(0, joined);
   if (joined.size() != layout_.dimension()) {
     return Status::InvalidArgument("vectors of this collection have names");
@@ -160,7 +174,8 @@ Status VectorSchema::Check(VectorView joined) const {
     any = true;
     if (auto st = CheckField(i, v); !st.ok()) return st;
   }
-  return any ? Status::Ok() : Status::InvalidArgument("vectors required");
+  return any || optional_ ? Status::Ok()
+                          : Status::InvalidArgument("vectors required");
 }
 
 }  // namespace aster

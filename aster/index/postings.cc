@@ -203,7 +203,23 @@ class PostingIndex::Cursor {
   }
   // To the first block that can have `row` or later ones.
   void SkipTo(uint32_t row) {
-    while (block_ < blocks_ && LastRow(block_) < row) ++block_;
+    // Steps that double, then a binary search.
+    uint32_t step = 1;
+    uint32_t low = block_;
+    while (low < blocks_ && LastRow(low) < row) {
+      block_ = low + 1;
+      low += step;
+      step *= 2;
+    }
+    uint32_t high = std::min(low, blocks_);
+    while (block_ < high) {
+      const uint32_t middle = block_ + (high - block_) / 2;
+      if (LastRow(middle) < row) {
+        block_ = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
   }
   void NextBlock() { ++block_; }
 
@@ -478,6 +494,36 @@ std::vector<RowHit> PostingIndex::Search(const Request& request) const {
   return out;
 }
 
+std::vector<float> PostingIndex::ScoreRows(
+    const Request& request, std::span<const uint32_t> rows) const {
+  std::vector<float> sums(rows.size(), 0.0f);
+  std::vector<uint32_t> matched(rows.size(), 0);
+  for (const QueryTerm& wanted : request.terms) {
+    const uint32_t term =
+        empty() || wanted.weight == 0.0f ? kNone : Locate(wanted.key);
+    if (term == kNone) continue;
+    const auto cursor = std::make_unique<Cursor>(ListOf(term));
+    for (size_t i = 0; i < rows.size(); ++i) {
+      if (rows[i] >= rows_) break;
+      cursor->SkipTo(rows[i]);
+      if (cursor->done() || !cursor->Decode()) break;
+      const uint32_t at = cursor->Seek(rows[i]);
+      if (at >= cursor->size() || cursor->rows()[at] != rows[i]) continue;
+      ++matched[i];
+      sums[i] += text_ ? request.bm25.Score(
+                             wanted.weight, cursor->weights()[at],
+                             request.bm25.Norm(LengthOfCode(
+                                 static_cast<uint8_t>(lengths_[rows[i]]))))
+                       : wanted.weight * cursor->values()[at];
+    }
+  }
+  const size_t needed = request.all ? request.terms.size() : 1;
+  for (size_t i = 0; i < rows.size(); ++i) {
+    if (matched[i] < needed) sums[i] = std::numeric_limits<float>::quiet_NaN();
+  }
+  return sums;
+}
+
 // ---------------------------------------------------------------------------
 // Writing
 // ---------------------------------------------------------------------------
@@ -659,7 +705,7 @@ std::string MergePostings(bool text, uint32_t rows,
     sources.push_back({&input});
     for (uint32_t t = 0; t < input.index->terms(); ++t) {
       input.index->ForEach(t, [&](uint32_t row, uint16_t) {
-        const uint32_t now = input.rows[row];
+        const uint32_t now = (*input.rows)[row];
         if (now == PostingMergeInput::kGone || has_value[now]) return;
         has_value[now] = true;
         out.AddRow(now, text ? input.index->length_code(row) : uint8_t{0});
@@ -686,7 +732,7 @@ std::string MergePostings(bool text, uint32_t rows,
       }
       ++lists;
       s.input->index->ForEach(s.term, [&](uint32_t row, uint16_t weight) {
-        const uint32_t now = s.input->rows[row];
+        const uint32_t now = (*s.input->rows)[row];
         if (now != PostingMergeInput::kGone) list.push_back({now, weight});
       });
       ++s.term;

@@ -392,6 +392,17 @@ void CheckSearches(const Corpus& corpus, const PostingIndex& index,
     const auto expected = heap.TakeSorted();
     const auto got = index.Search(request);
     ASSERT_EQ(got.size(), expected.size()) << q;
+    std::vector<uint32_t> found = {0};
+    for (const auto& e : expected) {
+      if (e.ordinal != 0) found.push_back(e.ordinal);
+    }
+    std::sort(found.begin(), found.end());
+    const std::vector<float> again = index.ScoreRows(request, found);
+    for (const auto& e : expected) {
+      const auto at = std::lower_bound(found.begin(), found.end(), e.ordinal);
+      ASSERT_NEAR(again[at - found.begin()], e.score,
+                  1e-4 * (1 + std::fabs(e.score)));
+    }
     for (size_t i = 0; i < got.size(); ++i) {
       // Sums are rounded differently, so equal rows may change places.
       ASSERT_NEAR(got[i].score, expected[i].score,
@@ -423,8 +434,8 @@ TEST(Postings, MergeIsTheSameAsBuildingAnew) {
     const auto second = PostingIndex::Parse(b, 3500);
     ASSERT_TRUE(first.ok() && second.ok());
     // Rows of the two alternate in the result, and every seventh is gone.
-    std::vector<PostingMergeInput> inputs = {{&first.value(), {}},
-                                             {&second.value(), {}}};
+    std::vector<PostingMergeInput> inputs = {{&first.value(), nullptr},
+                                             {&second.value(), nullptr}};
     std::vector<uint32_t> origin;
     std::vector<uint32_t> places(6000, PostingMergeInput::kGone);
     for (uint32_t i = 0; i < 3500; ++i) {
@@ -434,8 +445,10 @@ TEST(Postings, MergeIsTheSameAsBuildingAnew) {
         origin.push_back(row);
       }
     }
-    inputs[0].rows.assign(places.begin(), places.begin() + 2500);
-    inputs[1].rows.assign(places.begin() + 2500, places.end());
+    const std::vector<uint32_t> of_a(places.begin(), places.begin() + 2500);
+    const std::vector<uint32_t> of_b(places.begin() + 2500, places.end());
+    inputs[0].rows = &of_a;
+    inputs[1].rows = &of_b;
     Corpus merged{text, static_cast<uint32_t>(origin.size()), {}, {}, {}};
     for (uint32_t row : origin) {
       if (text) {

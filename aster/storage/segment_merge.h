@@ -11,6 +11,7 @@
 #include "aster/core/features.h"
 #include "aster/core/status.h"
 #include "aster/core/types.h"
+#include "aster/index/column.h"
 #include "aster/index/row_mask.h"
 #include "aster/index/vector_encoding.h"
 #include "aster/storage/segment.h"
@@ -36,8 +37,9 @@ class SegmentMerge {
   // drop_tombstone decides, per surviving tombstone, whether it is purged;
   // that is only safe when no older version of the row can exist outside
   // `inputs` (tla/AsterLsmIndex.tla NoResurrection).
+  // Rows that have expired by `now` become tombstones.
   SegmentMerge(Inputs inputs, std::vector<const RowMask*> hidden,
-               const DropTombstone& drop_tombstone);
+               const DropTombstone& drop_tombstone, Timestamp now = 0);
 
   size_t row_count() const { return rows_.size(); }
   // Whether all surviving vectors have dimension().
@@ -54,9 +56,10 @@ class SegmentMerge {
   // row's vectors take `vector_bytes`.
   std::vector<Range> Split(uint64_t max_bytes, uint64_t vector_bytes) const;
 
-  // The rows of a range, encoded.
-  Result<std::shared_ptr<const RowTable>> Rows(Range range,
-                                               bool with_vectors = false) const;
+  // The rows of a range, encoded, with their columns.
+  Result<std::shared_ptr<const RowTable>> Rows(
+      Range range, bool with_vectors = false,
+      const ColumnSchema& columns = {}) const;
   // Per row of the range its position among the live rows, or UINT32_MAX.
   std::vector<uint32_t> LiveSlots(Range range) const;
   // Vector of a surviving live row.
@@ -80,13 +83,13 @@ class SegmentMerge {
   struct Source {
     uint32_t input;
     uint32_t ordinal;
+    bool tombstone = false;
   };
   const RowTable& TableOf(size_t row) const {
     return inputs_[rows_[row].input]->rows();
   }
-  bool IsTombstone(size_t row) const {
-    return TableOf(row).tombstone(rows_[row].ordinal);
-  }
+  bool IsTombstone(size_t row) const { return rows_[row].tombstone; }
+  std::string ColumnsOf(Range range, const ColumnSchema& columns) const;
 
   Inputs inputs_;
   std::vector<Source> rows_;

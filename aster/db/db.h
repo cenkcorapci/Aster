@@ -90,6 +90,10 @@ class Db {
     // vector_encoding, index, hnsw_params and ivf_params. Fill Row::vector with
     // JoinVectors(). Fixed for the life of the data_dir.
     std::vector<VectorField> vectors;
+    // Typed values of rows (docs/columns.md), encoded in Row::fields. With
+    // columns, a row may have no vector if vectors have names; and if dimension
+    // is 0 and `vectors` empty, rows have none at all.
+    std::vector<ColumnInfo> columns;
     // Residency of sealed vectors / HNSW layers (default: cold mmap vectors).
     // See aster/storage/storage_policy.h and docs/vector-encoding.md.
     StoragePolicy storage_policy{};
@@ -129,6 +133,11 @@ class Db {
     // that replicas which missed one can still learn of it. Called from
     // background threads. Not set = all of them.
     std::function<Timestamp()> purge_tombstones_before;
+    // Time for Row::expires_at, in microseconds since the epoch; the system
+    // clock unless set. Expired rows are dropped from files once they are a
+    // quarter of a segment, for which segments are looked at this often.
+    std::function<Timestamp()> clock;
+    uint64_t expiry_check_ms = 30000;
     // Hard cap on write-path memory: the memtable plus those being flushed.
     // 0 = unlimited. A write that would exceed it first waits for a flush to
     // reclaim memory; one that can never fit returns ResourceExhausted.
@@ -293,6 +302,8 @@ class Db {
 
   // What the vectors of rows are. Immutable after construction.
   const VectorSchema& vector_schema() const;
+  // The columns of rows. Immutable after construction.
+  const ColumnSchema& column_schema() const;
 
   // Immutable after construction.
   const std::string& data_dir() const;

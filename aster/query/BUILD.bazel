@@ -5,9 +5,18 @@ package(default_visibility = ["//visibility:public"])
 
 cc_library(
     name = "query",
-    srcs = ["topk.cc"],
-    hdrs = ["topk.h"],
-    deps = ["//aster/core"],
+    srcs = [
+        "fusion.cc",
+        "topk.cc",
+    ],
+    hdrs = [
+        "fusion.h",
+        "topk.h",
+    ],
+    deps = [
+        "//aster/core",
+        "//aster/index",
+    ],
 )
 
 cc_test(

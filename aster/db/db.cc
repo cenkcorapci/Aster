@@ -25,13 +25,21 @@ Db::Impl::Impl(Options options)
   }
   unnamed.hnsw = options_.hnsw_params;
 #endif
-  auto schema = VectorSchema::Make(unnamed, options_.vectors);
+  auto columns = ColumnSchema::Make(options_.columns);
+  auto schema = VectorSchema::Make(unnamed, options_.vectors,
+                                   !options_.columns.empty());
   if (schema.ok()) {
     schema_ = std::move(schema).value();
   } else {
     setup_ = schema.status();
     schema_ = VectorSchema::Make({}, {}).value();
   }
+  if (columns.ok()) {
+    columns_ = std::move(columns).value();
+  } else {
+    setup_ = columns.status();
+  }
+  search_terms_ = std::make_unique<SearchTerms>(columns_);
   active_ = std::make_shared<Stage>(schema_);
   for (size_t i = 0; i < schema_.fields().size(); ++i) {
     const VectorField& field = schema_.fields()[i];
@@ -93,7 +101,7 @@ Status Db::Delete(const RowId& id, Timestamp timestamp) {
 }
 
 std::optional<Row> Db::Get(const RowId& id) const {
-  Row row = impl_->GetRaw(id);
+  Row row = impl_->GetRaw(id);  // expired rows are tombstones in it
   if (row.tombstone) return std::nullopt;
   return row;
 }
@@ -171,6 +179,7 @@ void Db::SetSearchDefaults(size_t field, uint32_t ef_search, uint32_t probes) {
 }
 
 const VectorSchema& Db::vector_schema() const { return impl_->schema(); }
+const ColumnSchema& Db::column_schema() const { return impl_->columns(); }
 
 const std::string& Db::data_dir() const { return impl_->data_dir(); }
 

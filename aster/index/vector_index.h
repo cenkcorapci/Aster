@@ -17,12 +17,6 @@
 
 namespace aster {
 
-// One search result inside a segment: position in Segment::rows() and score.
-struct RowHit {
-  uint32_t ordinal = 0;
-  float score = 0.0f;
-};
-
 // Immutable per-segment vector index. Built once when a memtable is flushed
 // or when segments are compacted, then never mutated (see docs/indexing.md,
 // "Segmented HNSW"). Implementations must be safe for concurrent Search().

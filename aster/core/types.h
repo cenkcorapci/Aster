@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -52,6 +53,17 @@ struct Row {
   Timestamp timestamp = 0;      // write time, LWW tiebreaker
   Version version = 0;
   bool tombstone = false;       // deletion marker; purged at compaction
+  // Values of the collection's columns, encoded as in aster/index/column.h.
+  std::string fields = {};
+  // When the row stops existing, in microseconds since the epoch; 0 = never.
+  // From then on it is the same as a tombstone with this row's stamp.
+  Timestamp expires_at = 0;
+  // Of searchable columns, made by the Db; see aster/index/search_terms.h.
+  std::string terms = {};
+
+  bool dead(Timestamp now) const {
+    return tombstone || (expires_at != 0 && expires_at <= now);
+  }
 };
 
 // Ids and tags are stored with a 16-bit length.
@@ -94,6 +106,8 @@ struct SearchHit {
   std::vector<FieldScore> field_scores = {};
   // The version of the row that was scored.
   RowStamp stamp = {};
+  // Values of SearchRequest::columns, encoded like Row::fields.
+  std::string fields = {};
 };
 
 // How a search over several vector fields ranks rows. Every candidate is
@@ -111,6 +125,17 @@ struct FieldQuery {
   std::string field;
   std::vector<float> vector;  // left empty with SearchRequest::like
   float weight = 1.0f;
+};
+
+// One searchable column taking part in a search: by words, or by a sparse
+// vector, depending on the column.
+struct MatchQuery {
+  std::string column;
+  std::string text;
+  std::vector<uint32_t> indices;  // sparse; any order
+  std::vector<float> values;
+  float weight = 1.0f;
+  bool all = false;  // only rows with all words, or all indices
 };
 
 struct SearchRequest {
@@ -135,6 +160,15 @@ struct SearchRequest {
   uint32_t offset = 0;
   // Leaves out hits scoring lower.
   std::optional<float> min_score;
+  // Searchable columns to look into, alone or together with vectors. Several
+  // of them, or both, are combined by `fusion`.
+  std::vector<MatchQuery> match;
+  // That of `vector`, or of `like` without fields, next to `match`.
+  float weight = 1.0f;
+  // Columns to return in SearchHit::fields.
+  std::vector<std::string> columns;
+  // Ends the search with kCancelled once true. Must outlive it.
+  const std::atomic<bool>* cancel = nullptr;
 };
 
 }  // namespace aster

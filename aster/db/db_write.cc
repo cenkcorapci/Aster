@@ -51,6 +51,7 @@ struct Db::Impl::PendingWrite {
 };
 
 bool Db::Impl::AdoptDimension(size_t size) {
+  if (schema_.none()) return size == 0;
   // In memory, rows may have vectors of several sizes. Segment files cannot.
   if (!durable()) return true;
   uint32_t expected = schema_.LayoutFor(schema_.fields()[0].dimension)
@@ -71,12 +72,18 @@ Status Db::Impl::Write(std::span<Row> rows, bool limited) {
       if (!AdoptDimension(row.vector.size())) {
         return Status::InvalidArgument("vector dimension mismatch");
       }
+      if (auto st = columns_.Check(row.fields); !st.ok()) return st;
     }
     if (!HasStorableNames(row)) {
       return Status::InvalidArgument("id or tag too long");
     }
   }
   if (rows.empty()) return Status::Ok();
+  if (columns_.has_searchable()) {
+    for (Row& row : rows) {
+      row.terms = row.tombstone ? std::string() : search_terms_->Of(row.fields);
+    }
+  }
 
   if (limited && limits_writes_.load(std::memory_order_acquire)) {
     for (Row& row : rows) {
@@ -325,8 +332,8 @@ Status Db::Impl::CheckQuotaLocked(const Row& row, int* live_change) {
   }
   if (!live_rows_.has_value()) live_rows_ = CountLiveRowsLocked();
 
-  const std::shared_ptr<const View> view = CurrentView();  // owns `existing`
-  const Located existing = FindNewest(*view, row.id);
+  const Reading reading = Read();  // owns `existing`
+  const Located existing = FindNewest(reading, row.id);
   const bool was_live = existing.live();
   const bool wins =
       !existing.found() || NewerThan(StampOf(row), existing.stamp);
@@ -350,22 +357,24 @@ Status Db::Impl::CheckQuotaLocked(const Row& row, int* live_change) {
 }
 
 size_t Db::Impl::CountLiveRowsLocked() const {
-  const std::shared_ptr<const View> view = CurrentView();
+  const Reading reading = Read();
+  const View& view = *reading.view;
   size_t live = 0;
-  for (const LiveSegment& s : view->segments) live += s.live_rows;
+  for (const LiveSegment& s : view.segments) live += s.live_rows;
 
   // A row in a memtable changes the count if it differs from the segments'.
   std::vector<const Stage*> stages;
-  for (const auto& stage : view->frozen) stages.push_back(stage.get());
-  stages.push_back(view->active.get());
+  for (const auto& stage : view.frozen) stages.push_back(stage.get());
+  stages.push_back(view.active.get());
   for (const Stage* stage : stages) {
     for (uint32_t entry : stage->rows.SortedEntries()) {
       const Row& row = stage->rows.row(entry);
-      const Located newest = FindNewest(*view, row.id);
+      const Located newest = FindNewest(reading, row.id);
       // Count each row once, where its newest version is.
       if (newest.memtable != &stage->rows || newest.position != entry) continue;
-      if (FindInSegments(*view, row.id, Hash64(row.id)).live()) --live;
-      if (!row.tombstone) ++live;
+      // live_rows counts expired rows until a merge drops them.
+      if (FindInSegments(view, row.id, Hash64(row.id), 0).live()) --live;
+      if (!row.dead(reading.now)) ++live;
     }
   }
   return live;

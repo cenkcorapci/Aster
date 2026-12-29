@@ -17,6 +17,7 @@
 #include "aster/index/packed_scorer.h"
 #include "aster/index/tags.h"
 #include "aster/platform/s3_storage.h"
+#include "aster/query/fusion.h"
 
 namespace aster {
 
@@ -33,75 +34,95 @@ void Db::Impl::UpdateView(const std::function<void(View&)>& change) {
   retired = std::exchange(view_, std::move(next));
 }
 
+Timestamp Db::Impl::Now() const {
+  if (options_.clock) return options_.clock();
+  return static_cast<Timestamp>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count());
+}
+
+Db::Impl::Reading Db::Impl::Read() const {
+  Reading reading;
+  reading.view = CurrentView();
+  for (const auto& stage : reading.view->frozen) {
+    reading.memtables.push_back({&stage->rows, stage->rows.snapshot()});
+  }
+  const ConcurrentMemtable& active = reading.view->active->rows;
+  reading.memtables.push_back({&active, active.snapshot()});
+  reading.now = Now();
+  return reading;
+}
+
 Db::Impl::Located Db::Impl::FindInSegments(const View& view,
-                                           std::string_view id, uint64_t hash) {
+                                           std::string_view id, uint64_t hash,
+                                           Timestamp now) {
   for (const LiveSegment& s : view.segments) {
     const uint32_t row = s.segment->Find(id, hash);
     if (row == Segment::kNoRow) continue;
     if (s.hidden != nullptr && s.hidden->Contains(row)) continue;
     const RowTable& rows = s.segment->rows();
+    const Timestamp expires = rows.expires_at(row);
     return {nullptr, s.segment.get(), row, rows.stamp(row),
-            rows.tombstone(row)};
+            rows.tombstone(row) || (expires != 0 && expires <= now)};
   }
   return {};
 }
 
-Db::Impl::Located Db::Impl::FindNewest(const View& view, const RowId& id) {
+Db::Impl::Located Db::Impl::FindNewest(const Reading& reading,
+                                       std::string_view id) {
   const uint64_t hash = Hash64(id);
-  Located newest = FindInSegments(view, id, hash);
+  Located newest = FindInSegments(*reading.view, id, hash, reading.now);
   // Oldest memtable first: on equal versions the earlier write wins.
-  const auto look = [&](const ConcurrentMemtable& memtable) {
-    const uint32_t entry = memtable.Find(id, hash, memtable.snapshot());
-    if (entry == ConcurrentMemtable::kNone) return;
-    const Row& row = memtable.row(entry);
+  for (const Reading::Memtable& memtable : reading.memtables) {
+    const uint32_t entry = memtable.rows->Find(id, hash, memtable.snapshot);
+    if (entry == ConcurrentMemtable::kNone) continue;
+    const Row& row = memtable.rows->row(entry);
     if (!newest.found() || NewerThan(StampOf(row), newest.stamp)) {
-      newest = {&memtable, nullptr, entry, StampOf(row), row.tombstone};
+      newest = {memtable.rows, nullptr, entry, StampOf(row),
+                row.dead(reading.now)};
     }
-  };
-  for (const auto& stage : view.frozen) look(stage->rows);
-  look(view.active->rows);
+  }
   return newest;
 }
 
 Row Db::Impl::GetRaw(const RowId& id) const {
-  const std::shared_ptr<const View> view = CurrentView();
-  const Located newest = FindNewest(*view, id);
-  if (newest.memtable != nullptr) {
-    return newest.memtable->Materialize(newest.position);
+  const Reading reading = Read();
+  const Located newest = FindNewest(reading, id);
+  if (newest.live()) {
+    Row row = newest.memtable != nullptr
+                  ? newest.memtable->Materialize(newest.position)
+                  : newest.segment->MaterializeRow(newest.position);
+    row.terms.clear();
+    return row;
   }
-  if (newest.segment != nullptr) {
-    return newest.segment->MaterializeRow(newest.position);
+  Row dead;
+  dead.tombstone = true;
+  if (newest.found()) {
+    dead.id = id;
+    dead.timestamp = newest.stamp.timestamp;
+    dead.version = newest.stamp.version;
   }
-  Row missing;
-  missing.tombstone = true;
-  return missing;
+  return dead;
 }
 
 std::vector<Db::RowState> Db::Impl::States(std::span<const RowId> ids) const {
-  const std::shared_ptr<const View> view = CurrentView();
+  const Reading reading = Read();
   std::vector<RowState> out;
   out.reserve(ids.size());
   for (const RowId& id : ids) {
-    const Located row = FindNewest(*view, id);
+    const Located row = FindNewest(reading, id);
     out.push_back({row.stamp, row.found(), row.tombstone});
   }
   return out;
 }
 
 void Db::Impl::ForEachRow(const RowVisitor& visit) const {
-  const std::shared_ptr<const View> view = CurrentView();
-  struct Table {
-    const ConcurrentMemtable* rows;
-    uint32_t snapshot;  // one for all of the scan
-  };
-  std::vector<Table> tables;  // oldest first
-  for (const auto& stage : view->frozen) {
-    tables.push_back({&stage->rows, stage->rows.snapshot()});
-  }
-  tables.push_back({&view->active->rows, view->active->rows.snapshot()});
+  const Reading reading = Read();
+  const auto& tables = reading.memtables;
 
   // On equal versions the earlier write wins.
-  for (const LiveSegment& s : view->segments) {
+  for (const LiveSegment& s : reading.view->segments) {
     const RowTable& rows = s.segment->rows();
     for (uint32_t i = 0; i < rows.size(); ++i) {
       if (s.hidden != nullptr && s.hidden->Contains(i)) continue;
@@ -109,12 +130,15 @@ void Db::Impl::ForEachRow(const RowVisitor& visit) const {
       const RowStamp stamp = rows.stamp(i);
       const uint64_t hash = Hash64(id);
       const bool replaced = std::any_of(
-          tables.begin(), tables.end(), [&](const Table& table) {
+          tables.begin(), tables.end(), [&](const Reading::Memtable& table) {
             const uint32_t entry = table.rows->Find(id, hash, table.snapshot);
             return entry != ConcurrentMemtable::kNone &&
                    NewerThan(StampOf(table.rows->row(entry)), stamp);
           });
-      if (!replaced) visit(id, stamp, rows.tombstone(i));
+      if (replaced) continue;
+      const Timestamp expires = rows.expires_at(i);
+      visit(id, stamp,
+            rows.tombstone(i) || (expires != 0 && expires <= reading.now));
     }
   }
   for (size_t t = 0; t < tables.size(); ++t) {
@@ -125,7 +149,8 @@ void Db::Impl::ForEachRow(const RowVisitor& visit) const {
         continue;
       }
       const RowStamp stamp = StampOf(row);
-      const Located sealed = FindInSegments(*view, row.id, hash);
+      const Located sealed =
+          FindInSegments(*reading.view, row.id, hash, reading.now);
       bool replaced = sealed.found() && !NewerThan(stamp, sealed.stamp);
       for (size_t other = 0; other < tables.size() && !replaced; ++other) {
         if (other == t) continue;
@@ -136,7 +161,7 @@ void Db::Impl::ForEachRow(const RowVisitor& visit) const {
         replaced = other < t ? !NewerThan(stamp, theirs)
                              : NewerThan(theirs, stamp);
       }
-      if (!replaced) visit(row.id, stamp, row.tombstone);
+      if (!replaced) visit(row.id, stamp, row.dead(reading.now));
     }
   }
 }
@@ -173,8 +198,8 @@ Result<std::vector<SearchHit>> Db::Impl::Search(
     ~Running() { --count; }
     std::atomic<unsigned>& count;
   } running(active_searches_);
-  const std::shared_ptr<const View> view = CurrentView();
-  auto resolved = ResolveTargets(*view, request);
+  const Reading reading = Read();
+  auto resolved = ResolveTargets(reading, request);
   if (!resolved.ok()) return resolved.status();
   const std::vector<Target>& targets = resolved.value();
   if (targets.empty()) return std::vector<SearchHit>{};
@@ -185,8 +210,11 @@ Result<std::vector<SearchHit>> Db::Impl::Search(
       0x7FFFFFFFu));
   std::vector<SearchHit> hits =
       targets.size() == 1
-          ? SearchField(*view, targets[0], want, request)
-          : SearchFields(*view, targets, want, request);
+          ? SearchTarget(reading, targets[0], want, request)
+          : SearchTargets(reading, targets, want, request);
+  if (request.cancel != nullptr && *request.cancel) {
+    return Status::Cancelled("query stopped");
+  }
   for (const RowId& id : {request.like, request.exclude}) {
     if (id.empty()) continue;
     std::erase_if(hits, [&](const SearchHit& hit) { return hit.id == id; });
@@ -199,17 +227,37 @@ Result<std::vector<SearchHit>> Db::Impl::Search(
   hits.erase(hits.begin(),
              hits.begin() + std::min<size_t>(request.offset, hits.size()));
   if (hits.size() > request.top_k) hits.resize(request.top_k);
+  if (auto st = AddColumns(reading, request, &hits); !st.ok()) return st;
   return hits;
 }
 
 Result<std::vector<Db::Impl::Target>> Db::Impl::ResolveTargets(
-    const View& view, const SearchRequest& request) const {
+    const Reading& reading, const SearchRequest& request) const {
   if (!setup_.ok()) return setup_;
   const bool like = !request.like.empty();
   if (int{like} + int{!request.vector.empty()} > 1) {
     return Status::InvalidArgument("search by vector or like, not both");
   }
   std::vector<Target> targets;
+  if (!(request.weight >= 0.0f) || !std::isfinite(request.weight)) {
+    return Status::InvalidArgument("weights must not be negative");
+  }
+  for (const MatchQuery& query : request.match) {
+    auto target = ResolveMatch(reading, query, request);
+    if (!target.ok()) return target.status();
+    for (const Target& other : targets) {
+      if (other.match->column == target.value().match->column) {
+        return Status::InvalidArgument("column given twice: " + query.column);
+      }
+    }
+    targets.push_back(std::move(target).value());
+  }
+  if (schema_.none()) {
+    if (like || !request.vector.empty() || !request.fields.empty()) {
+      return Status::InvalidArgument("this collection has no vectors");
+    }
+    return targets;
+  }
   if (!schema_.named()) {
     if (!request.fields.empty()) {
       return Status::InvalidArgument("vectors of this collection have no names");
@@ -217,8 +265,9 @@ Result<std::vector<Db::Impl::Target>> Db::Impl::ResolveTargets(
     if (!like && request.vector.empty()) return targets;
     Target target;
     target.vector = request.vector;
+    target.weight = request.weight;
     if (like) {
-      Located row = FindNewest(view, request.like);
+      Located row = FindNewest(reading, request.like);
       if (!row.live()) return Status::NotFound("document not found");
       target.vector =
           row.memtable != nullptr
@@ -236,7 +285,7 @@ Result<std::vector<Db::Impl::Target>> Db::Impl::ResolveTargets(
   }
   std::vector<float> joined;
   if (like) {
-    const Located row = FindNewest(view, request.like);
+    const Located row = FindNewest(reading, request.like);
     if (!row.live()) return Status::NotFound("document not found");
     joined = row.memtable != nullptr
                  ? row.memtable->Materialize(row.position).vector
@@ -247,10 +296,13 @@ Result<std::vector<Db::Impl::Target>> Db::Impl::ResolveTargets(
     if (!v.empty()) targets.push_back({field, {v.begin(), v.end()}, weight});
   };
   if (like && request.fields.empty()) {
-    for (size_t i = 0; i < schema_.fields().size(); ++i) add_part(i, 1.0f);
+    for (size_t i = 0; i < schema_.fields().size(); ++i) {
+      add_part(i, request.weight);
+    }
     return targets;
   }
   if (request.fields.empty()) {
+    if (!targets.empty()) return targets;  // of request.match
     return Status::InvalidArgument("name the vector to search");
   }
   for (const FieldQuery& query : request.fields) {
@@ -262,7 +314,7 @@ Result<std::vector<Db::Impl::Target>> Db::Impl::ResolveTargets(
       return Status::InvalidArgument("weights must not be negative");
     }
     for (const Target& other : targets) {
-      if (other.field == field) {
+      if (other.match == nullptr && other.field == field) {
         return Status::InvalidArgument("vector field given twice");
       }
     }
@@ -282,8 +334,187 @@ Result<std::vector<Db::Impl::Target>> Db::Impl::ResolveTargets(
   return targets;
 }
 
-std::vector<SearchHit> Db::Impl::SearchFields(
-    const View& view, const std::vector<Target>& targets, uint32_t top_k,
+Result<Db::Impl::Target> Db::Impl::ResolveMatch(
+    const Reading& reading, const MatchQuery& query,
+    const SearchRequest& request) const {
+  if (!(query.weight >= 0.0f) || !std::isfinite(query.weight)) {
+    return Status::InvalidArgument("weights must not be negative");
+  }
+  const size_t column = columns_.IndexOf(query.column);
+  if (column == ColumnSchema::kNone) {
+    return Status::InvalidArgument("unknown column: " + query.column);
+  }
+  const ColumnInfo& info = columns_.columns()[column];
+  if (!info.searchable()) {
+    return Status::InvalidArgument("column is not searchable: " + query.column);
+  }
+  Target target;
+  target.weight = query.weight;
+  target.match = std::make_shared<Match>();
+  Match& match = *target.match;
+  match.column = column;
+  match.request.all = query.all;
+  if (request.cancel != nullptr) {
+    match.request.stopped = [cancel = request.cancel] { return cancel->load(); };
+  }
+  std::vector<QueryTerm>& terms = match.request.terms;
+  match.in_memtables.resize(reading.memtables.size());
+
+  if (info.type == ColumnType::kSparse) {
+    if (!query.text.empty() || query.indices.empty()) {
+      return Status::InvalidArgument(query.column +
+                                     " is searched by a sparse vector");
+    }
+    // Checks it, and sorts it.
+    auto value = SparseValue({query.indices, query.values});
+    if (!value.ok()) return value.status();
+    auto sparse = SparseOf(value.value());
+    if (!sparse.ok()) return sparse.status();
+    for (size_t i = 0; i < sparse.value().indices.size(); ++i) {
+      terms.push_back({sparse.value().indices[i], sparse.value().values[i]});
+    }
+  } else {
+    if (query.text.empty() || !query.indices.empty()) {
+      return Status::InvalidArgument(query.column + " is searched by text");
+    }
+    for (const TermCount& term :
+         search_terms_->analyzer(column)->AnalyzeQuery(query.text)) {
+      terms.push_back({term.term, static_cast<float>(term.count)});
+    }
+  }
+  if (terms.empty()) return target;
+
+  // Rows of memtables that match, with the statistics that scores need.
+  const bool text = info.type != ColumnType::kSparse;
+  std::vector<double> rows_with(terms.size());
+  double rows = 0;
+  double words = 0;
+  std::vector<std::vector<uint32_t>> found(reading.memtables.size());
+  for (size_t m = 0; m < reading.memtables.size(); ++m) {
+    const Reading::Memtable& memtable = reading.memtables[m];
+    for (uint32_t entry = 0; entry < memtable.snapshot; ++entry) {
+      if (request.cancel != nullptr && entry % 1024 == 0 && *request.cancel) {
+        return Status::Cancelled("query stopped");
+      }
+      const Row& row = memtable.rows->row(entry);
+      bool any = false;
+      if (text) {
+        RowTerms of_row;
+        if (!RowTerms::Find(row.terms, column, &of_row)) continue;
+        ++rows;
+        words += LengthOfCode(LengthCode(of_row.length()));  // as in indexes
+        for (size_t t = 0; t < terms.size(); ++t) {
+          if (of_row.CountOf(terms[t].key) == 0) continue;
+          ++rows_with[t];
+          any = true;
+        }
+      } else {
+        any = FindField(row.fields, column).has_value();
+      }
+      if (!any || row.dead(reading.now)) continue;
+      if (!std::includes(row.tags.begin(), row.tags.end(),
+                         request.tags.begin(), request.tags.end())) {
+        continue;
+      }
+      if (memtable.rows->Find(row.id, Hash64(row.id), memtable.snapshot) ==
+          entry) {
+        found[m].push_back(entry);
+      }
+    }
+  }
+  if (text) {
+    match.request.bm25.k1 = info.text.k1;
+    match.request.bm25.b = info.text.b;
+    for (const LiveSegment& s : reading.view->segments) {
+      const PostingIndex* index = s.segment->rows().postings(column);
+      if (index == nullptr) continue;
+      rows += index->rows_with_value();
+      words += static_cast<double>(index->total_length());
+      for (size_t t = 0; t < terms.size(); ++t) {
+        rows_with[t] += index->RowsWith(terms[t].key);
+      }
+    }
+    match.request.bm25.rows = rows;
+    match.request.bm25.average_length = rows > 0 ? std::max(words / rows, 1.0)
+                                                 : 1.0;
+    for (size_t t = 0; t < terms.size(); ++t) {
+      terms[t].weight *= Bm25::Idf(rows, rows_with[t]);
+    }
+  }
+  for (size_t m = 0; m < found.size(); ++m) {
+    std::vector<RowHit>& hits = match.in_memtables[m];
+    for (uint32_t entry : found[m]) {
+      const float score =
+          MatchScore(match, reading.memtables[m].rows->row(entry));
+      if (!std::isnan(score)) hits.push_back({entry, score});
+    }
+    std::sort(hits.begin(), hits.end(), [](const RowHit& a, const RowHit& b) {
+      return a.score != b.score ? a.score > b.score : a.ordinal < b.ordinal;
+    });
+  }
+  return target;
+}
+
+float Db::Impl::MatchScore(const Match& match, const Row& row) const {
+  constexpr float kNoMatch = std::numeric_limits<float>::quiet_NaN();
+  const PostingIndex::Request& request = match.request;
+  float score = 0.0f;
+  uint32_t matched = 0;
+  if (columns_.columns()[match.column].type == ColumnType::kSparse) {
+    const auto value = FindField(row.fields, match.column);
+    if (!value) return kNoMatch;
+    score = SparseScore(request.terms, *value, &matched);
+  } else {
+    RowTerms words;
+    if (!RowTerms::Find(row.terms, match.column, &words)) return kNoMatch;
+    // The length as an index has it, so that a score stays when rows move
+    // into a segment.
+    const float norm =
+        request.bm25.Norm(LengthOfCode(LengthCode(words.length())));
+    for (const QueryTerm& term : request.terms) {
+      const uint32_t count = words.CountOf(term.key);
+      if (count == 0) continue;
+      ++matched;
+      score += request.bm25.Score(term.weight, static_cast<float>(count), norm);
+    }
+  }
+  return matched < (request.all ? request.terms.size() : 1) ? kNoMatch : score;
+}
+
+Status Db::Impl::AddColumns(const Reading& reading,
+                            const SearchRequest& request,
+                            std::vector<SearchHit>* hits) const {
+  std::vector<size_t> wanted;
+  for (const std::string& name : request.columns) {
+    const size_t column = columns_.IndexOf(name);
+    if (column == ColumnSchema::kNone) {
+      return Status::InvalidArgument("unknown column: " + name);
+    }
+    wanted.push_back(column);
+  }
+  if (wanted.empty()) return Status::Ok();
+  std::sort(wanted.begin(), wanted.end());
+  wanted.erase(std::unique(wanted.begin(), wanted.end()), wanted.end());
+  std::string value;
+  for (SearchHit& hit : *hits) {
+    const Located row = FindNewest(reading, hit.id);
+    for (size_t column : wanted) {
+      if (row.memtable != nullptr) {
+        const auto field =
+            FindField(row.memtable->row(row.position).fields, column);
+        if (field) AppendField(column, *field, &hit.fields);
+      } else if (row.segment != nullptr &&
+                 row.segment->rows().columns().Get(column, row.position,
+                                                   &value)) {
+        AppendField(column, value, &hit.fields);
+      }
+    }
+  }
+  return Status::Ok();
+}
+
+std::vector<SearchHit> Db::Impl::SearchTargets(
+    const Reading& reading, const std::vector<Target>& targets, uint32_t top_k,
     const SearchRequest& request) const {
   // Deep enough that a row which is good in every field, but best in none, is
   // among the candidates.
@@ -296,29 +527,41 @@ std::vector<SearchHit> Db::Impl::SearchFields(
 
   std::unordered_map<RowId, size_t> position;
   std::vector<SearchHit> rows;
-  std::vector<float> field_scores;  // n of each row
-  for (size_t t = 0; t < n; ++t) {
-    if (targets[t].weight == 0.0f && n > 1) continue;
-    for (SearchHit& hit : SearchField(view, targets[t], depth, request)) {
+  for (const Target& target : targets) {
+    if (target.weight == 0.0f) continue;
+    for (SearchHit& hit : SearchTarget(reading, target, depth, request)) {
       const auto [it, added] = position.try_emplace(hit.id, rows.size());
-      if (added) {
-        rows.push_back({std::move(hit.id), 0.0f});
-      }
+      if (added) rows.push_back({std::move(hit.id), 0.0f});
     }
   }
 
   // Score every candidate in every field: they all store their vectors
   // together, so this costs one lookup each.
-  std::unordered_map<const Segment*, std::vector<std::unique_ptr<PackedQuery>>>
-      prepared;
-  field_scores.assign(rows.size() * n, kMissing);
+  struct InSegment {
+    std::vector<std::unique_ptr<PackedQuery>> queries;  // n
+    std::vector<std::pair<uint32_t, size_t>> rows;      // position, candidate
+  };
+  std::unordered_map<const Segment*, InSegment> segments;
+  std::vector<float> scores(rows.size() * n, kMissing);
   for (size_t i = 0; i < rows.size(); ++i) {
-    const Located row = FindNewest(view, rows[i].id);
+    const Located row = FindNewest(reading, rows[i].id);
     rows[i].stamp = row.stamp;
+    if (!row.live()) continue;
+    InSegment* in = nullptr;
+    if (row.segment != nullptr) {
+      in = &segments[row.segment];
+      in->queries.resize(n);
+      in->rows.push_back({row.position, i});
+    }
     for (size_t t = 0; t < n; ++t) {
       const Target& target = targets[t];
-      float& score = field_scores[i * n + t];
-      if (!row.live()) continue;
+      float& score = scores[i * n + t];
+      if (target.match != nullptr) {
+        if (row.memtable != nullptr) {
+          score = MatchScore(*target.match, row.memtable->row(row.position));
+        }
+        continue;  // segments: below
+      }
       if (row.memtable != nullptr) {
         const VectorView v =
             schema_.PartOf(row.memtable->vector(row.position), target.field);
@@ -327,67 +570,61 @@ std::vector<SearchHit> Db::Impl::SearchFields(
         }
         continue;
       }
+      if (target.field >= row.segment->field_count()) continue;
       const auto slots = row.segment->FieldSlots(target.field);
       const auto vectors = row.segment->FieldVectors(target.field);
+      if (slots == nullptr || vectors == nullptr) {  // of several sizes
+        const VectorView v = row.segment->rows().vector(row.position);
+        if (v.size() == target.vector.size()) {
+          score = Score(schema_.metrics()[target.field], target.vector, v);
+        }
+        continue;
+      }
       const uint32_t slot = (*slots)[row.position];
       if (slot >= vectors->size()) continue;
-      auto& queries = prepared[row.segment];
-      queries.resize(n);
-      if (queries[t] == nullptr) {
+      if (in->queries[t] == nullptr) {
         // The segment keeps the vectors, and the view the segment.
-        queries[t] = std::make_unique<PackedQuery>(
+        in->queries[t] = std::make_unique<PackedQuery>(
             schema_.metrics()[target.field], *vectors, target.vector);
       }
-      if (queries[t]->ok()) score = queries[t]->Precise(slot);
+      if (in->queries[t]->ok()) score = in->queries[t]->Precise(slot);
+    }
+  }
+  for (auto& [segment, in] : segments) {
+    std::sort(in.rows.begin(), in.rows.end());
+    std::vector<uint32_t> positions;
+    for (const auto& [row, candidate] : in.rows) positions.push_back(row);
+    for (size_t t = 0; t < n; ++t) {
+      if (targets[t].match == nullptr) continue;
+      const PostingIndex* index =
+          segment->rows().postings(targets[t].match->column);
+      if (index == nullptr) continue;
+      const std::vector<float> found =
+          index->ScoreRows(targets[t].match->request, positions);
+      for (size_t i = 0; i < found.size(); ++i) {
+        scores[in.rows[i].second * n + t] = found[i];
+      }
     }
   }
 
-  double total_weight = 0.0;
-  for (const Target& target : targets) total_weight += target.weight;
-  std::vector<double> fused(rows.size(), 0.0);
-  std::vector<float> scores;
-  for (size_t t = 0; t < n; ++t) {
-    const double weight = targets[t].weight;
-    if (request.fusion == Fusion::kScore) {
-      const VectorField& field = schema_.fields()[targets[t].field];
-      for (size_t i = 0; i < rows.size(); ++i) {
-        const float s = field_scores[i * n + t];
-        if (std::isnan(s) || total_weight == 0.0) continue;
-        fused[i] += weight / total_weight *
-                    NormalizedScore(field.metric, s, field.dimension);
-      }
+  std::vector<FusionField> fields;
+  for (const Target& target : targets) {
+    if (target.match != nullptr) {
+      fields.push_back(
+          {columns_.columns()[target.match->column].name, target.weight, {}, 0});
       continue;
     }
-    scores.clear();
-    for (size_t i = 0; i < rows.size(); ++i) {
-      const float s = field_scores[i * n + t];
-      if (!std::isnan(s)) scores.push_back(s);
-    }
-    std::sort(scores.begin(), scores.end(), std::greater<>());
-    for (size_t i = 0; i < rows.size(); ++i) {
-      const float s = field_scores[i * n + t];
-      if (std::isnan(s)) continue;
-      // Equal scores share the best rank among them.
-      const auto better = std::lower_bound(scores.begin(), scores.end(), s,
-                                           std::greater<>()) -
-                          scores.begin();
-      fused[i] += weight / (61.0 + static_cast<double>(better));
-    }
+    const VectorField& field = schema_.fields()[target.field];
+    fields.push_back({schema_.named() ? field.name : "vector", target.weight,
+                      field.metric, static_cast<uint32_t>(target.vector.size())});
   }
   for (size_t i = 0; i < rows.size(); ++i) {
-    rows[i].score = static_cast<float>(fused[i]);
     for (size_t t = 0; t < n; ++t) {
-      const float s = field_scores[i * n + t];
-      if (std::isnan(s)) continue;
-      rows[i].field_scores.push_back(
-          {schema_.fields()[targets[t].field].name, s});
+      const float s = scores[i * n + t];
+      if (!std::isnan(s)) rows[i].field_scores.push_back({fields[t].name, s});
     }
   }
-  std::sort(rows.begin(), rows.end(),
-            [](const SearchHit& a, const SearchHit& b) {
-              return a.score != b.score ? a.score > b.score : a.id < b.id;
-            });
-  if (rows.size() > top_k) rows.resize(top_k);
+  FuseHits(request.fusion, fields, top_k, &rows);
   return rows;
 }
 
@@ -425,7 +662,9 @@ struct Source {
   const ConcurrentMemtable* memtable = nullptr;
   uint32_t snapshot = 0;
   const Segment* segment = nullptr;
-  const RowMask* hidden = nullptr;
+  std::shared_ptr<const RowMask> hidden;
+  const std::vector<RowHit>* matches = nullptr;  // of a memtable, best first
+  const PostingIndex* index = nullptr;           // of the segment's column
 
   uint64_t want = 0;         // hits asked for
   std::vector<RowHit> hits;  // best first
@@ -439,6 +678,12 @@ struct Source {
     return memtable != nullptr ? StampOf(memtable->row(hit.ordinal))
                                : segment->rows().stamp(hit.ordinal);
   }
+  // Whether the row has expired; segments leave out only most of those.
+  bool Expired(const RowHit& hit, Timestamp now) const {
+    if (memtable != nullptr) return memtable->row(hit.ordinal).dead(now);
+    const Timestamp at = segment->rows().expires_at(hit.ordinal);
+    return at != 0 && at <= now;
+  }
   size_t row_count() const {
     return memtable != nullptr ? snapshot : segment->row_count();
   }
@@ -447,9 +692,12 @@ struct Source {
 
 }  // namespace
 
-std::vector<SearchHit> Db::Impl::SearchField(
-    const View& view, const Target& target, uint32_t top_k,
+std::vector<SearchHit> Db::Impl::SearchTarget(
+    const Reading& reading, const Target& target, uint32_t top_k,
     const SearchRequest& request) const {
+  const View& view = *reading.view;
+  const Match* const match = target.match.get();
+  if (match != nullptr && match->request.terms.empty()) return {};
   const VectorView query = target.vector;
   const VectorField& field = schema_.fields()[target.field];
   uint32_t effort = request.ef_search;
@@ -465,31 +713,37 @@ std::vector<SearchHit> Db::Impl::SearchField(
   std::vector<Source> sources;
   sources.reserve(view.segments.size() + view.frozen.size() + 1);
   const std::vector<bool> far =
-      request.tags.empty() ? FarSegments(view, query)
-                           : std::vector<bool>(view.segments.size(), false);
+      request.tags.empty() && match == nullptr
+          ? FarSegments(view, query)
+          : std::vector<bool>(view.segments.size(), false);
   for (size_t i = 0; i < view.segments.size(); ++i) {
     const LiveSegment& s = view.segments[i];
     if (far[i] || s.live_rows == 0) continue;
     Source source;
     source.segment = s.segment.get();
-    source.hidden = s.hidden.get();
+    if (match != nullptr) {
+      source.index = s.segment->rows().postings(match->column);
+      if (source.index == nullptr) continue;
+    }
+    source.hidden = s.segment->HiddenAt(reading.now, s.hidden);
     sources.push_back(std::move(source));
   }
   const size_t first_memtable = sources.size();
-  const auto add_memtable = [&](const Stage& stage) {
+  for (size_t i = 0; i < reading.memtables.size(); ++i) {
+    if (reading.memtables[i].snapshot == 0) continue;
     Source source;
-    source.memtable = &stage.rows;
-    source.snapshot = stage.rows.snapshot();
-    if (source.snapshot > 0) sources.push_back(std::move(source));
-  };
-  for (const auto& stage : view.frozen) add_memtable(*stage);
-  add_memtable(*view.active);
+    source.memtable = reading.memtables[i].rows;
+    source.snapshot = reading.memtables[i].snapshot;
+    if (match != nullptr) source.matches = &match->in_memtables[i];
+    sources.push_back(std::move(source));
+  }
   const bool has_memtable = sources.size() > first_memtable;
 
   // Segments never return rows replaced within other segments, so only
   // memtables can invalidate a hit.
   const auto replaced = [&](size_t from, const RowHit& hit,
                             std::string_view id) {
+    if (sources[from].Expired(hit, reading.now)) return true;
     if (!has_memtable) return false;
     const RowStamp stamp = sources[from].StampOfHit(hit);
     const uint64_t hash = Hash64(id);
@@ -504,17 +758,42 @@ std::vector<SearchHit> Db::Impl::SearchField(
       }
     }
     if (from < first_memtable) return false;
-    const Located sealed = FindInSegments(view, id, hash);
+    const Located sealed = FindInSegments(view, id, hash, reading.now);
     return sealed.found() && !NewerThan(stamp, sealed.stamp);
   };
 
   const auto fetch = [&](Source& s) {
     const auto want = static_cast<uint32_t>(s.want);
+    if (request.cancel != nullptr && *request.cancel) {
+      s.hits.clear();
+      return;
+    }
+    if (s.matches != nullptr) {
+      s.hits.assign(s.matches->begin(),
+                    s.matches->begin() +
+                        static_cast<ptrdiff_t>(
+                            std::min<size_t>(want, s.matches->size())));
+      return;
+    }
+    if (s.index != nullptr) {
+      PostingIndex::Request in_segment = match->request;
+      in_segment.top_k = want;
+      in_segment.hidden = s.hidden.get();
+      std::optional<RowMask> allowed;
+      if (!request.tags.empty()) {
+        allowed.emplace(s.segment->row_count());
+        const TagBitmap tagged = s.segment->tag_index().Matching(request.tags);
+        for (uint32_t row : tagged.ordinals()) allowed->Insert(row);
+        in_segment.allowed = &*allowed;
+      }
+      s.hits = s.index->Search(in_segment);
+      return;
+    }
     s.hits = s.memtable != nullptr
                  ? s.memtable->Search(query, want, request.tags, s.snapshot,
                                       target.field)
                  : s.segment->SearchRows(query, want, effort, request.tags,
-                                         s.hidden, target.field);
+                                         s.hidden.get(), target.field);
   };
 
   // Extra hits stand in for ones replaced in a memtable, and keep the HNSW
@@ -554,7 +833,7 @@ std::vector<SearchHit> Db::Impl::SearchField(
     for (size_t i = 0; i < sources.size(); ++i) {
       Source& s = sources[i];
       if (s.RanDry()) {
-        // Replaced rows used up the list, and what follows it is unknown. Ask
+        // Replaced or expired rows used up the list, and what follows it is unknown. Ask
         // for more and merge again from the start.
         s.want = std::min(s.want * 4, kMaxHits);
         fetch(s);

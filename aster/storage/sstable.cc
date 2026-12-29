@@ -30,6 +30,9 @@ constexpr uint16_t kTagListVersion = 2;
 // Rows have named vectors, described in the vector block (§7.4). Tag blocks may
 // have lists as well.
 constexpr uint16_t kNamedVectorsVersion = 3;
+// Rows have columns or expire: block 6 (§7.7). Vectors may be named or not, and
+// tag blocks may have lists.
+constexpr uint16_t kColumnsVersion = 4;
 constexpr uint8_t kNamedVectorsEncoding = 255;
 constexpr size_t kHeaderBytes = 128;
 constexpr size_t kDirectoryBytes = 112;  // 7 * 16
@@ -344,7 +347,9 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
   if (rows.size() > 0) blocks[4].View(rows.metadata_block());
   const bool has_tags = !rows.tag_index().empty();
   const bool tag_lists = StoresTagLists(rows.tag_index());
-  const uint16_t version = named       ? kNamedVectorsVersion
+  const std::string_view columns = rows.columns().payload();
+  const uint16_t version = !columns.empty() ? kColumnsVersion
+                           : named     ? kNamedVectorsVersion
                            : tag_lists ? kTagListVersion
                                        : kFormatVersion;
   const size_t tag_bytes = rows.tag_index().PayloadBytes(tag_lists);
@@ -352,7 +357,7 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
     return Status::InvalidArgument("tags exceed the sstable size limit");
   }
   if (has_tags) blocks[5].Set(rows.tag_index().SerializePayload(tag_lists));
-  // blocks[6]: tree, empty
+  if (!columns.empty()) blocks[6].View(columns);
 
   // Vector block image: [u32 payload_len][u32 pad][pad zeros][codes], padded
   // so that codes start 32-aligned when the block does. The padding holds the
@@ -405,6 +410,7 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
   uint64_t vector_on_disk = has_vectors ? vector_prefix.size() + codes_bytes : 0;
   if (codec != CompressionCodec::kNone) {
     for (size_t i = 0; i < kNumBlocks; ++i) {
+      if (i == 6) continue;  // compressed already, and read in place
       Block& block = blocks[i];
       std::string image = std::move(block.head);
       if (i == 3 && has_vectors) {
@@ -439,7 +445,8 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
     }
     descs[i].offset = cursor;
     descs[i].on_disk_len = static_cast<uint32_t>(len);
-    descs[i].compression = len == 0 ? 0 : static_cast<uint8_t>(codec);
+    descs[i].compression =
+        len == 0 || i == 6 ? 0 : static_cast<uint8_t>(codec);
     cursor += len;
   }
   const uint64_t footer_offset = Align8(cursor);
@@ -531,7 +538,7 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
   if (magic != kMagic) return Status::Corruption("bad sstable magic");
   const uint16_t version = ReadU16(data, off);
   if (version != kFormatVersion && version != kTagListVersion &&
-      version != kNamedVectorsVersion) {
+      version != kNamedVectorsVersion && version != kColumnsVersion) {
     return Status::Corruption("unsupported sstable version");
   }
   const uint16_t header_bytes = ReadU16(data, off);
@@ -543,7 +550,7 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
   const uint8_t metric_u8 = ReadU8(data, off);
   const uint8_t encoding_u8 = ReadU8(data, off);
   const bool named = encoding_u8 == kNamedVectorsEncoding;
-  if (named ? version != kNamedVectorsVersion
+  if (named ? version != kNamedVectorsVersion && version != kColumnsVersion
             : !IsKnownVectorEncoding(encoding_u8)) {
     return Status::Corruption("unsupported vector encoding");
   }
@@ -669,6 +676,11 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
   if (!meta_payload.ok()) return meta_payload.status();
   auto tags_payload = unwrap(5);
   if (!tags_payload.ok()) return tags_payload.status();
+  // Older versions reserved the block and left it empty.
+  auto column_payload = version == kColumnsVersion
+                            ? unwrap(6)
+                            : Result<std::string_view>(std::string_view());
+  if (!column_payload.ok()) return column_payload.status();
 
   if (bloom_bits > 0 && !bloom_payload.value().empty()) {
     if (bloom_payload.value().size() * 8 < bloom_bits) {
@@ -744,17 +756,24 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
   for (size_t i : {0, 3, 5}) FreeStorage(blocks->owned[i]);  // parsed or copied
   std::string_view records = id_payload.value();
   std::string_view metadata = meta_payload.value();
+  std::string_view columns = column_payload.value();
   if (policy.vectors == Residency::kPinned && blocks->owned[2].empty() &&
       blocks->owned[4].empty()) {
     blocks->owned[2] = records;
     blocks->owned[4] = metadata;
     records = blocks->owned[2];
     metadata = blocks->owned[4];
+    if (blocks->owned[6].empty()) blocks->owned[6] = columns;
+    columns = blocks->owned[6];
     blocks->file.reset();
+  } else if (!columns.empty() && blocks->owned[6].empty()) {
+    file->AdviseRandom(static_cast<size_t>(columns.data() - data.data()),
+                       columns.size());
   }
   auto rows = RowTable::FromEncoded(records, metadata,
                                     static_cast<uint32_t>(row_count),
-                                    std::move(tags), std::move(blocks));
+                                    std::move(tags), std::move(blocks),
+                                    columns);
   if (!rows.ok()) return rows.status();
   reader->rows_ = std::move(rows).value();
   if (reader->rows_->live_size() != live_row_count) {
