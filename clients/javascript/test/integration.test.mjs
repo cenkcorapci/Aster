@@ -2,8 +2,7 @@
 // With ASTER_AUTH_URL and ASTER_AUTH_KEY also against one that needs a key.
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  AsterError,
+import { AsterError,
   connect,
   document,
   efSearch,
@@ -27,8 +26,7 @@ import {
   tagged,
   topK,
   weights,
-  writtenAt,
-} from "../dist/index.js";
+  writtenAt, readConsistency, replicationFactor, writeConsistency } from "../dist/index.js";
 
 const url = process.env.ASTER_URL;
 const authUrl = process.env.ASTER_AUTH_URL;
@@ -226,6 +224,34 @@ test("api key", { skip: !authUrl && "ASTER_AUTH_URL not set" }, async () => {
   const create = (config) => connect(authUrl, config).createCollection("js-auth", 1);
   await assert.rejects(create({}), (e) => e.status === 401);
   await (await create({ apiKey: process.env.ASTER_AUTH_KEY })).drop();
+});
+
+test("cluster", { skip: !process.env.ASTER_CLUSTER_URL && "ASTER_CLUSTER_URL not set" }, async () => {
+  const cluster = connect(process.env.ASTER_CLUSTER_URL, { apiKey: process.env.ASTER_AUTH_KEY });
+  const { enabled, nodeId, nodes } = await cluster.cluster();
+  assert.deepEqual([enabled, nodeId, nodes.map((n) => n.id)], [true, "n1", ["n1", "n2", "n3"]]);
+  const col = await cluster.createCollection(
+    "js-cluster", 2, "l2", replicationFactor(2), writeConsistency("all"), readConsistency("one"));
+  try {
+    const { replicas, writeConsistency: write, readConsistency: read } = await col.info();
+    assert.deepEqual([replicas.length, write, read], [2, "all", "one"]);
+    const careful = col.withConsistency("all");
+    await careful.upsert(document("a", [1, 0]));
+    await careful.upsertAll([document("b", [0, 1])]);
+    assert.equal((await careful.get("a")).id, "a");
+    assert.deepEqual(ids(await careful.search([1, 0])), ["a", "b"]);
+    await careful.remove("b");
+    assert.equal(await careful.get("b"), undefined);
+    const info = await col.configure(replicationFactor(3), readConsistency("quorum"));
+    assert.deepEqual([info.replicationFactor, info.readConsistency], [3, "quorum"]);
+    await assert.rejects(col.withConsistency("most").get("a"), (e) => e.status === 400);
+  } finally {
+    await col.drop();
+  }
+});
+
+test("a single server is not a cluster", live, async () => {
+  assert.deepEqual(await connect(url).cluster(), { enabled: false, nodes: [] });
 });
 
 test("options are pure", () => {

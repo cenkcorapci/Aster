@@ -49,8 +49,11 @@ class Db::Impl {
   Status Recover();
   void StartThreads();
 
-  Status Write(std::span<Row> rows);
+  // `limited`: subject to the resource limits.
+  Status Write(std::span<Row> rows, bool limited = true);
   Row GetRaw(const RowId& id) const;
+  std::vector<RowState> States(std::span<const RowId> ids) const;
+  void ForEachRow(const RowVisitor& visit) const;
   Result<std::vector<SearchHit>> Search(const SearchRequest& request) const;
   Status Flush();
   Status Compact();

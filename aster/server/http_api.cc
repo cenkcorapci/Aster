@@ -40,6 +40,7 @@ constexpr int64_t kMaxEfConstruction = 10'000;
 constexpr int64_t kMaxEfSearch = 100'000;
 constexpr int64_t kMaxIvfLists = 65'536;
 constexpr int64_t kMaxOffset = 10'000;
+constexpr int64_t kMaxReplicas = 64;
 constexpr int kSocketTimeoutSec = 30;  // one send without progress
 // A request must arrive within this time, plus that of its body at the lowest
 // speed we put up with. Less when others wait for the connection's place.
@@ -141,7 +142,7 @@ bool ParseNamedVectors(const json::Object& vectors, NamedVectors* out) {
 // Finds out what a collection's vectors are, once and only if needed.
 class SchemaOf {
  public:
-  SchemaOf(const Catalog* catalog, const std::string& collection)
+  SchemaOf(const CollectionStore* catalog, const std::string& collection)
       : catalog_(catalog), collection_(collection) {}
   Status Get(const VectorSchema** out) {
     if (schema_ == nullptr) {
@@ -154,7 +155,7 @@ class SchemaOf {
   }
 
  private:
-  const Catalog* catalog_;
+  const CollectionStore* catalog_;
   const std::string& collection_;
   std::shared_ptr<const VectorSchema> schema_;
 };
@@ -268,7 +269,23 @@ std::optional<HttpResponse> ParseChanges(const json::Object& body,
                    &changes->ivf_probes)) {
     return BadSetting("ivf_probes", 1, kMaxIvfLists);
   }
-  bool found = changes->max_vectors || changes->memory_budget_bytes ||
+  if (!ReadSetting(body, "replication_factor", 1, kMaxReplicas,
+                   &changes->replication_factor)) {
+    return BadSetting("replication_factor", 1, kMaxReplicas);
+  }
+  for (const auto& [key, level] :
+       {std::pair{"write_consistency", &changes->write_consistency},
+        std::pair{"read_consistency", &changes->read_consistency}}) {
+    if (!body.Has(key)) continue;
+    const auto parsed =
+        Catalog::ConsistencyFromString(body.GetString(key).value_or(""));
+    if (!parsed.ok()) {
+      return JsonStatus(400, std::string(key) + " must be one, quorum or all");
+    }
+    *level = parsed.value();
+  }
+  bool found = changes->replication_factor || changes->write_consistency ||
+               changes->read_consistency || changes->max_vectors || changes->memory_budget_bytes ||
                changes->max_qps || changes->storage_quota_bytes ||
                changes->isolation || changes->ivf_probes;
 #if ASTER_ENABLE_HNSW
@@ -411,7 +428,21 @@ std::string DescribeCollection(const CollectionInfo& info) {
      << ",\"memory_budget_bytes\":" << limits.memory_budget_bytes
      << ",\"max_qps\":" << limits.max_qps
      << ",\"storage_quota_bytes\":" << limits.storage_quota_bytes
-     << ",\"isolation\":\"" << Lower(ToString(limits.isolation)) << "\"}";
+     << ",\"isolation\":\"" << Lower(ToString(limits.isolation)) << "\"";
+  if (!info.replicas.empty()) {
+    const auto level = [](const std::optional<Consistency>& c) {
+      return Catalog::ConsistencyToString(c.value_or(Consistency::kQuorum));
+    };
+    os << ",\"replication_factor\":" << info.replication.factor
+       << ",\"write_consistency\":\"" << level(info.replication.write)
+       << "\",\"read_consistency\":\"" << level(info.replication.read)
+       << "\",\"replicas\":[";
+    for (size_t i = 0; i < info.replicas.size(); ++i) {
+      os << (i > 0 ? "," : "") << '"' << json::Escape(info.replicas[i]) << '"';
+    }
+    os << "],\"moving\":" << (info.moving ? "true" : "false");
+  }
+  os << '}';
   return os.str();
 }
 
@@ -701,7 +732,7 @@ bool SendResponse(int fd, const HttpResponse& resp, bool keep_alive,
 
 }  // namespace
 
-ApiHandler::ApiHandler(Catalog* catalog, std::string expected_api_key)
+ApiHandler::ApiHandler(CollectionStore* catalog, std::string expected_api_key)
     : catalog_(catalog), expected_api_key_(std::move(expected_api_key)) {}
 
 bool ApiHandler::Authorized(const HttpRequest& req) const {
@@ -718,6 +749,13 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
   const HttpRequest& req = request;
   if (req.method == "GET" && req.path == "/health") {
     return {200, "application/json", "{\"ok\":true}"};
+  }
+
+  // For load balancers and rolling restarts, which have no key.
+  if (req.method == "GET" && req.path == "/ready") {
+    const bool ready = catalog_->Ready();
+    return {ready ? 200 : 503, "application/json",
+            ready ? "{\"ready\":true}" : "{\"ready\":false}"};
   }
 
   if (!Authorized(req)) return JsonStatus(401, "unauthorized");
@@ -753,19 +791,33 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
     return {200, "application/json", os.str()};
   }
 
+  if (req.method == "GET" && req.path == "/v1/cluster") {
+    const auto cluster = catalog_->Cluster();
+    if (!cluster) {
+      return {200, "application/json", "{\"enabled\":false,\"nodes\":[]}"};
+    }
+    std::string out = "{\"enabled\":true,\"node_id\":\"" +
+                      json::Escape(cluster->node_id) + "\",\"nodes\":[";
+    for (const NodeState& node : cluster->nodes) {
+      if (out.back() == '}') out += ',';
+      out += "{\"id\":\"" + json::Escape(node.id) + "\",\"address\":\"" +
+             json::Escape(node.address) + "\",\"up\":" +
+             (node.up ? "true" : "false") + ",\"ready\":" +
+             (node.ready ? "true" : "false");
+      if (!node.error.empty()) {
+        out += ",\"error\":\"" + json::Escape(node.error) + '"';
+      }
+      out += '}';
+    }
+    return {200, "application/json", out + "]}"};
+  }
+
   // Durable scale-down hook: flush every collection so WAL is sealed before
   // the pod is killed (preStop / drain). Idempotent.
   if (req.method == "POST" && req.path == "/v1/admin/drain") {
-    const auto cols = catalog_->ListCollections();
     size_t flushed = 0;
-    for (const auto& c : cols) {
-      if (c.dimension == 0) continue;  // created but not configured: no data
-      auto st = catalog_->Flush(c.name);
-      if (st.code() == StatusCode::kNotFound) continue;  // dropped meanwhile
-      if (!st.ok()) {
-        return JsonStatus(500, "drain flush failed: " + st.message());
-      }
-      ++flushed;
+    if (auto st = catalog_->FlushAll(&flushed); !st.ok()) {
+      return JsonStatus(500, "drain flush failed: " + st.message());
     }
     std::ostringstream os;
     os << "{\"status\":\"drained\",\"collections_flushed\":" << flushed << "}";
@@ -795,9 +847,9 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "collections") {
     const std::string& name = parts[2];
     if (req.method == "GET") {
-      auto info = catalog_->GetCollection(name);
-      if (!info) return JsonStatus(404, "collection not found");
-      return {200, "application/json", DescribeCollection(*info)};
+      const auto info = catalog_->Describe(name);
+      if (!info.ok()) return FromStatus(info.status());
+      return {200, "application/json", DescribeCollection(info.value())};
     }
     if (req.method == "PATCH") {
       const json::Object body(req.body);
@@ -912,13 +964,23 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
     return JsonStatus(405, "method not allowed");
   }
 
+  // For this request only; else the collection's setting counts.
+  std::optional<Consistency> consistency;
+  if (const std::string level = QueryParam(req.query, "consistency");
+      !level.empty()) {
+    const auto parsed = Catalog::ConsistencyFromString(level);
+    if (!parsed.ok()) return FromStatus(parsed.status());
+    consistency = parsed.value();
+  }
+
   // /v1/collections/{name}/docs|flush|compact|search|stats
   if (parts.size() == 4 && parts[0] == "v1" && parts[1] == "collections") {
     const std::string& name = parts[2];
     const std::string& action = parts[3];
     if (action == "stats" && req.method == "GET") {
-      auto stats = catalog_->Stats(name);
-      if (!stats) return JsonStatus(404, "collection not found");
+      const auto got = catalog_->Statistics(name);
+      if (!got.ok()) return FromStatus(got.status());
+      const CollectionStats* stats = &got.value();
       std::ostringstream os;
       os << "{\"name\":\"" << json::Escape(name)
          << "\",\"dimension\":" << stats->dimension;
@@ -963,7 +1025,7 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
       }
       const size_t n = rows.size();
       const auto t0 = std::chrono::steady_clock::now();
-      const auto st = catalog_->UpsertBatch(name, std::move(rows));
+      const auto st = catalog_->Write(name, std::move(rows), {consistency, now});
       const auto ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)
                           .count();
@@ -1001,7 +1063,7 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
         return FromStatus(st);
       }
       const auto t0 = std::chrono::steady_clock::now();
-      auto hits = catalog_->Search(name, search);
+      auto hits = catalog_->Find(name, search, consistency);
       const auto ms =
           std::chrono::duration<double, std::milli>(
               std::chrono::steady_clock::now() - t0)
@@ -1041,7 +1103,7 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
     const std::string& id = parts[4];
     if (!ValidDocId(id)) return JsonStatus(400, "invalid document id");
     if (req.method == "GET") {
-      auto row = catalog_->Get(name, id);
+      auto row = catalog_->Read(name, id, consistency);
       if (!row.ok()) return FromStatus(row.status());
       MetricsRegistry::Instance().Counter("gets_total").Inc();
       if (!row.value()) return JsonStatus(404, "document not found");
@@ -1072,18 +1134,20 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
     }
     if (req.method == "PUT") {
       if (!json::IsUtf8(id)) return JsonStatus(400, "invalid document id");
+      const Timestamp now = NowMicros();
       Row row;
       row.id = id;
       {
         SchemaOf schema(catalog_, name);
-        if (auto st = ParseDocument(json::Object(req.body), NowMicros(), schema,
-                                    &row);
+        if (auto st = ParseDocument(json::Object(req.body), now, schema, &row);
             !st.ok()) {
           return FromStatus(st);
         }
       }
       const auto t0 = std::chrono::steady_clock::now();
-      auto st = catalog_->Upsert(name, std::move(row));
+      std::vector<Row> rows;
+      rows.push_back(std::move(row));
+      auto st = catalog_->Write(name, std::move(rows), {consistency, now});
       const auto ms =
           std::chrono::duration<double, std::milli>(
               std::chrono::steady_clock::now() - t0)
@@ -1094,7 +1158,8 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
       return {200, "application/json", "{\"status\":\"ok\"}"};
     }
     if (req.method == "DELETE") {
-      Timestamp ts = NowMicros();
+      const Timestamp now = NowMicros();
+      Timestamp ts = now;
       const std::string param = QueryParam(req.query, "timestamp");
       const json::Object body(req.body);
       if (!param.empty() || body.Has("timestamp")) {
@@ -1112,7 +1177,7 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
         ts = static_cast<Timestamp>(given);
       }
       const auto t0 = std::chrono::steady_clock::now();
-      auto st = catalog_->Delete(name, id, ts);
+      auto st = catalog_->Remove(name, id, ts, {consistency, now});
       const auto ms =
           std::chrono::duration<double, std::milli>(
               std::chrono::steady_clock::now() - t0)

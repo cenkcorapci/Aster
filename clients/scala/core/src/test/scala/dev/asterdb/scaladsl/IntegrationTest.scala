@@ -239,4 +239,39 @@ class IntegrationTest {
     val client = AsterClient(url, apiKey = sys.env.get("ASTER_AUTH_KEY"))
     await(client.createCollection("scala-auth", 1).flatMap(_.drop))
   }
+
+  @Test
+  @EnabledIfEnvironmentVariable(named = "ASTER_CLUSTER_URL", matches = ".+")
+  def cluster(): Unit = {
+    val client = AsterClient(sys.env("ASTER_CLUSTER_URL"), apiKey = sys.env.get("ASTER_AUTH_KEY"))
+    val settings = Settings()
+      .withReplicationFactor(2)
+      .withWriteConsistency(Consistency.All)
+      .withReadConsistency(Consistency.One)
+    await(for {
+      cluster <- client.cluster
+      col <- client.createCollection("scala-cluster", 2, Metric.L2, settings)
+      careful = col.withConsistency(Consistency.All)
+      result <- (for {
+        info <- col.info
+        _ <- careful.upsert(Document("a", Seq(1f, 0f)))
+        stored <- careful.get("a")
+        hits <- careful.search(Query(Seq(1f, 0f)))
+        changed <- col.configure(
+          Settings().withReplicationFactor(3).withReadConsistency(Consistency.Quorum)
+        )
+      } yield {
+        assertEquals((true, "n1"), (cluster.enabled, cluster.nodeId))
+        assertEquals(Seq("n1", "n2", "n3"), cluster.nodes.map(_.id))
+        assertEquals(2, info.replicas.size)
+        assertEquals(Some(2), info.settings.replicationFactor)
+        assertEquals(Some(Consistency.All), info.settings.writeConsistency)
+        assertEquals(Some(Consistency.One), info.settings.readConsistency)
+        assertEquals((Some("a"), Seq("a")), (stored.map(_.id), hits.map(_.id)))
+        assertEquals(Some(3), changed.settings.replicationFactor)
+        assertEquals(Some(Consistency.Quorum), changed.settings.readConsistency)
+      }).transform(Try(_))
+      _ <- col.drop
+    } yield result.get)
+  }
 }

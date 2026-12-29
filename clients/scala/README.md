@@ -5,9 +5,9 @@ Scala clients for the [Aster](https://github.com/cenkcorapci/Aster) vector datab
 For Scala 2.13 and 3. Pick the module for your effect:
 
 ```scala
-libraryDependencies += "dev.asterdb" %% "aster-client-scala" % "1.7.1" // Future
-libraryDependencies += "dev.asterdb" %% "aster-client-cats" % "1.7.1"  // cats-effect
-libraryDependencies += "dev.asterdb" %% "aster-client-zio" % "1.7.1"   // ZIO
+libraryDependencies += "dev.asterdb" %% "aster-client-scala" % "1.8.0" // Future
+libraryDependencies += "dev.asterdb" %% "aster-client-cats" % "1.8.0"  // cats-effect
+libraryDependencies += "dev.asterdb" %% "aster-client-zio" % "1.8.0"   // ZIO
 ```
 
 ```scala
@@ -92,6 +92,22 @@ Changing a collection needs server 1.6.0 or newer; indexes, encodings, several v
 
 In a `CollectionInfo`, a metric, index or encoding is `Unknown` if each named vector has its own
 (see `vectors`), or if this client does not know it.
+
+## Clusters
+
+In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
+newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
+changed while it is in use:
+
+```scala
+val settings = Settings().withReplicationFactor(3).withReadConsistency(Consistency.One)
+for {
+  products <- aster.createCollection("products", 384, Metric.Cosine, settings)
+  _        <- products.configure(Settings().withReplicationFactor(2))
+  doc      <- products.withConsistency(Consistency.Quorum).get("sku-1") // for one request
+  cluster  <- aster.cluster // the nodes and their state
+} yield cluster.nodes
+```
 
 ## API key and errors
 

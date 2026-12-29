@@ -8,7 +8,9 @@
 // Container: ASTER_DATA_DIR=/data
 
 #include <signal.h>
+#include <unistd.h>
 
+#include <algorithm>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -19,6 +21,7 @@
 #include <string>
 #include <thread>
 
+#include "aster/cluster/cluster_catalog.h"
 #include "aster/core/version.h"
 #include "aster/db/db.h"
 #include "aster/distributed/ring.h"
@@ -57,10 +60,14 @@ void PrintUsage(const char* argv0) {
                "\n"
                "Environment:\n"
                "  ASTER_DATA_DIR   Default data directory\n"
-               "  ASTER_API_KEY    Optional API key for serve\n"
+               "  ASTER_API_KEY    Optional API key for serve; required in a cluster\n"
+               "\n"
+               "Cluster (docs/cluster.md), for serve and serve-rpc:\n"
+               "  --node-id ID                       or ASTER_NODE_ID\n"
+               "  --cluster-nodes ID=HOST:PORT,...   or ASTER_CLUSTER_NODES\n"
                "\n"
                "TOML config:\n"
-               "  --config PATH    Loads server + catalog knobs\n"
+               "  --config PATH    Loads server, catalog and cluster knobs\n"
                "\n"
                "Aster %s\n",
                argv0, argv0, argv0, argv0, kVersion);
@@ -173,7 +180,96 @@ void ServeUntilStopped(Server& server) {
 
 bool IsLoopback(const std::string& host) { return host.starts_with("127."); }
 
+// What the arguments and the environment say about the cluster. Wins over the
+// file, so that all nodes can share one.
+struct ClusterFlags {
+  std::string node_id;
+  std::string nodes;  // separated by commas
+
+  ClusterFlags() {
+    if (const char* id = std::getenv("ASTER_NODE_ID")) node_id = id;
+    if (const char* list = std::getenv("ASTER_CLUSTER_NODES")) nodes = list;
+  }
+  void ApplyTo(aster::cli::TomlClusterConfig* config) const {
+    if (!node_id.empty()) config->node_id = node_id;
+    if (nodes.empty()) return;
+    config->nodes.emplace();
+    for (size_t begin = 0; begin <= nodes.size();) {
+      const size_t end = std::min(nodes.find(',', begin), nodes.size());
+      if (end > begin) {
+        config->nodes->push_back(nodes.substr(begin, end - begin));
+      }
+      begin = end + 1;
+    }
+  }
+};
+
+// The collections of this server, or those of the cluster it is a node of.
+aster::Result<std::unique_ptr<aster::CollectionStore>> OpenStore(
+    const std::string& data_dir, const aster::cli::TomlConfig& config,
+    const std::string& api_key) {
+  aster::Catalog::Options local;
+  local.data_dir = data_dir;
+  const auto take = [](const auto& from, auto* to) {
+    if (from.has_value()) *to = *from;
+  };
+  take(config.catalog.wal_sync, &local.wal_sync);
+  take(config.catalog.memtable_flush_bytes, &local.memtable_flush_bytes);
+  take(config.catalog.compaction_tier_threshold,
+       &local.compaction_tier_threshold);
+  take(config.catalog.max_segments_before_compact,
+       &local.max_segments_before_compact);
+  take(config.catalog.idle_compaction_ms, &local.idle_compaction_ms);
+
+  const aster::cli::TomlClusterConfig& cluster = config.cluster;
+  if (!cluster.nodes.has_value()) {
+    // Without this, a node whose list got lost would serve what it has.
+    if (cluster.node_id.has_value() ||
+        ::access((data_dir + "/CLUSTER").c_str(), F_OK) == 0) {
+      return aster::Status::InvalidArgument(
+          "cluster: this is a node of a cluster, but its nodes are not "
+          "configured (cluster.nodes or ASTER_CLUSTER_NODES)");
+    }
+    auto catalog = aster::Catalog::Open(std::move(local));
+    if (!catalog.ok()) {
+      return aster::Status(catalog.status().code(),
+                           "catalog open failed: " + catalog.status().message());
+    }
+    return std::unique_ptr<aster::CollectionStore>(
+        std::move(catalog).value());
+  }
+  aster::cluster::ClusterOptions options;
+  options.key = api_key;
+  take(cluster.node_id, &options.node_id);
+  for (const std::string& text : *cluster.nodes) {
+    auto node = aster::cluster::ParseNode(text);
+    if (!node.ok()) return node.status();
+    if (node.value().port == 0) {
+      return aster::Status::InvalidArgument("cluster node \"" + text +
+                                            "\": invalid port");
+    }
+    options.nodes.push_back(std::move(node).value());
+  }
+  take(cluster.leaving, &options.leaving);
+  take(cluster.host, &options.host);
+  take(cluster.replication_factor, &options.replication_factor);
+  take(cluster.write_consistency, &options.write_consistency);
+  take(cluster.read_consistency, &options.read_consistency);
+  take(cluster.request_timeout_ms, &options.request_timeout_ms);
+  if (cluster.repair_interval_seconds.has_value()) {
+    options.repair_interval_ms = *cluster.repair_interval_seconds * 1000;
+  }
+  auto opened = aster::cluster::ClusterCatalog::Open(std::move(options),
+                                                     std::move(local));
+  if (!opened.ok()) return opened.status();
+  std::printf("cluster node %s of %zu, listening to the others on port %u\n",
+              cluster.node_id->c_str(), cluster.nodes->size(),
+              opened.value()->port());
+  return std::unique_ptr<aster::CollectionStore>(std::move(opened).value());
+}
+
 int RunServe(int argc, char** argv) {
+  ClusterFlags cluster;
   const char* env_dir = std::getenv("ASTER_DATA_DIR");
   const char* env_key = std::getenv("ASTER_API_KEY");
   std::string data_dir = env_dir ? env_dir : "";
@@ -186,7 +282,6 @@ int RunServe(int argc, char** argv) {
   bool port_set = false;
   bool data_dir_set = false;
   aster::cli::TomlConfig toml_cfg;
-  bool have_toml = false;
 
   for (int i = 2; i < argc; ++i) {
     if (std::strcmp(argv[i], "--help") == 0 ||
@@ -212,6 +307,10 @@ int RunServe(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--port") == 0) {
       port = ParsePortOrExit(need("--port"));
       port_set = true;
+    } else if (std::strcmp(argv[i], "--node-id") == 0) {
+      cluster.node_id = need("--node-id");
+    } else if (std::strcmp(argv[i], "--cluster-nodes") == 0) {
+      cluster.nodes = need("--cluster-nodes");
     } else if (std::strcmp(argv[i], "--api-key") == 0) {
       api_key = need("--api-key");
     } else {
@@ -228,7 +327,6 @@ int RunServe(int argc, char** argv) {
                    cfg_res.status().message().c_str());
       return 2;
     }
-    have_toml = true;
     toml_cfg = cfg_res.value();
     // CLI overrides TOML for host/port/data_dir.
     if (!host_set && toml_cfg.server.host.has_value()) {
@@ -249,32 +347,11 @@ int RunServe(int argc, char** argv) {
     return 2;
   }
 
-  aster::Catalog::Options opt;
-  opt.data_dir = data_dir;
-  if (have_toml) {
-    if (toml_cfg.catalog.wal_sync.has_value()) {
-      opt.wal_sync = *toml_cfg.catalog.wal_sync;
-    }
-    if (toml_cfg.catalog.memtable_flush_bytes.has_value()) {
-      opt.memtable_flush_bytes = *toml_cfg.catalog.memtable_flush_bytes;
-    }
-    if (toml_cfg.catalog.compaction_tier_threshold.has_value()) {
-      opt.compaction_tier_threshold =
-          *toml_cfg.catalog.compaction_tier_threshold;
-    }
-    if (toml_cfg.catalog.max_segments_before_compact.has_value()) {
-      opt.max_segments_before_compact =
-          *toml_cfg.catalog.max_segments_before_compact;
-    }
-    if (toml_cfg.catalog.idle_compaction_ms.has_value()) {
-      opt.idle_compaction_ms = *toml_cfg.catalog.idle_compaction_ms;
-    }
-  }
+  cluster.ApplyTo(&toml_cfg.cluster);
   BlockStopSignals();
-  auto catalog = aster::Catalog::Open(opt);
+  auto catalog = OpenStore(data_dir, toml_cfg, api_key);
   if (!catalog.ok()) {
-    std::fprintf(stderr, "error: catalog open failed: %s\n",
-                 catalog.status().message().c_str());
+    std::fprintf(stderr, "error: %s\n", catalog.status().message().c_str());
     return 1;
   }
 
@@ -298,13 +375,15 @@ int RunServe(int argc, char** argv) {
                  "warning: no API key: anyone who can reach this address can "
                  "read and change all data (set ASTER_API_KEY)\n");
   }
-  std::printf("endpoints: /health /metrics /v1/collections /v1/usage /v1/collections/{name}/stats\n");
+  std::printf("endpoints: /health /metrics /v1/collections /v1/usage /v1/collections/{name}/stats /v1/cluster\n");
   ServeUntilStopped(server);
   std::printf("stopped\n");
   return 0;
 }
 
 int RunServeRpc(int argc, char** argv) {
+  ClusterFlags cluster;
+  const char* env_key = std::getenv("ASTER_API_KEY");
   const char* env_dir = std::getenv("ASTER_DATA_DIR");
   std::string data_dir = env_dir ? env_dir : "";
   std::string host = "127.0.0.1";
@@ -344,6 +423,10 @@ int RunServeRpc(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--port") == 0) {
       port = ParsePortOrExit(need("--port"));
       port_set = true;
+    } else if (std::strcmp(argv[i], "--node-id") == 0) {
+      cluster.node_id = need("--node-id");
+    } else if (std::strcmp(argv[i], "--cluster-nodes") == 0) {
+      cluster.nodes = need("--cluster-nodes");
     } else if (std::strcmp(argv[i], "--tls") == 0) {
       tls = true;
     } else if (std::strcmp(argv[i], "--tls-insecure") == 0) {
@@ -365,7 +448,6 @@ int RunServeRpc(int argc, char** argv) {
   const bool tls_insecure = insecure.value_or(tls_ca_file.empty());
 
   aster::cli::TomlConfig toml_cfg;
-  bool have_toml = false;
   if (config_path != nullptr) {
     auto cfg = aster::cli::LoadTomlConfigFile(config_path);
     if (!cfg.ok()) {
@@ -373,7 +455,6 @@ int RunServeRpc(int argc, char** argv) {
                    cfg.status().message().c_str());
       return 2;
     }
-    have_toml = true;
     toml_cfg = cfg.value();
     // CLI overrides TOML for host/port/data_dir.
     if (!host_set && toml_cfg.server.host.has_value()) {
@@ -393,32 +474,11 @@ int RunServeRpc(int argc, char** argv) {
     return 2;
   }
 
-  aster::Catalog::Options opt;
-  opt.data_dir = data_dir;
-  if (have_toml) {
-    if (toml_cfg.catalog.wal_sync.has_value()) {
-      opt.wal_sync = *toml_cfg.catalog.wal_sync;
-    }
-    if (toml_cfg.catalog.memtable_flush_bytes.has_value()) {
-      opt.memtable_flush_bytes = *toml_cfg.catalog.memtable_flush_bytes;
-    }
-    if (toml_cfg.catalog.compaction_tier_threshold.has_value()) {
-      opt.compaction_tier_threshold =
-          *toml_cfg.catalog.compaction_tier_threshold;
-    }
-    if (toml_cfg.catalog.max_segments_before_compact.has_value()) {
-      opt.max_segments_before_compact =
-          *toml_cfg.catalog.max_segments_before_compact;
-    }
-    if (toml_cfg.catalog.idle_compaction_ms.has_value()) {
-      opt.idle_compaction_ms = *toml_cfg.catalog.idle_compaction_ms;
-    }
-  }
+  cluster.ApplyTo(&toml_cfg.cluster);
   BlockStopSignals();
-  auto catalog = aster::Catalog::Open(opt);
+  auto catalog = OpenStore(data_dir, toml_cfg, env_key ? env_key : "");
   if (!catalog.ok()) {
-    std::fprintf(stderr, "error: catalog open failed: %s\n",
-                 catalog.status().message().c_str());
+    std::fprintf(stderr, "error: %s\n", catalog.status().message().c_str());
     return 1;
   }
 

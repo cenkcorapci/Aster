@@ -2,7 +2,7 @@
 //! With ASTER_AUTH_URL and ASTER_AUTH_KEY also against one that needs a key.
 
 use aster_client::{
-    Client, Collection, Document, Encoding, Error, Fusion, Index, Metric, Result, Settings,
+    Client, Collection, Consistency, Document, Encoding, Error, Fusion, Index, Metric, Result, Settings,
     VectorConfig,
 };
 use std::future::{Future, IntoFuture};
@@ -331,4 +331,40 @@ fn api_key() -> Result<()> {
     assert_eq!(status(Client::new(&url)?.create_collection("rust-auth", 1).send()), 401);
     let client = Client::builder(url).api_key(key).build()?;
     client.create_collection("rust-auth", 1).send()?.delete_collection().send()
+}
+
+#[test]
+fn cluster() -> Result<()> {
+    let (Ok(url), Ok(key)) = (std::env::var("ASTER_CLUSTER_URL"), std::env::var("ASTER_AUTH_KEY"))
+    else {
+        eprintln!("ASTER_CLUSTER_URL not set; skipped");
+        return Ok(());
+    };
+    let client = Client::builder(url).api_key(key).build()?;
+    let cluster = client.cluster().send()?;
+    assert!(cluster.enabled);
+    assert_eq!((cluster.node_id.as_str(), cluster.nodes.len()), ("n1", 3));
+    assert_eq!(cluster.nodes[2].id, "n3");
+    // Tests with and without TLS may run at the same time.
+    let name = format!("rust-cluster-{}", std::process::id());
+    let settings = Settings::new()
+        .replication_factor(2)
+        .write_consistency(Consistency::All)
+        .read_consistency(Consistency::One);
+    let col = client.create_collection(&name, 2).metric(Metric::L2).settings(settings).send()?;
+    let info = col.info().send()?;
+    assert_eq!((info.replication_factor, info.replicas.len()), (2, 2));
+    assert_eq!(info.write_consistency, Consistency::All);
+    assert_eq!(info.read_consistency, Consistency::One);
+    let careful = col.with_consistency(Consistency::All);
+    careful.upsert(&Document::new("a", [1.0, 0.0])).send()?;
+    careful.upsert_all(&[Document::new("b", [0.0, 1.0])]).send()?;
+    let hits = careful.search([1.0, 0.0]).send()?;
+    assert_eq!(hits.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    careful.delete("b").send()?;
+    assert!(careful.get("b").send()?.is_none());
+    let changes = Settings::new().replication_factor(3).read_consistency(Consistency::Quorum);
+    let info = col.configure(changes).send()?;
+    assert_eq!((info.replication_factor, info.read_consistency), (3, Consistency::Quorum));
+    col.delete_collection().send()
 }

@@ -13,12 +13,12 @@ cc_library(
         "db_read.cc",
         "db_write.cc",
         "row_codec.cc",
-        "row_codec.h",
         "vector_schema.cc",
     ],
     hdrs = [
         "db.h",
         "resource_limits.h",
+        "row_codec.h",
         "storage_mode.h",
         "vector_schema.h",
     ],

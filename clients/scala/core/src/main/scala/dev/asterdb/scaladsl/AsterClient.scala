@@ -122,6 +122,14 @@ final class AsterClient[F[_]] private (underlying: java.AsterClient)(implicit F:
       .thenApply(u => Usage(u.collections, u.vectors, u.upserts, u.deletes, u.searches, u.gets))
   }
 
+  /** The nodes of the cluster and their state (server 1.8.0 or newer). */
+  def cluster: F[Cluster] = F.async { () =>
+    underlying.clusterAsync().thenApply { c =>
+      val nodes = c.nodes.asScala.map(n => ClusterNode(n.id, n.address, n.up, n.ready, n.error))
+      Cluster(c.enabled, c.nodeId, nodes.toList)
+    }
+  }
+
   /** Flushes every collection, for example before a shutdown. Returns how many. */
   def flushAll: F[Long] = F.async(() => underlying.flushAllAsync().thenApply(_.longValue))
 
@@ -156,6 +164,12 @@ private object ToJava {
     case Encoding.Unknown => java.Encoding.UNKNOWN
   }
 
+  def consistency(c: Consistency): java.Consistency = c match {
+    case Consistency.One => java.Consistency.ONE
+    case Consistency.Quorum => java.Consistency.QUORUM
+    case Consistency.All => java.Consistency.ALL
+  }
+
   def fusion(f: Fusion): java.Fusion = f match {
     case Fusion.Rank => java.Fusion.RANK
     case Fusion.Score => java.Fusion.SCORE
@@ -168,6 +182,9 @@ private object ToJava {
     settings.memoryBudgetBytes.foreach(builder.memoryBudgetBytes(_))
     settings.maxQps.foreach(builder.maxQps(_))
     settings.storageQuotaBytes.foreach(builder.storageQuotaBytes(_))
+    settings.replicationFactor.foreach(builder.replicationFactor(_))
+    settings.writeConsistency.foreach(c => builder.writeConsistency(consistency(c)))
+    settings.readConsistency.foreach(c => builder.readConsistency(consistency(c)))
   }
 
   def all(settings: Settings, builder: java.CollectionBuilder): Unit = {
@@ -247,6 +264,13 @@ private object FromJava {
     case java.Encoding.UNKNOWN => Encoding.Unknown
   }
 
+  private def consistency(c: java.Consistency): Option[Consistency] = c match {
+    case java.Consistency.ONE => Some(Consistency.One)
+    case java.Consistency.QUORUM => Some(Consistency.Quorum)
+    case java.Consistency.ALL => Some(Consistency.All)
+    case java.Consistency.UNKNOWN => None
+  }
+
   /** The settings of an index are never 0, unless they are not reported. */
   private def positive(value: Int) = Some(value).filter(_ > 0)
 
@@ -280,11 +304,16 @@ private object FromJava {
         limit(i.maxQps),
         limit(i.storageQuotaBytes),
         ivfLists = positive(i.ivfLists),
-        ivfProbes = positive(i.ivfProbes)
+        ivfProbes = positive(i.ivfProbes),
+        replicationFactor = positive(i.replicationFactor),
+        writeConsistency = consistency(i.writeConsistency),
+        readConsistency = consistency(i.readConsistency)
       ),
       index(i.index),
       encoding(i.encoding),
-      i.vectors.asScala.map { case (name, v) => name -> vector(v) }.toMap
+      i.vectors.asScala.map { case (name, v) => name -> vector(v) }.toMap,
+      i.replicas.asScala.toList,
+      i.moving
     )
   }
 
@@ -327,6 +356,17 @@ object AsterClient {
 final class Collection[F[_]] private[scaladsl] (underlying: java.Collection)(implicit
     F: Effect[F]
 ) {
+
+  /** The same collection, whose reads, writes and searches wait for this many
+    * replicas, whatever it is set to (server 1.8.0 or newer).
+    *
+    * {{{
+    * products.withConsistency(Consistency.All).get("sku-1")
+    * }}}
+    */
+  def withConsistency(level: Consistency): Collection[F] =
+    new Collection[F](underlying.withConsistency(ToJava.consistency(level)))
+
   /** Inserts or replaces one document. */
   def upsert(document: Document): F[Unit] =
     F.async(() => underlying.upsertAsync(ToJava.document(document)).thenApply(_ => ()))

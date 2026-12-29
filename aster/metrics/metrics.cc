@@ -142,6 +142,9 @@ void MetricsRegistry::RegisterDefaults() {
   add_counter("searches_total", "searches");
   add_counter("gets_total", "point gets");
   add_counter("drain_total", "admin drain invocations");
+  add_gauge("cluster_nodes_up", "nodes of the cluster that answer, this one included");
+  add_counter("read_repairs_total", "rows that a read found missing on a replica");
+  add_counter("repaired_rows_total", "rows exchanged while comparing replicas");
 }
 
 ::aster::Counter& MetricsRegistry::Counter(const std::string& name) {

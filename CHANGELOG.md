@@ -3,6 +3,37 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
+## [1.8.0] - 2026-12-29
+
+Clusters: several servers keep copies of the same collections, and go on when one of them
+fails. How many copies there are, and how many a write and a read wait for, is set per
+collection, from all eight clients.
+
+### Added
+- **[Clusters](docs/cluster.md)** with `aster serve` and `aster serve-rpc`. All nodes are equal
+  and get the same list of nodes, in `[cluster]` of the configuration file, with
+  `--cluster-nodes` or in `ASTER_CLUSTER_NODES`. A single server can become the first node of a
+  cluster with the data it has.
+- **`replication_factor`, `write_consistency` and `read_consistency`** (`one`, `quorum`, `all`)
+  when creating a collection and when changing it in use. Copies are then made or removed in the
+  background. `?consistency=` overrides the level for one request.
+- With the default, three copies and `quorum`, reads and searches see every acknowledged write
+  on any node, also while one of three nodes is down, while copies move, and after a node lost
+  its disk. Copies that missed something are repaired on their own.
+- `GET /ready` for load balancers and `GET /v1/cluster` with the state of all nodes. Metrics
+  `cluster_nodes_up`, `read_repairs_total` and `repaired_rows_total`.
+- **All clients**: settings for replication and consistency, a handle with another consistency
+  level (`with_consistency` or as the language spells it), and the state of the cluster.
+- TLA+ models `AsterCluster` and `AsterTombstones`, and `aster/qa/cluster_fuzz.py`, which kills,
+  freezes and wipes real server processes and checks every answer.
+
+### Changed
+- A single server refuses a `replication_factor` above 1, in HTTP and Thrift, instead of
+  ignoring it. It still takes the consistency levels without effect.
+- Python client: the `consistency` arguments now have an effect in a cluster. Their default is
+  what the collection is set to, instead of `"ONE"`.
+- Strings in the configuration file may not be followed by more text on the same line.
+
 ## [1.7.1] - 2026-12-29
 
 Faster searches with an `hnsw` index, and fixes for rows that such searches could miss.

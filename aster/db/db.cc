@@ -100,6 +100,18 @@ std::optional<Row> Db::Get(const RowId& id) const {
 
 Row Db::GetRaw(const RowId& id) const { return impl_->GetRaw(id); }
 
+Status Db::Merge(std::vector<Row> rows) {
+  return impl_->Write(rows, /*limited=*/false);
+}
+
+std::vector<Db::RowState> Db::States(std::span<const RowId> ids) const {
+  return impl_->States(ids);
+}
+
+void Db::ForEachRow(const RowVisitor& visit) const {
+  impl_->ForEachRow(visit);
+}
+
 Result<std::vector<SearchHit>> Db::TrySearch(
     const SearchRequest& request) const {
   return impl_->Search(request);

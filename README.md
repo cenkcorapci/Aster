@@ -19,7 +19,7 @@ memory-mapped immutable segments.
 
 ```bash
 docker run -d --name aster -p 127.0.0.1:8080:8080 -v aster-data:/data \
-  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:1.7.1 \
+  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:1.8.0 \
   serve --host 0.0.0.0 --port 8080
 ```
 
@@ -64,8 +64,12 @@ Other ways to run it: [install from source](#install), [embed it in C++](#embed-
 - **One engine, two shapes.** The same C++ core runs as an HTTP service or inside
   your process, on Linux and macOS, x86-64 and arm64.
 
-Single-node and embedded use are the focus. Aster does not offer a production
-multi-node cluster; the [status table](#feature-status) says what is missing.
+- **Replicated, if you want.** [Several servers](docs/cluster.md) keep copies of each
+  collection and survive the loss of a node, with replication factor and consistency per
+  collection.
+
+Aster does not split one collection over several nodes; the [status table](#feature-status)
+says what else is missing.
 
 ## Performance at a glance
 
@@ -147,10 +151,10 @@ flowchart LR
   mem -- flush --> seg["Immutable segments, memory-mapped"]
   seg -- compaction --> seg
   seg --> hnsw["HNSW or IVF index per segment, built in background"]
-  db -. "library code, not in the server" .-> dist["Gossip, hash ring, replication"]
+  cat <-. "in a cluster" .-> nodes["Copies on other nodes"]
 ```
 
-Solid lines are what `aster serve` and `aster serve-rpc` run today. Read more in
+`aster serve` and `aster serve-rpc` run all of this. Read more in
 [design](docs/design.md), [indexing](docs/indexing.md) and
 [vector encodings](docs/vector-encoding.md).
 
@@ -160,7 +164,7 @@ Solid lines are what `aster serve` and `aster serve-rpc` run today. Read more in
 - **Vector search inside a C++ application**, without a separate service.
 - **Edge devices**, with the edge and tiny build profiles.
 
-Choose something else if you need automatic failover, horizontal scaling, GPU
+Choose something else if you need collections larger than one machine, GPU
 search or rich metadata filtering. Aster filters by tags only.
 
 ## Feature status
@@ -181,7 +185,8 @@ search or rich metadata filtering. Aster filters by tags only.
 | One API key per server | Available; no per-user keys or roles |
 | TLS on HTTP | Not available; terminate it in a proxy |
 | Object storage tiers | Engine code only, not reachable from `aster serve` |
-| Replication, sharding, failover | Components exist; no production cluster |
+| [Cluster](docs/cluster.md): replication and failover, set per collection | Available since 1.8.0 |
+| Splitting one collection over several nodes | Not available |
 
 Milestones are in the [development plan](docs/development-plan.md).
 
@@ -338,6 +343,7 @@ building a real release.
 | Clients | [Client tutorial](docs/tutorials/client-libraries.md) |
 | C++ embedding, durability, compaction | [Database management](docs/tutorials/database-management.md) |
 | Server configuration | [Server configuration](docs/server-config.md) |
+| Several servers: replication, consistency levels, operation | [Clusters](docs/cluster.md) |
 | What reads, writes and crashes guarantee | [Consistency guarantees](docs/consistency.md) |
 | Architecture and code | [Design](docs/design.md) · [Code structure](docs/code-structure.md) |
 | Encodings, memory, indexing | [Vector encodings](docs/vector-encoding.md) · [RAM efficiency](docs/ram-efficiency.md) · [Indexing](docs/indexing.md) |

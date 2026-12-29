@@ -83,6 +83,20 @@ The settings and their limits are in the
 Changing a collection needs server 1.6.0 or newer; indexes, encodings, several vectors,
 `Like`, `Offset` and `MinScore` need 1.7.0.
 
+## Clusters
+
+In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
+newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
+changed while it is in use:
+
+```go
+products, err := client.CreateCollection(ctx, "products", 384, aster.Cosine,
+	aster.ReplicationFactor(3), aster.ReadConsistency(aster.ConsistencyOne))
+info, err := products.Configure(ctx, aster.ReplicationFactor(2), aster.WriteConsistency(aster.ConsistencyAll))
+doc, err := products.WithConsistency(aster.ConsistencyQuorum).Get(ctx, "sku-1") // for one request
+cluster, err := client.Cluster(ctx) // the nodes and their state
+```
+
 ## API key and errors
 
 Pass a key with `aster.New(url, aster.WithAPIKey("..."))`. Failures are `*aster.Error` with the HTTP status; `aster.IsNotFound(err)`.

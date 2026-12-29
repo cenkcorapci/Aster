@@ -1,6 +1,7 @@
 package dev.asterdb;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -18,6 +19,11 @@ import java.util.Map;
  * @param ivfLists 0 if the server chooses
  * @param ivfProbes used by searches that give none; 0 if the server chooses
  * @param vectors the named vectors; empty if documents have a single vector
+ * @param replicationFactor how many nodes have a copy; 0 without a cluster
+ * @param writeConsistency how many copies a write waits for
+ * @param readConsistency how many copies a read or a search asks
+ * @param replicas the nodes that have a copy; empty without a cluster
+ * @param moving whether copies are being moved to other nodes
  */
 public record CollectionInfo(
     String name,
@@ -34,11 +40,57 @@ public record CollectionInfo(
     Encoding encoding,
     int ivfLists,
     int ivfProbes,
-    Map<String, VectorInfo> vectors) {
+    Map<String, VectorInfo> vectors,
+    int replicationFactor,
+    Consistency writeConsistency,
+    Consistency readConsistency,
+    List<String> replicas,
+    boolean moving) {
 
-  /** Copies the vectors. */
+  /** Copies the vectors and the replicas. */
   public CollectionInfo {
     vectors = Map.copyOf(vectors);
+    replicas = List.copyOf(replicas);
+  }
+
+  /** A collection of a server that is not in a cluster. */
+  public CollectionInfo(
+      String name,
+      int dimension,
+      Metric metric,
+      int hnswM,
+      int hnswEfConstruction,
+      int hnswEfSearch,
+      long maxVectors,
+      long memoryBudgetBytes,
+      long maxQps,
+      long storageQuotaBytes,
+      Index index,
+      Encoding encoding,
+      int ivfLists,
+      int ivfProbes,
+      Map<String, VectorInfo> vectors) {
+    this(
+        name,
+        dimension,
+        metric,
+        hnswM,
+        hnswEfConstruction,
+        hnswEfSearch,
+        maxVectors,
+        memoryBudgetBytes,
+        maxQps,
+        storageQuotaBytes,
+        index,
+        encoding,
+        ivfLists,
+        ivfProbes,
+        vectors,
+        0,
+        Consistency.UNKNOWN,
+        Consistency.UNKNOWN,
+        List.of(),
+        false);
   }
 
   /** A collection with the default index and encoding. */
@@ -93,6 +145,13 @@ public record CollectionInfo(
         older ? Encoding.FLOAT32 : Json.constant(json, "encoding", Encoding.UNKNOWN),
         (int) Json.number(json, "ivf_lists"),
         (int) Json.number(json, "ivf_probes"),
-        vectors);
+        vectors,
+        (int) Json.number(json, "replication_factor"),
+        Json.constant(json, "write_consistency", Consistency.UNKNOWN),
+        Json.constant(json, "read_consistency", Consistency.UNKNOWN),
+        json.get("replicas") instanceof List<?> list
+            ? list.stream().map(String.class::cast).toList()
+            : List.of(),
+        Boolean.TRUE.equals(json.get("moving")));
   }
 }

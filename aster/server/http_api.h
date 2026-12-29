@@ -31,11 +31,11 @@ struct HttpResponse {
   std::string body;
 };
 
-// Routes Firebase-style REST over Catalog. Handle() may be called from several
+// Routes Firebase-style REST over a CollectionStore. Handle() may be called from several
 // threads at once.
 class ApiHandler {
  public:
-  explicit ApiHandler(Catalog* catalog, std::string expected_api_key = {});
+  explicit ApiHandler(CollectionStore* catalog, std::string expected_api_key = {});
 
   HttpResponse Handle(const HttpRequest& req) const;
 
@@ -46,7 +46,7 @@ class ApiHandler {
   void set_version(std::string version) { version_ = std::move(version); }
 
  private:
-  Catalog* catalog_;
+  CollectionStore* catalog_;
   std::string expected_api_key_;
   std::string version_ = "unknown";
 };

@@ -53,4 +53,22 @@ public abstract sealed class SettingsBuilder<T extends SettingsBuilder<T>>
   public T storageQuotaBytes(long bytes) {
     return set("storage_quota_bytes", bytes);
   }
+
+  /**
+   * How many nodes of a cluster have a copy (server 1.8.0 or newer). Default that of the server,
+   * normally 3. A change moves the data in the background.
+   */
+  public T replicationFactor(int copies) {
+    return set("replication_factor", copies);
+  }
+
+  /** How many copies in a cluster a write waits for. Default {@link Consistency#QUORUM}. */
+  public T writeConsistency(Consistency level) {
+    return set("write_consistency", level);
+  }
+
+  /** How many copies a read or a search asks. Default {@link Consistency#QUORUM}. */
+  public T readConsistency(Consistency level) {
+    return set("read_consistency", level);
+  }
 }

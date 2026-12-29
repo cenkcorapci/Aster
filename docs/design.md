@@ -3,9 +3,9 @@
 Target architecture: Cassandra-style peer-to-peer vector database with LSM
 storage and **per-segment HNSW** indexes. C++20, Bazel, CPU-only search.
 
-This page describes the target, not only what ships. Today Aster is a single-node
-server and an embedded library: the cluster parts exist as library code that neither
-server uses. The README has a
+This page describes the target, not only what ships. What a cluster of servers does today, with
+whole collections as the unit of placement, is in [cluster.md](cluster.md). The ring, gossip and
+rebalancing described here are library code for splitting collections later. The README has a
 [feature status table](../README.md#feature-status), and the
 [development plan](development-plan.md) has the milestones.
 

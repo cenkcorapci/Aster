@@ -63,7 +63,7 @@ bool Db::Impl::AdoptDimension(size_t size) {
   return size == expected;
 }
 
-Status Db::Impl::Write(std::span<Row> rows) {
+Status Db::Impl::Write(std::span<Row> rows, bool limited) {
   if (!setup_.ok()) return setup_;
   for (const Row& row : rows) {
     if (!row.tombstone) {
@@ -78,7 +78,7 @@ Status Db::Impl::Write(std::span<Row> rows) {
   }
   if (rows.empty()) return Status::Ok();
 
-  if (limits_writes_.load(std::memory_order_acquire)) {
+  if (limited && limits_writes_.load(std::memory_order_acquire)) {
     for (Row& row : rows) {
       PendingWrite write({&row, 1});
       if (durable()) {

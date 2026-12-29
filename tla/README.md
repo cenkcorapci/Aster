@@ -12,7 +12,7 @@ section 9 maps properties P1–P6 to the definitions here.
 
 ## Status
 
-Both specs are done and passed TLC on 2026-12-22 (see below). After M2-T04 wired `PENDING → BUILDING → READY` (plus
+The first two specs are done and passed TLC on 2026-12-22 (see below). After M2-T04 wired `PENDING → BUILDING → READY` (plus
 `AbortIndexBuild`), both specs still cover those semantics; TLC is green
 with the bundled bounds. No new *replication* actions were required —
 SegState stays inside `AsterLsmIndex`. The only model extension was
@@ -22,7 +22,41 @@ action, not only implied by crash recovery.
 Changes to the coordinator, hinted handoff or repair must extend
 `AsterReplication` and pass TLC before the code changes.
 
-## The two specs and how they compose
+## The cluster of `aster serve`
+
+Two more specs describe what [`docs/cluster.md`](../docs/cluster.md) promises and `aster/cluster`
+does. `AsterReplication` covers the C++ `Coordinator` in `aster/distributed`, which is a different
+protocol.
+
+- **`AsterCluster.tla`** — one collection whose copies move between nodes while it is written and
+  read, with lost messages, restarts and wiped disks. A record of who has copies is changed in
+  two steps, and each request carries the one it was made for. Checked: a quorum read never
+  misses an acknowledged write, before, during or after any move.
+- **`AsterTombstones.tla`** — when a copy may forget a delete. Checked: an older version never
+  comes back, however long another copy was away.
+
+| Config | Scenario | Distinct states |
+| --- | --- | --- |
+| `AsterClusterGrow.cfg` | From one copy to three | 1.64 million |
+| `AsterClusterShrink.cfg` | From three copies to one | 6.13 million |
+| `AsterClusterReplace.cfg` | One node takes the place of another | 2.19 million |
+| `AsterClusterGiveUp.cfg` | A replacement that is given up | 3.72 million |
+| `AsterClusterRetry.cfg` | From one copy to three, given up once | 5.84 million |
+| `AsterClusterWipe.cfg` | A node loses its disk | 0.53 million |
+| `AsterTombstones.cfg` | Deletes, merges and repairs | 0.80 million |
+
+All finished without an error on 2026-12-29. Leaving out any of the rules that the comments in
+the specs name produces a counterexample: writing to the new copies only, reading from old copies
+only, ending a move before the new copies are complete, or trusting a wiped disk.
+
+```bash
+for c in Grow Shrink Replace Wipe GiveUp Retry; do
+  java -XX:+UseParallelGC -jar tla2tools.jar -workers auto -config AsterCluster$c.cfg AsterCluster.tla
+done
+java -XX:+UseParallelGC -jar tla2tools.jar -workers auto AsterTombstones.tla
+```
+
+## The two specs of storage and how they compose
 
 ```mermaid
 flowchart LR
@@ -147,5 +181,5 @@ state count grows roughly exponentially in `MaxWrites`.
   finds must be reproduced (or refuted) in these models before the fix
   ships (see `docs/development-plan.md`).
 - CI does not run TLC. Run the commands above by hand after a change under `tla/`,
-  or to the lifecycle code in `aster/storage`, `aster/db` or
+  or to the lifecycle code in `aster/storage`, `aster/db`, `aster/cluster` or
   `aster/distributed/replication.*`.

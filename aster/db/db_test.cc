@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <set>
 #include <string>
 #include <thread>
@@ -1091,6 +1092,61 @@ TEST(Db, MemoryBudgetBoundedUnderWriteSoak) {
   EXPECT_LE(peak_write_mem, options.memory_budget_bytes);
   EXPECT_EQ(rejected, 0u);
   EXPECT_TRUE(db.Get("k0").has_value());
+}
+
+
+// What replicas in a cluster use: versions, deletes included, without the vectors.
+TEST(DbTest, ReplicasCompareAndMergeRows) {
+  Timestamp purge_before = 0;
+  Db::Options options;
+  options.dimension = 2;
+  options.metric = Metric::kL2;
+  options.resource_limits.max_vectors = 1;
+  options.purge_tombstones_before = [&] { return purge_before; };
+  Db db(options);
+  Row dead = MakeRow("dead", {0, 0}, 20);
+  dead.tombstone = true;
+  // Limits are for clients.
+  ASSERT_TRUE(db.Merge({MakeRow("a", {1, 0}, 10), MakeRow("b", {2, 0}, 11),
+                        MakeRow("dead", {0, 0}, 5), dead}).ok());
+  ASSERT_TRUE(db.Flush().ok());
+  // An older version from another replica changes nothing.
+  ASSERT_TRUE(db.Merge({MakeRow("a", {9, 0}, 9), MakeRow("b", {3, 0}, 12)}).ok());
+  const auto rows = [&] {
+    std::map<std::string, std::pair<Timestamp, bool>> out;
+    db.ForEachRow([&](std::string_view id, const RowStamp& stamp, bool tombstone) {
+      EXPECT_TRUE(out.emplace(id, std::pair(stamp.timestamp, tombstone)).second);
+    });
+    return out;
+  };
+  const std::map<std::string, std::pair<Timestamp, bool>> all = {
+      {"a", {10, false}}, {"b", {12, false}}, {"dead", {20, true}}};
+  EXPECT_EQ(rows(), all);
+  const std::vector<RowId> ids = {"b", "none", "dead"};
+  const auto states = db.States(ids);
+  ASSERT_EQ(states.size(), 3u);
+  EXPECT_EQ(states[0].stamp.timestamp, 12);
+  EXPECT_FALSE(states[1].found);
+  EXPECT_TRUE(states[2].found && states[2].tombstone);
+
+  // A delete stays until every replica knows of it.
+  ASSERT_TRUE(db.Flush().ok());
+  ASSERT_TRUE(db.Compact().ok());
+  EXPECT_EQ(rows(), all);
+  purge_before = 21;
+  ASSERT_TRUE(db.Merge({MakeRow("c", {4, 0}, 30)}).ok());
+  ASSERT_TRUE(db.Flush().ok());
+  ASSERT_TRUE(db.Compact().ok());
+  EXPECT_EQ(rows().count("dead"), 0u);
+
+  SearchRequest request;
+  request.vector = {1, 0};
+  request.exclude = "a";
+  request.top_k = 2;
+  const auto hits = db.Search(request);
+  ASSERT_EQ(hits.size(), 2u);
+  EXPECT_EQ(hits[0].id, "b");
+  EXPECT_EQ(hits[0].stamp.timestamp, 12);
 }
 
 }  // namespace

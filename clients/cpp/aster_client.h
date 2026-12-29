@@ -197,8 +197,30 @@ struct CollectionInfo {
   uint32_t ivf_lists = 0;   // 0 = left to the server
   uint32_t ivf_probes = 0;  // of searches that give none; 0 = left to the server
   std::map<std::string, VectorSettings> vectors = {};
+  // The rest is reported by clusters only.
+  uint32_t replication_factor = 0;    // how many nodes have a copy
+  std::string write_consistency = {};  // "one", "quorum" or "all"
+  std::string read_consistency = {};
+  std::vector<std::string> replicas = {};  // the nodes that have a copy
+  bool moving = false;  // copies are being moved to other nodes
 
   bool operator==(const CollectionInfo&) const = default;
+};
+
+// A node of a cluster, as the node that was asked sees it.
+struct ClusterNode {
+  std::string id;
+  std::string address;
+  bool up = false;
+  bool ready = false;  // takes requests
+  std::string error;   // what is wrong, or empty
+};
+
+// The state of a cluster. A single server is not `enabled` and has no nodes.
+struct ClusterState {
+  bool enabled = false;
+  std::string node_id;  // the node that answered
+  std::vector<ClusterNode> nodes;
 };
 
 // Live numbers of a collection. Aster Cloud reports only the first two.
@@ -342,6 +364,11 @@ struct Json {
   std::string String(std::string_view key) const {
     const Json* v = Find(key);
     return v != nullptr && v->kind == Kind::kString ? v->text : std::string();
+  }
+  // Whether a member is true.
+  bool True(std::string_view key) const {
+    const Json* v = Find(key);
+    return v != nullptr && v->kind == Kind::kBool && v->text == "true";
   }
   double Number() const {
     std::string s = text;
@@ -894,6 +921,13 @@ inline CollectionInfo ReadInfo(const Json& json) {
     info.index = json.String("index");
     info.encoding = json.String("encoding");
   }
+  info.replication_factor = static_cast<uint32_t>(json.Integer("replication_factor"));
+  info.write_consistency = json.String("write_consistency");
+  info.read_consistency = json.String("read_consistency");
+  if (const Json* replicas = json.Find("replicas"); replicas != nullptr) {
+    for (const Json& replica : replicas->items) info.replicas.push_back(replica.text);
+  }
+  info.moving = json.True("moving");
   return info;
 }
 
@@ -915,12 +949,21 @@ class SettingsBuilder {
   T& MaxQps(int64_t searches) { return Set("max_qps", searches); }
   // Largest size of the vectors: count x dimension x 4 bytes.
   T& StorageQuotaBytes(int64_t bytes) { return Set("storage_quota_bytes", bytes); }
+  // In a cluster (server 1.8.0 or newer): how many nodes have a copy. Default
+  // that of the server, normally 3. A change moves the data in the background.
+  T& ReplicationFactor(uint32_t copies) { return Set("replication_factor", copies); }
+  // In a cluster: how many copies a write waits for, "one", "quorum" (default)
+  // or "all".
+  T& WriteConsistency(std::string_view level) { return Set("write_consistency", level); }
+  // The same for reads and searches.
+  T& ReadConsistency(std::string_view level) { return Set("read_consistency", level); }
 
  protected:
-  T& Set(std::string_view name, int64_t value) {
-    std::erase_if(settings_, [&](const auto& s) { return s.first == name; });
-    settings_.emplace_back(name, value);
-    return static_cast<T&>(*this);
+  T& Set(std::string_view name, int64_t value) { return SetJson(name, std::to_string(value)); }
+  T& Set(std::string_view name, std::string_view value) {
+    std::string json;
+    AppendString(json, value);
+    return SetJson(name, std::move(json));
   }
   // Without braces: "a":1,"b":2
   std::string Settings() const {
@@ -928,13 +971,19 @@ class SettingsBuilder {
     for (const auto& [name, value] : settings_) {
       if (!out.empty()) out += ',';
       AppendString(out, name);
-      out += ':' + std::to_string(value);
+      out += ':' + value;
     }
     return out;
   }
 
  private:
-  std::vector<std::pair<std::string_view, int64_t>> settings_;
+  T& SetJson(std::string_view name, std::string value) {
+    std::erase_if(settings_, [&](const auto& s) { return s.first == name; });
+    settings_.emplace_back(name, std::move(value));
+    return static_cast<T&>(*this);
+  }
+
+  std::vector<std::pair<std::string_view, std::string>> settings_;  // with the JSON of each
 };
 
 template <typename F>
@@ -952,6 +1001,15 @@ class Configuration;
 // for the operation when they are destroyed.
 class Collection {
  public:
+  // The same collection, whose reads, writes and searches wait for "one" replica,
+  // a "quorum" or "all", whatever it is set to (server 1.8.0 or newer):
+  // products.WithConsistency("all").Get("sku-1").
+  Collection WithConsistency(std::string_view level) const {
+    Collection copy = *this;
+    copy.query_ = "?consistency=" + detail::EscapePath(level);
+    return copy;
+  }
+
   void Upsert(const Document& document) const {
     std::string body;
     detail::AppendDocument(body, document);
@@ -969,7 +1027,7 @@ class Collection {
       if (i > 0) body += ',';
       detail::AppendDocument(body, documents[i]);
     }
-    transport_->Call("POST", path_ + "/docs", body + "]}");
+    transport_->Call("POST", path_ + "/docs" + query_, body + "]}");
   }
   std::future<void> UpsertBatchAsync(std::vector<Document> documents) const {
     return detail::Async([self = *this, d = std::move(documents)] { self.UpsertBatch(d); });
@@ -1035,13 +1093,12 @@ class Collection {
   Configuration Configure() const;
   CollectionStats Stats() const {
     const detail::Json json = transport_->Call("GET", path_ + "/stats");
-    const detail::Json* pending = json.Find("idle_merge_pending");
     return {.vectors = json.Integer("vectors_estimate"),
             .segments = json.Integer("segment_count"),
             .buffered_documents = json.Integer("memtable_rows"),
             .write_memory_bytes = json.Integer("write_memory_bytes"),
             .compaction_backlog = json.Integer("compaction_backlog"),
-            .merge_pending = pending != nullptr && pending->text == "true"};
+            .merge_pending = json.True("idle_merge_pending")};
   }
   std::future<CollectionStats> StatsAsync() const {
     return detail::Async([self = *this] { return self.Stats(); });
@@ -1068,7 +1125,7 @@ class Collection {
       : transport_(std::move(transport)), path_("/v1/collections/" + detail::EscapePath(name)) {}
 
   std::string Doc(const std::string& id) const {
-    return path_ + "/docs/" + detail::EscapePath(id);
+    return path_ + "/docs/" + detail::EscapePath(id) + query_;
   }
 
   // `body` has what to search for, and the options are still to come.
@@ -1085,7 +1142,7 @@ class Collection {
       body += ",\"tags\":";
       detail::AppendTags(body, options.tags);
     }
-    const detail::Json answer = transport_->Call("POST", path_ + "/search", body + '}');
+    const detail::Json answer = transport_->Call("POST", path_ + "/search" + query_, body + '}');
     const detail::Json* found = answer.Find("hits");
     if (found == nullptr) throw Error(0, "unexpected answer to a search");
     std::vector<Hit> hits;
@@ -1100,6 +1157,7 @@ class Collection {
 
   std::shared_ptr<detail::Transport> transport_;
   std::string path_;
+  std::string query_;  // of requests about documents
 };
 
 // A search under construction. Copy it to keep a common base.
@@ -1367,6 +1425,21 @@ class Client {
             .deletes = json.Integer("deletes"),
             .searches = json.Integer("searches"),
             .gets = json.Integer("gets")};
+  }
+  // The nodes of the cluster and their state (server 1.8.0 or newer).
+  ClusterState Cluster() const {
+    const detail::Json json = transport_->Call("GET", "/v1/cluster");
+    ClusterState out{.enabled = json.True("enabled"), .node_id = json.String("node_id"), .nodes = {}};
+    if (const detail::Json* nodes = json.Find("nodes"); nodes != nullptr) {
+      for (const detail::Json& node : nodes->items) {
+        out.nodes.push_back({.id = node.String("id"),
+                             .address = node.String("address"),
+                             .up = node.True("up"),
+                             .ready = node.True("ready"),
+                             .error = node.String("error")});
+      }
+    }
+    return out;
   }
   // Flushes every collection, for example before a shutdown. Returns how many.
   int64_t FlushAll() const {

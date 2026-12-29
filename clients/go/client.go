@@ -75,6 +75,13 @@ const (
 	FusionScore = "score"
 )
 
+// Consistencies: how many replicas in a cluster a request waits for.
+const (
+	ConsistencyOne    = "one"
+	ConsistencyQuorum = "quorum"
+	ConsistencyAll    = "all"
+)
+
 // Client is safe for concurrent use and reuses its connections.
 type Client struct {
 	base   string
@@ -198,6 +205,18 @@ func MaxQPS(n int64) Setting { return Setting{"max_qps", n} }
 // StorageQuotaBytes limits the size of the vectors: count x dimension x 4 bytes.
 func StorageQuotaBytes(n int64) Setting { return Setting{"storage_quota_bytes", n} }
 
+// ReplicationFactor sets how many nodes of a cluster have a copy (server 1.8.0 or
+// newer). The default is that of the server, normally 3. A change moves the data in
+// the background.
+func ReplicationFactor(n int) Setting { return Setting{"replication_factor", n} }
+
+// WriteConsistency sets how many copies a write waits for: ConsistencyOne,
+// ConsistencyQuorum (the default) or ConsistencyAll.
+func WriteConsistency(level string) Setting { return Setting{"write_consistency", level} }
+
+// ReadConsistency sets how many copies a read or a search asks, as WriteConsistency.
+func ReadConsistency(level string) Setting { return Setting{"read_consistency", level} }
+
 // VectorConfig is a named vector of a collection. Only Dimension is needed: the
 // metric is Cosine, the index HNSW and the encoding Float32 unless set, and the
 // other settings default to the collection's.
@@ -252,6 +271,13 @@ type CollectionInfo struct {
 	// Vectors has the named vectors, if there are any. Metric, Index and Encoding
 	// are then empty, and Dimension is the total.
 	Vectors *PerVector[VectorConfig] `json:"vectors,omitempty"`
+	// The rest is reported by clusters only. Replicas are the nodes that have a copy
+	// (a pointer so that == works), and Moving tells whether copies are being moved.
+	ReplicationFactor int       `json:"replication_factor,omitempty"`
+	WriteConsistency  string    `json:"write_consistency,omitempty"`
+	ReadConsistency   string    `json:"read_consistency,omitempty"`
+	Replicas          *[]string `json:"replicas,omitempty"`
+	Moving            bool      `json:"moving,omitempty"`
 }
 
 // CollectionStats are live numbers of a collection. Aster Cloud reports only
@@ -277,6 +303,32 @@ type Usage struct {
 	Deletes     int64 `json:"deletes"`
 	Searches    int64 `json:"searches"`
 	Gets        int64 `json:"gets"`
+}
+
+// ClusterNode is a node of a cluster, as the node that was asked sees it.
+type ClusterNode struct {
+	ID      string `json:"id"`
+	Address string `json:"address"`
+	Up      bool   `json:"up"`
+	// Ready tells whether the node takes requests.
+	Ready bool `json:"ready"`
+	// Error is what is wrong, or empty.
+	Error string `json:"error"`
+}
+
+// Cluster is the state of a cluster. A single server is not Enabled and has no Nodes.
+type Cluster struct {
+	Enabled bool `json:"enabled"`
+	// NodeID is the node that answered.
+	NodeID string        `json:"node_id"`
+	Nodes  []ClusterNode `json:"nodes"`
+}
+
+// Cluster returns the nodes of the cluster and their state (server 1.8.0 or newer).
+func (c *Client) Cluster(ctx context.Context) (Cluster, error) {
+	var out Cluster
+	err := c.do(ctx, http.MethodGet, "/v1/cluster", nil, &out)
+	return out, err
 }
 
 // ListCollections describes every collection.
@@ -342,6 +394,15 @@ func (c *Client) Collection(name string) *Collection {
 type Collection struct {
 	client *Client
 	path   string
+	query  string
+}
+
+// WithConsistency returns a handle whose reads, writes and searches wait for this many
+// replicas (server 1.8.0 or newer), whatever the collection is set to:
+//
+//	products.WithConsistency(aster.ConsistencyAll).Get(ctx, "sku-1")
+func (c *Collection) WithConsistency(level string) *Collection {
+	return &Collection{client: c.client, path: c.path, query: "?consistency=" + url.QueryEscape(level)}
 }
 
 // Vectors are named vectors: Vectors{"title": {0.1, 0.2}, "image": {0.3, 0.4}}.
@@ -405,7 +466,7 @@ type SearchOptions struct {
 	Probes   int      `json:"probes,omitempty"`
 }
 
-func (c *Collection) doc(id string) string { return c.path + "/docs/" + url.PathEscape(id) }
+func (c *Collection) doc(id string) string { return c.path + "/docs/" + url.PathEscape(id) + c.query }
 
 // Upsert inserts or replaces one document.
 func (c *Collection) Upsert(ctx context.Context, d Document) error {
@@ -418,7 +479,7 @@ func (c *Collection) UpsertBatch(ctx context.Context, docs []Document) error {
 	in := struct {
 		Docs []Document `json:"docs"`
 	}{append([]Document{}, docs...)}
-	return c.client.do(ctx, http.MethodPost, c.path+"/docs", in, nil)
+	return c.client.do(ctx, http.MethodPost, c.path+"/docs"+c.query, in, nil)
 }
 
 // Get returns a document; IsNotFound(err) tells when there is none.
@@ -543,7 +604,7 @@ func (q Query) Do(ctx context.Context) ([]Hit, error) {
 	var out struct {
 		Hits []Hit `json:"hits"`
 	}
-	err := q.collection.client.do(ctx, http.MethodPost, q.collection.path+"/search", q.in, &out)
+	err := q.collection.client.do(ctx, http.MethodPost, q.collection.path+"/search"+q.collection.query, q.in, &out)
 	return out.Hits, err
 }
 

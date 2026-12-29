@@ -9,7 +9,7 @@ use CMake:
 ```cmake
 include(FetchContent)
 FetchContent_Declare(aster GIT_REPOSITORY https://github.com/cenkcorapci/Aster
-                     GIT_TAG v1.7.1 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
+                     GIT_TAG v1.8.0 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
 FetchContent_MakeAvailable(aster)
 target_link_libraries(app PRIVATE aster::client)
 ```
@@ -96,6 +96,20 @@ The settings and their limits are in the
 [client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
 Changing a collection needs server 1.6.0 or newer; indexes, encodings, several vectors,
 `Like`, `Offset` and `MinScore` need 1.7.0.
+
+## Clusters
+
+In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
+newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
+changed while it is in use:
+
+```cpp
+Collection products = client.NewCollection("products").Dimension(384)
+                          .ReplicationFactor(3).ReadConsistency("one").Create();
+products.Configure().ReplicationFactor(2).WriteConsistency("all").Apply();
+products.WithConsistency("quorum").Get("sku-1");  // for one request
+for (const ClusterNode& node : client.Cluster().nodes) { /* node.up, node.ready */ }
+```
 
 ## API key and errors
 

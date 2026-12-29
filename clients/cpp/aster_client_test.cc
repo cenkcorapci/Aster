@@ -1,9 +1,11 @@
 #include "aster/client/aster_client.h"
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <future>
 #include <map>
 #include <memory>
@@ -11,6 +13,7 @@
 #include <thread>
 #include <vector>
 
+#include "aster/cluster/cluster_catalog.h"
 #include "aster/server/catalog.h"
 #include "aster/server/http_api.h"
 
@@ -349,6 +352,56 @@ TEST(CollectionInfoTest, ReadsWhatOtherServersReport) {
   EXPECT_EQ(odd.encoding, "");
   EXPECT_EQ(odd.vectors.at("u").metric, "x");
   EXPECT_EQ(odd.vectors.at("t"), VectorSettings{});
+}
+
+// A cluster of one node answers like a larger one.
+TEST(ClusterTest, SetsReplicationAndConsistency) {
+  const std::string dir = ::testing::TempDir() + "/aster_cpp_client_cluster";
+  std::filesystem::remove_all(dir);
+  Catalog::Options local;
+  local.data_dir = dir;
+  cluster::ClusterOptions options;
+  options.node_id = "n1";
+  options.host = "127.0.0.1";
+  options.nodes = {{"n1", "127.0.0.1", static_cast<uint16_t>(20000 + ::getpid() % 10000)}};
+  options.key = "key";
+  auto node = cluster::ClusterCatalog::Open(options, local);
+  ASSERT_TRUE(node.ok()) << node.status().message();
+  HttpServer server({.port = 0}, ApiHandler(node.value().get(), "key"));
+  ASSERT_TRUE(server.Listen().ok());
+  std::thread serving([&] { server.Serve(); });
+  {
+    ClientOptions to{.port = server.port(), .api_key = "key"};
+    const Client client(to);
+    for (int i = 0; i < 500 && !client.Cluster().nodes.at(0).ready; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const ClusterState state = client.Cluster();
+    EXPECT_TRUE(state.enabled && state.nodes.at(0).ready && state.nodes[0].up);
+    EXPECT_EQ(state.node_id, "n1");
+    const Collection col = client.NewCollection("c")
+                               .Dimension(2)
+                               .ReplicationFactor(1)
+                               .WriteConsistency("all")
+                               .ReadConsistency("one")
+                               .Create();
+    CollectionInfo info = col.Info();
+    EXPECT_EQ(info.replication_factor, 1u);
+    EXPECT_EQ(info.write_consistency, "all");
+    EXPECT_EQ(info.read_consistency, "one");
+    EXPECT_EQ(info.replicas, std::vector<std::string>{"n1"});
+    const Collection careful = col.WithConsistency("all");
+    careful.Upsert({.id = "a", .vector = {1, 0}});
+    EXPECT_EQ(careful.Get("a")->id, "a");
+    EXPECT_EQ(careful.Query({1, 0}).Run().at(0).id, "a");
+    careful.Delete("a");
+    EXPECT_FALSE(careful.Get("a"));
+    EXPECT_EQ(col.Configure().ReadConsistency("quorum").Apply().read_consistency, "quorum");
+    EXPECT_THROW(col.WithConsistency("most").Get("a"), Error);
+    EXPECT_THROW(col.Configure().ReplicationFactor(2).Apply(), Error);
+  }
+  server.Stop();
+  serving.join();
 }
 
 TEST(HitTest, UnpacksIntoIdAndScore) {

@@ -13,7 +13,7 @@ langs=("$@")
 [[ $# -gt 0 ]] || langs=(python go javascript rust jvm)
 
 work="$(mktemp -d)"
-port="${PORT:-18997}"
+port="${PORT:-17997}"
 # The second server asks for a key.
 export ASTER_URL="http://127.0.0.1:$port"
 export ASTER_AUTH_URL="http://127.0.0.1:$((port + 1))"
@@ -23,10 +23,18 @@ servers=("$!")
 "$bin" serve --data-dir "$work/auth" --port "$((port + 1))" --api-key "$ASTER_AUTH_KEY" \
   >"$work/auth.log" 2>&1 &
 servers+=("$!")
+# Three nodes of a cluster, with the same key.
+export ASTER_CLUSTER_URL="http://127.0.0.1:$((port + 2))"
+nodes="n1=127.0.0.1:$((port + 5)),n2=127.0.0.1:$((port + 6)),n3=127.0.0.1:$((port + 7))"
+for n in 1 2 3; do
+  "$bin" serve --data-dir "$work/n$n" --port "$((port + 1 + n))" --api-key "$ASTER_AUTH_KEY" \
+    --node-id "n$n" --cluster-nodes "$nodes" >"$work/n$n.log" 2>&1 &
+  servers+=("$!")
+done
 trap 'kill "${servers[@]}" 2>/dev/null || true; rm -rf "$work"' EXIT
-for url in "$ASTER_URL" "$ASTER_AUTH_URL"; do
+for url in "$ASTER_URL" "$ASTER_AUTH_URL" "$ASTER_CLUSTER_URL"; do
   for _ in $(seq 100); do
-    curl -fs "$url/health" >/dev/null && continue 2
+    curl -fs "$url/ready" >/dev/null && continue 2
     sleep 0.1
   done
   echo "error: no server at $url; is the port taken? (PORT=...)" >&2

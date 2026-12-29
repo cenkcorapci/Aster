@@ -1,0 +1,832 @@
+// Requests of clients: which copies to ask, and what to make of the answers.
+
+#include <algorithm>
+#include <bit>
+#include <map>
+#include <set>
+#include <unordered_map>
+#include <unordered_set>
+
+#include "aster/cluster/cluster_catalog.h"
+#include "aster/core/hash.h"
+#include "aster/db/row_codec.h"
+#include "aster/metrics/metrics.h"
+
+namespace aster::cluster {
+namespace {
+
+// A read asks another node when one has not answered for this long.
+constexpr auto kPatience = std::chrono::seconds(1);
+// Merges and index builds of large collections take a while.
+constexpr auto kMaintenanceTime = std::chrono::hours(1);
+// A stored timestamp this far ahead was sent by a client, and is left alone.
+constexpr Timestamp kMaxClockSkew = 3'600'000'000;
+constexpr int kMaxTries = 8;
+constexpr int kMaxSearchRounds = 4;
+
+// Decides between writes with the same timestamp, the same way everywhere.
+Version ContentVersion(const Row& row) {
+  constexpr Version kDelete = ~Version{0};
+  if (row.tombstone) return kDelete;
+  uint64_t hash = Hash64(row.metadata, row.vector.size());
+  hash = Hash64({reinterpret_cast<const char*>(row.vector.data()),
+                 row.vector.size() * sizeof(float)},
+                hash);
+  for (const std::string& tag : row.tags) hash = Hash64(tag, hash + 1);
+  return hash == kDelete ? 1 : hash;
+}
+
+size_t CountOf(const std::vector<std::string>& set,
+               const std::vector<std::string>& in) {
+  return static_cast<size_t>(
+      std::count_if(set.begin(), set.end(), [&](const std::string& node) {
+        return Contains(in, node);
+      }));
+}
+
+// Answers about a copy begin with whether it is complete.
+bool Whole(const Reply& reply) {
+  return reply.ok() && Reader(reply.body).Bool();
+}
+
+}  // namespace
+
+bool ClusterCatalog::Need::Met(const std::vector<std::string>& whole,
+                               const std::vector<std::string>& any) const {
+  const size_t old_whole = CountOf(old_, whole);
+  switch (level_) {
+    case Consistency::kOne:
+      return old_whole >= 1;
+    case Consistency::kQuorum:
+      return old_whole >= Quorum(old_.size()) &&
+             CountOf(next_, any) >= Quorum(next_.size());
+    case Consistency::kAll:
+      return old_whole == old_.size() && CountOf(next_, any) == next_.size();
+  }
+  return false;
+}
+
+Peer* ClusterCatalog::FindPeer(const std::string& id) const {
+  for (const auto& peer : peers_) {
+    if (peer->id() == id) return peer.get();
+  }
+  return nullptr;
+}
+
+Clock::time_point ClusterCatalog::Deadline() const {
+  return Clock::now() + std::chrono::milliseconds(options_.request_timeout_ms);
+}
+
+Reply ClusterCatalog::Ask(const std::string& node, uint8_t op,
+                          std::string_view payload,
+                          Clock::time_point deadline) const {
+  if (node == self_) return Handle(op, payload);
+  Peer* const peer = FindPeer(node);
+  if (peer == nullptr) {
+    return {Status::Unavailable("node " + node + " is not in the cluster"),
+            false,
+            {}};
+  }
+  return peer->Call(op, payload, deadline);
+}
+
+std::vector<ClusterCatalog::Answer> ClusterCatalog::AskAll(
+    uint8_t op, std::string payload, const std::vector<std::string>& nodes,
+    size_t initial, Clock::time_point deadline, const Judge& judge,
+    std::function<void(const Answer&)> each) const {
+  // Outlives this call, for the answers that come late.
+  struct Gathered {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::vector<Answer> answers;
+    size_t failures = 0;
+  };
+  const auto gathered = std::make_shared<Gathered>();
+  const auto text = std::make_shared<const std::string>(std::move(payload));
+  const auto add = [gathered, each = std::move(each)](Answer answer) {
+    if (each) each(answer);
+    {
+      std::lock_guard lock(gathered->mu);
+      if (!answer.reply.ok()) ++gathered->failures;
+      gathered->answers.push_back(std::move(answer));
+    }
+    gathered->cv.notify_all();
+  };
+  size_t sent = 0;
+  const auto send_until = [&](size_t end) {
+    bool here = false;
+    for (; sent < std::min(end, nodes.size()); ++sent) {
+      const std::string& node = nodes[sent];
+      if (node == self_) {
+        here = true;
+      } else if (Peer* const peer = FindPeer(node); peer != nullptr) {
+        peer->Send(op, text, deadline,
+                   [add, node](Reply reply) { add({node, std::move(reply)}); });
+      } else {
+        add({node, Ask(node, op, *text, deadline)});
+      }
+    }
+    // Last, so that the others work meanwhile.
+    if (here) add({self_, Handle(op, *text)});
+  };
+  send_until(initial);
+
+  std::unique_lock lock(gathered->mu);
+  size_t failures = 0;
+  for (auto patience = Clock::now() + kPatience;;) {
+    if (judge(gathered->answers)) return gathered->answers;
+    const bool all_sent = sent == nodes.size();
+    const bool all_answered = gathered->answers.size() == sent;
+    if ((all_sent && all_answered) || Clock::now() >= deadline) {
+      return gathered->answers;
+    }
+    if (!all_sent && (all_answered || gathered->failures > failures ||
+                      Clock::now() >= patience)) {
+      failures = gathered->failures;
+      lock.unlock();
+      send_until(sent + 1);
+      lock.lock();
+      patience = Clock::now() + kPatience;
+      continue;
+    }
+    const size_t seen = gathered->answers.size();
+    gathered->cv.wait_until(lock, all_sent ? deadline : std::min(deadline, patience),
+                            [&] { return gathered->answers.size() > seen; });
+  }
+}
+
+std::pair<std::vector<std::string>, size_t> ClusterCatalog::ReadOrder(
+    const Record& record, const Need& need) const {
+  struct Candidate {
+    int rank;
+    uint64_t order;
+    std::string node;
+  };
+  bool complete = false;
+  {
+    std::lock_guard lock(mu_);
+    if (const auto it = entries_.find(record.name); it != entries_.end()) {
+      complete = it->second->copy.complete && it->second->copy.applied;
+    }
+  }
+  std::vector<Candidate> candidates;
+  for (const std::string& node : record.Members()) {
+    int rank = 1;
+    if (node == self_) {
+      rank = complete ? 0 : 3;
+    } else if (const Peer* peer = FindPeer(node);
+               peer == nullptr || !peer->up()) {
+      rank = 4;
+    } else if (!Contains(record.replicas, node)) {
+      rank = 2;
+    }
+    // Spreads the load over the others.
+    candidates.push_back({rank, RandomBits(), node});
+  }
+  std::sort(candidates.begin(), candidates.end(),
+            [](const Candidate& a, const Candidate& b) {
+              return a.rank != b.rank ? a.rank < b.rank : a.order < b.order;
+            });
+  std::vector<std::string> nodes;
+  size_t initial = 0;
+  for (const Candidate& candidate : candidates) {
+    nodes.push_back(candidate.node);
+    if (initial == 0 && need.Met(nodes, nodes)) initial = nodes.size();
+  }
+  return {nodes, initial == 0 ? nodes.size() : initial};
+}
+
+bool ClusterCatalog::LearnFrom(const std::vector<Answer>& answers) const {
+  bool stale = false;
+  for (const Answer& answer : answers) {
+    if (!answer.reply.status.ok() || !answer.reply.stale) continue;
+    Reader in(answer.reply.body);
+    const auto record = DecodeRecord(&in);
+    if (!record.ok()) continue;
+    (void)Learn(record.value());
+    stale = true;
+  }
+  return stale;
+}
+
+Status ClusterCatalog::Failure(const std::vector<Answer>& answers) {
+  size_t ok = 0;
+  std::string why;
+  for (const Answer& answer : answers) {
+    const Status& st = answer.reply.status;
+    if (answer.reply.ok()) {
+      ++ok;
+    } else if (!st.ok() && st.code() != StatusCode::kUnavailable) {
+      return st;  // says more than that too few did it
+    } else if (why.empty()) {
+      why = st.message();
+    }
+  }
+  return Status::Unavailable("not enough replicas answered (" +
+                             std::to_string(ok) + " did" +
+                             (why.empty() ? "" : "; " + why) + ")");
+}
+
+void ClusterCatalog::MarkDirty(const std::string& name,
+                               const std::string& node) const {
+  if (stop_.load()) return;
+  RecordPtr record;
+  {
+    std::lock_guard lock(mu_);
+    const auto it = entries_.find(name);
+    if (it == entries_.end()) return;
+    record = it->second->known;
+    if (record->Has(self_)) {
+      it->second->dirty.insert(node);
+      return;
+    }
+  }
+  // Only those with a copy can repair another one.
+  for (const std::string& member : record->Members()) {
+    Peer* const peer = FindPeer(member);
+    if (member == node || peer == nullptr || !peer->up()) continue;
+    Writer out;
+    Encode(*record, &out);
+    out.Bytes(node);
+    peer->Send(kDirty, std::make_shared<const std::string>(out.Take()),
+               Deadline(), [](Reply) {});
+    return;
+  }
+}
+
+Timestamp ClusterCatalog::NextTimestamp(Timestamp after) const {
+  const Timestamp now = WallMs() * 1000;
+  Timestamp last = last_timestamp_.load();
+  for (;;) {
+    const Timestamp next = std::max({now, last + 1, after + 1});
+    if (last_timestamp_.compare_exchange_weak(last, next)) return next;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+Status ClusterCatalog::WriteRows(const std::string& name, std::vector<Row> rows,
+                                 const WriteOptions& options) {
+  std::vector<Row*> timed;  // by this server
+  for (Row& row : rows) {
+    row.version = ContentVersion(row);
+    if (options.now != 0 && row.timestamp == options.now) timed.push_back(&row);
+  }
+  const Clock::time_point deadline = Deadline();
+  Timestamp newer = 0;
+  for (int attempt = 0; attempt < kMaxTries && Clock::now() < deadline;) {
+    const auto found = Lookup(name);
+    if (!found.ok()) return found.status();
+    const RecordPtr record = found.value();
+    if (record->info.dimension == 0) {
+      return Status::Unavailable("collection not configured");
+    }
+    const Need need(*record, options.consistency.value_or(
+                                 record->info.replication.write.value_or(
+                                     Consistency::kQuorum)));
+    const Timestamp now = timed.empty() ? 0 : NextTimestamp(newer);
+    for (Row* row : timed) row->timestamp = now;
+    Writer payload;
+    Encode(*record, &payload);
+    payload.U64(now);
+    EncodeRows(rows, &payload);
+
+    const auto met = [&](const std::vector<Answer>& answers) {
+      std::vector<std::string> acks;
+      for (const Answer& answer : answers) {
+        if (answer.reply.ok()) acks.push_back(answer.node);
+      }
+      return need.Met(acks, acks);
+    };
+    const std::vector<std::string> members = record->Members();
+    const std::vector<Answer> answers =
+        AskAll(kWrite, payload.Take(), members, members.size(), deadline, met,
+               [this, name](const Answer& answer) {
+                 if (!answer.reply.ok()) MarkDirty(name, answer.node);
+               });
+    // Acknowledgements from before and after a move do not add up.
+    if (LearnFrom(answers)) continue;
+    if (!met(answers)) return Failure(answers);
+    // Copies may have been lost and made anew meanwhile, see
+    // MaintainCollection.
+    if (Clock::now() >= deadline) return Status::Unavailable("timed out");
+
+    // A node whose clock is ahead may have written the same document. This
+    // write came later, so it has to win: every write that was acknowledged by
+    // a quorum shows in the answers of another.
+    newer = 0;
+    for (const Answer& answer : answers) {
+      if (answer.reply.ok()) {
+        newer = std::max(newer, Reader(answer.reply.body).U64());
+      }
+    }
+    if (newer == 0 || newer > WallMs() * 1000 + kMaxClockSkew) {
+      return Status::Ok();
+    }
+    ++attempt;
+  }
+  return Status::Unavailable("too many changes at the same time; try again");
+}
+
+Status ClusterCatalog::Write(const std::string& collection,
+                             std::vector<Row> rows,
+                             const WriteOptions& options) {
+  const size_t n = rows.size();
+  if (n == 0) {
+    const auto found = Lookup(collection);
+    return found.ok() ? Status::Ok() : found.status();
+  }
+  const Status st = WriteRows(collection, std::move(rows), options);
+  if (st.ok()) upserts_ += n;
+  return st;
+}
+
+Status ClusterCatalog::Remove(const std::string& collection, const RowId& id,
+                              Timestamp timestamp,
+                              const WriteOptions& options) {
+  std::vector<Row> rows(1);
+  rows[0].id = id;
+  rows[0].timestamp = timestamp;
+  rows[0].tombstone = true;
+  const Status st = WriteRows(collection, std::move(rows), options);
+  if (st.ok()) ++deletes_;
+  return st;
+}
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+Result<std::vector<Row>> ClusterCatalog::FetchRows(
+    const Record& record, const std::string& node,
+    const std::vector<RowId>& ids, Clock::time_point deadline) const {
+  std::vector<Row> rows;
+  for (size_t begin = 0; begin < ids.size();) {
+    Writer payload;
+    Encode(record, &payload);
+    EncodeNames({ids.begin() + static_cast<std::ptrdiff_t>(begin), ids.end()},
+                &payload);
+    const Reply reply = Ask(node, kFetch, payload.str(), deadline);
+    if (!reply.ok()) {
+      return reply.status.ok() ? Status::Unavailable("the collection moved")
+                               : reply.status;
+    }
+    Reader in(reply.body);
+    const uint32_t looked_at = in.U32();
+    auto some = DecodeRows(&in);
+    if (!some.ok()) return some.status();
+    if (looked_at == 0) return Status::Internal("malformed answer");
+    begin += looked_at;
+    for (Row& row : some.value()) rows.push_back(std::move(row));
+  }
+  return rows;
+}
+
+Status ClusterCatalog::Repair(
+    const Record& record, const Behind& behind,
+    const std::unordered_map<RowId, std::string>& holders,
+    Clock::time_point deadline) const {
+  std::map<std::string, std::set<RowId>> wanted;  // holder -> ids
+  for (const auto& [_, ids] : behind) {
+    for (const RowId& id : ids) wanted[holders.at(id)].insert(id);
+  }
+  std::unordered_map<RowId, Row> rows;
+  for (const auto& [holder, ids] : wanted) {
+    auto fetched = FetchRows(record, holder, {ids.begin(), ids.end()}, deadline);
+    if (!fetched.ok()) return fetched.status();
+    for (Row& row : fetched.value()) {
+      RowId id = row.id;
+      rows.emplace(std::move(id), std::move(row));
+    }
+  }
+  for (const auto& [node, ids] : behind) {
+    std::vector<Row> missing;
+    for (const RowId& id : ids) {
+      if (const auto it = rows.find(id); it != rows.end()) {
+        missing.push_back(it->second);
+      }
+    }
+    MetricsRegistry::Instance().Counter("read_repairs_total").Inc(missing.size());
+    Writer payload;
+    Encode(record, &payload);
+    payload.U64(0);
+    EncodeRows(missing, &payload);
+    const Reply reply = Ask(node, kMerge, payload.str(), deadline);
+    if (!reply.ok()) {
+      return reply.status.ok() ? Status::Unavailable("the collection moved")
+                               : reply.status;
+    }
+  }
+  return Status::Ok();
+}
+
+Result<Row> ClusterCatalog::ReadRow(
+    const std::string& name, const RowId& id,
+    std::optional<Consistency> consistency) const {
+  const Clock::time_point deadline = Deadline();
+  Status why = Status::Unavailable("timed out");
+  for (int attempt = 0; attempt == 0 || Clock::now() < deadline; ++attempt) {
+    if (attempt > 0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto found = Lookup(name);
+    if (!found.ok()) return found.status();
+    const RecordPtr record = found.value();
+    if (record->info.dimension == 0) {
+      return Status::Unavailable("collection not configured");
+    }
+    const Consistency level = consistency.value_or(
+        record->info.replication.read.value_or(Consistency::kQuorum));
+    const Need need(*record, level);
+    const auto met = [&](const std::vector<Answer>& answers) {
+      std::vector<std::string> whole, any;
+      for (const Answer& answer : answers) {
+        if (answer.reply.ok()) any.push_back(answer.node);
+        if (Whole(answer.reply)) whole.push_back(answer.node);
+      }
+      return need.Met(whole, any);
+    };
+    Writer payload;
+    Encode(*record, &payload);
+    payload.Bytes(id);
+    const auto [nodes, initial] = ReadOrder(*record, need);
+    const std::vector<Answer> answers =
+        AskAll(kGet, payload.Take(), nodes, initial, deadline, met);
+    if (LearnFrom(answers)) continue;
+    if (!met(answers)) return Failure(answers);
+
+    Row newest;
+    newest.tombstone = true;
+    std::string holder;
+    std::vector<std::pair<std::string, RowStamp>> had;
+    for (const Answer& answer : answers) {
+      if (!answer.reply.ok() ||
+          (level == Consistency::kOne && !Whole(answer.reply))) {
+        continue;
+      }
+      Reader in(answer.reply.body);
+      (void)in.Bool();
+      auto rows = DecodeRows(&in);
+      if (!rows.ok()) return rows.status();
+      if (rows.value().empty()) {
+        had.push_back({answer.node, {}});
+        continue;
+      }
+      Row& row = rows.value()[0];
+      had.push_back({answer.node, StampOf(row)});
+      if (holder.empty() || NewerThan(row, newest)) {
+        newest = std::move(row);
+        holder = answer.node;
+      }
+    }
+    if (level == Consistency::kOne || holder.empty()) return newest;
+    // Whoever reads after this must not get an older version, so a quorum has
+    // to have this one before anybody hears of it.
+    Behind behind;
+    for (const auto& [node, stamp] : had) {
+      if (NewerThan(StampOf(newest), stamp)) behind[node].push_back(id);
+    }
+    if (behind.empty()) return newest;
+    why = Repair(*record, behind, {{id, holder}}, deadline);
+    if (why.ok()) return newest;
+  }
+  return why;
+}
+
+Result<std::optional<Row>> ClusterCatalog::Read(
+    const std::string& collection, const RowId& id,
+    std::optional<Consistency> consistency) const {
+  auto row = ReadRow(collection, id, consistency);
+  if (!row.ok()) return row.status();
+  ++gets_;
+  if (row.value().tombstone) return std::optional<Row>();
+  return std::optional<Row>(std::move(row).value());
+}
+
+Result<bool> ClusterCatalog::MergeHits(const Record& record,
+                                       const std::vector<Answer>& answers,
+                                       bool last_try,
+                                       Clock::time_point deadline,
+                                       std::vector<SearchHit>* out) const {
+  struct List {
+    std::string node;
+    std::vector<SearchHit> hits;
+  };
+  std::vector<List> lists;
+  for (const Answer& answer : answers) {
+    if (!answer.reply.ok()) continue;
+    Reader in(answer.reply.body);
+    (void)in.Bool();
+    lists.push_back({answer.node, DecodeHits(&in)});
+    if (!in.Done()) return Status::Internal("malformed answer");
+  }
+  const auto same = [](const List& a, const List& b) {
+    return std::equal(a.hits.begin(), a.hits.end(), b.hits.begin(),
+                      b.hits.end(), [](const SearchHit& x, const SearchHit& y) {
+                        return x.id == y.id &&
+                               !NewerThan(x.stamp, y.stamp) &&
+                               !NewerThan(y.stamp, x.stamp);
+                      });
+  };
+  if (std::all_of(lists.begin(), lists.end(),
+                  [&](const List& list) { return same(list, lists[0]); })) {
+    *out = std::move(lists[0].hits);
+    return true;
+  }
+
+  // A hit may have been replaced or deleted where it is missing.
+  std::unordered_set<RowId> seen;
+  std::vector<RowId> ids;
+  for (const List& list : lists) {
+    for (const SearchHit& hit : list.hits) {
+      if (seen.insert(hit.id).second) ids.push_back(hit.id);
+    }
+  }
+  Writer payload;
+  Encode(record, &payload);
+  EncodeNames(ids, &payload);
+  std::vector<std::string> nodes;
+  for (const List& list : lists) nodes.push_back(list.node);
+  const std::vector<Answer> states = AskAll(
+      kStates, payload.Take(), nodes, nodes.size(), deadline,
+      [&](const std::vector<Answer>& got) { return got.size() == nodes.size(); });
+  if (LearnFrom(states)) return false;
+  struct Newest {
+    Db::RowState state;
+    std::string holder;
+  };
+  std::unordered_map<RowId, Newest> newest;
+  std::vector<std::vector<Db::RowState>> rows;
+  for (const Answer& answer : states) {
+    if (!answer.reply.ok()) return Failure(states);
+    Reader in(answer.reply.body);
+    std::vector<Db::RowState>& had = rows.emplace_back();
+    for (const RowId& id : ids) {
+      Db::RowState state;
+      state.found = in.Bool();
+      state.tombstone = in.Bool();
+      state.stamp.timestamp = in.U64();
+      state.stamp.version = in.U64();
+      had.push_back(state);
+      Newest& best = newest[id];
+      if (state.found && (!best.state.found ||
+                          NewerThan(state.stamp, best.state.stamp))) {
+        best = {state, answer.node};
+      }
+    }
+    if (!in.Done()) return Status::Internal("malformed answer");
+  }
+  if (states.size() != nodes.size()) return Failure(states);
+
+  Behind behind;
+  std::unordered_map<RowId, std::string> holders;
+  for (size_t node = 0; node < rows.size(); ++node) {
+    for (size_t i = 0; i < ids.size(); ++i) {
+      const Newest& best = newest[ids[i]];
+      if (!best.state.found ||
+          (rows[node][i].found &&
+           !NewerThan(best.state.stamp, rows[node][i].stamp))) {
+        continue;
+      }
+      behind[states[node].node].push_back(ids[i]);
+      holders[ids[i]] = best.holder;
+    }
+  }
+  if (!behind.empty()) {
+    if (auto st = Repair(record, behind, holders, deadline); !st.ok()) {
+      return st;
+    }
+  }
+
+  bool outdated = false;
+  std::unordered_map<RowId, SearchHit> best;
+  for (List& list : lists) {
+    for (SearchHit& hit : list.hits) {
+      const Db::RowState& now = newest[hit.id].state;
+      if (now.tombstone || NewerThan(now.stamp, hit.stamp)) {
+        outdated = true;  // and in the way of others
+        continue;
+      }
+      const auto [it, added] = best.try_emplace(hit.id, hit);
+      if (!added && hit.score > it->second.score) it->second = std::move(hit);
+    }
+  }
+  if (outdated && !last_try) return false;
+  out->clear();
+  for (auto& [_, hit] : best) out->push_back(std::move(hit));
+  std::sort(out->begin(), out->end(),
+            [](const SearchHit& a, const SearchHit& b) {
+              return a.score != b.score ? a.score > b.score : a.id < b.id;
+            });
+  return true;
+}
+
+Result<std::vector<SearchHit>> ClusterCatalog::Find(
+    const std::string& collection, const SearchRequest& requested,
+    std::optional<Consistency> consistency) const {
+  SearchRequest request = requested;
+  if (!request.like.empty()) {
+    auto row = ReadRow(collection, request.like, consistency);
+    if (!row.ok()) return row.status();
+    if (row.value().tombstone) return Status::NotFound("document not found");
+    if (!request.vector.empty()) {
+      return Status::InvalidArgument("search by vector or like, not both");
+    }
+    const auto schema = Schema(collection);
+    if (!schema.ok()) return schema.status();
+    if (!schema.value()->named()) {
+      if (!request.fields.empty()) {
+        return Status::InvalidArgument(
+            "vectors of this collection have no names");
+      }
+      request.vector = std::move(row.value().vector);
+    } else {
+      const std::vector<FieldQuery> chosen = std::move(request.fields);
+      request.fields.clear();
+      NamedVectors vectors = schema.value()->Split(row.value().vector);
+      if (chosen.empty()) {
+        for (auto& [name, vector] : vectors) {
+          request.fields.push_back({name, std::move(vector), 1.0f});
+        }
+      }
+      for (const FieldQuery& field : chosen) {
+        if (schema.value()->IndexOf(field.field) == VectorSchema::kNone) {
+          return Status::InvalidArgument("unknown vector field: " +
+                                         field.field);
+        }
+        if (const auto it = vectors.find(field.field); it != vectors.end()) {
+          request.fields.push_back({field.field, it->second, field.weight});
+        }
+      }
+      if (request.fields.empty()) {
+        return Status::InvalidArgument("the document has none of these vectors");
+      }
+    }
+    request.exclude = std::move(request.like);
+    request.like.clear();
+  }
+  const uint32_t offset = request.offset;
+  const uint32_t top_k = request.top_k;
+  request.top_k += offset;
+  request.offset = 0;
+
+  const Clock::time_point deadline = Deadline();
+  for (int round = 1; Clock::now() < deadline;) {
+    const auto found = Lookup(collection);
+    if (!found.ok()) return found.status();
+    const RecordPtr record = found.value();
+    if (record->info.dimension == 0) {
+      return Status::Unavailable("collection not configured");
+    }
+    const Consistency level = consistency.value_or(
+        record->info.replication.read.value_or(Consistency::kQuorum));
+    const Need need(*record, level);
+    const auto met = [&](const std::vector<Answer>& answers) {
+      std::vector<std::string> whole, any;
+      for (const Answer& answer : answers) {
+        if (answer.reply.ok()) any.push_back(answer.node);
+        if (Whole(answer.reply)) whole.push_back(answer.node);
+      }
+      return need.Met(whole, any);
+    };
+    Writer payload;
+    Encode(*record, &payload);
+    Encode(request, &payload);
+    const auto [nodes, initial] = ReadOrder(*record, need);
+    std::vector<Answer> answers =
+        AskAll(kSearch, payload.Take(), nodes, initial, deadline, met);
+    if (LearnFrom(answers)) continue;
+    if (!met(answers)) return Failure(answers);
+    if (level == Consistency::kOne) {
+      std::erase_if(answers,
+                    [](const Answer& a) { return !Whole(a.reply); });
+      answers.resize(1);
+    }
+    std::vector<SearchHit> hits;
+    const auto merged = MergeHits(*record, answers, round >= kMaxSearchRounds,
+                                  deadline, &hits);
+    if (!merged.ok()) return merged.status();
+    if (!merged.value()) {
+      ++round;
+      continue;
+    }
+    hits.erase(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(
+                                 std::min<size_t>(offset, hits.size())));
+    if (hits.size() > top_k) hits.resize(top_k);
+    ++searches_;
+    return hits;
+  }
+  return Status::Unavailable("timed out");
+}
+
+// ---------------------------------------------------------------------------
+// The rest
+// ---------------------------------------------------------------------------
+
+Status ClusterCatalog::AskMembers(
+    const std::string& name, Op op,
+    const std::function<void(Reader&)>& each) const {
+  for (int attempt = 0; attempt < kMaxTries; ++attempt) {
+    const auto found = Lookup(name);
+    if (!found.ok()) return found.status();
+    const RecordPtr record = found.value();
+    if (record->info.dimension == 0) {
+      return Status::Unavailable("collection not configured");
+    }
+    Writer payload;
+    Encode(*record, &payload);
+    const std::vector<std::string> members = record->Members();
+    const std::vector<Answer> answers = AskAll(
+        op, payload.Take(), members, members.size(),
+        Clock::now() + kMaintenanceTime,
+        [&](const std::vector<Answer>& got) {
+          return got.size() == members.size();
+        });
+    if (LearnFrom(answers)) continue;
+    std::vector<std::string> done;
+    for (const Answer& answer : answers) {
+      if (answer.reply.ok()) {
+        done.push_back(answer.node);
+        Reader in(answer.reply.body);
+        each(in);
+      } else if (answer.reply.status.code() != StatusCode::kUnavailable) {
+        return Failure({answer});
+      }
+    }
+    // Nodes that are down do not count, as long as they are few.
+    return Need(*record, Consistency::kQuorum).Met(done, done)
+               ? Status::Ok()
+               : Failure(answers);
+  }
+  return Status::Unavailable("too many changes at the same time; try again");
+}
+
+Status ClusterCatalog::Flush(const std::string& collection,
+                             CatalogFlushStats* stats) {
+  return AskMembers(collection, kFlush, [&](Reader& in) {
+    const auto seconds = [&] { return std::bit_cast<double>(in.U64()); };
+    const double flush = seconds();
+    const double index = seconds();
+    if (stats == nullptr) return;
+    stats->memtable_flush_seconds = std::max(stats->memtable_flush_seconds, flush);
+    stats->index_build_seconds = std::max(stats->index_build_seconds, index);
+  });
+}
+
+Status ClusterCatalog::Compact(const std::string& collection) {
+  return AskMembers(collection, kCompact, [](Reader&) {});
+}
+
+Result<CollectionStats> ClusterCatalog::Statistics(
+    const std::string& collection) const {
+  for (int attempt = 0; attempt < kMaxTries; ++attempt) {
+    const auto found = Lookup(collection);
+    if (!found.ok()) return found.status();
+    const RecordPtr record = found.value();
+    if (record->info.dimension == 0) {
+      return Status::NotFound("collection not found");
+    }
+    const Need need(*record, Consistency::kOne);
+    const auto whole = [](const Answer& answer) { return Whole(answer.reply); };
+    Writer payload;
+    Encode(*record, &payload);
+    const auto [nodes, initial] = ReadOrder(*record, need);
+    const std::vector<Answer> answers =
+        AskAll(kStats, payload.Take(), nodes, initial, Deadline(),
+               [&](const std::vector<Answer>& got) {
+                 return std::any_of(got.begin(), got.end(), whole);
+               });
+    if (LearnFrom(answers)) continue;
+    const auto answer = std::find_if(answers.begin(), answers.end(), whole);
+    if (answer == answers.end()) return Failure(answers);
+    Reader in(answer->reply.body);
+    (void)in.Bool();
+    CollectionStats stats;
+    stats.dimension = record->info.dimension;
+    stats.metric = record->info.metric;
+    stats.vectors = record->info.vectors;
+    for (size_t* value :
+         {&stats.vectors_estimate, &stats.segments, &stats.memtable_rows,
+          &stats.write_memory_bytes, &stats.compaction_backlog}) {
+      *value = static_cast<size_t>(in.U64());
+    }
+    stats.idle_merge_pending = in.Bool();
+    return stats;
+  }
+  return Status::Unavailable("too many changes at the same time; try again");
+}
+
+UsageStats ClusterCatalog::Usage() const {
+  UsageStats usage = local_->Usage();
+  usage.upserts = upserts_.load();
+  usage.deletes = deletes_.load();
+  usage.searches = searches_.load();
+  usage.gets = gets_.load();
+  return usage;
+}
+
+Status ClusterCatalog::FlushAll(size_t* flushed) {
+  return local_->FlushAll(flushed);
+}
+
+}  // namespace aster::cluster

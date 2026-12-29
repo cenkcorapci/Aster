@@ -4,7 +4,7 @@ Rust client for the [Aster](https://github.com/cenkcorapci/Aster) vector databas
 
 ```toml
 [dependencies]
-aster-client = "1.7"
+aster-client = "1.8"
 ```
 
 ```rust
@@ -32,7 +32,7 @@ dependencies. Rust's standard library has no TLS, so `https://` URLs need a
 feature, which does bring in rustls:
 
 ```toml
-aster-client = { version = "1.7", features = ["tls"] }
+aster-client = { version = "1.8", features = ["tls"] }
 ```
 
 ## More ways to search
@@ -97,6 +97,20 @@ The settings and their limits are in the
 [client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
 Changing a collection needs server 1.6.0 or newer; indexes, encodings, several vectors,
 `like`, `offset` and `min_score` need 1.7.0.
+
+## Clusters
+
+In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
+newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
+changed while it is in use:
+
+```rust
+let settings = Settings::new().replication_factor(3).read_consistency(Consistency::One);
+let products = aster.create_collection("products", 384).settings(settings).send()?;
+products.configure(Settings::new().replication_factor(2)).send()?;
+products.with_consistency(Consistency::Quorum).get("sku-1").send()?; // for one request
+let nodes = aster.cluster().send()?.nodes; // and their state
+```
 
 ## API key and errors
 

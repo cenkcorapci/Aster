@@ -88,6 +88,19 @@ The settings and their limits are in the
 Changing a collection needs server 1.6.0 or newer; indexes, encodings, several vectors,
 `like`, `offset` and `min_score` need 1.7.0.
 
+## Clusters
+
+In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
+newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
+changed while it is in use:
+
+```python
+products = client.new_collection("products").dimension(384).replication(3, read="one").create()
+products.configure(replication_factor=2, write_consistency="all")
+products.with_consistency("quorum").get("sku-1")  # for one request
+client.cluster()                                  # the nodes and their state
+```
+
 ## API key and errors
 
 Pass a key with `.api_key("...")` on the builder. Failures are `AsterError`, with `NotFoundError` and `AsterConnectionError` as special cases.

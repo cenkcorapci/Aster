@@ -64,6 +64,20 @@ object Encoding {
   case object Unknown extends Encoding
 }
 
+/** How many replicas in a cluster a request waits for (server 1.8.0 or newer). */
+sealed trait Consistency extends Product with Serializable
+object Consistency {
+
+  /** The fastest. A read may miss a write that has just been made. */
+  case object One extends Consistency
+
+  /** More than half. Reads see all earlier writes if both use it. The default. */
+  case object Quorum extends Consistency
+
+  /** Every replica: fails while one of them is down. */
+  case object All extends Consistency
+}
+
 /** How a search over several named vectors combines their scores. */
 sealed trait Fusion extends Product with Serializable
 object Fusion {
@@ -260,8 +274,22 @@ final case class Settings(
     index: Option[Index] = None,
     encoding: Option[Encoding] = None,
     ivfLists: Option[Int] = None,
-    ivfProbes: Option[Int] = None
+    ivfProbes: Option[Int] = None,
+    replicationFactor: Option[Int] = None,
+    writeConsistency: Option[Consistency] = None,
+    readConsistency: Option[Consistency] = None
 ) {
+
+  /** How many nodes of a cluster have a copy (server 1.8.0 or newer). Default
+    * that of the server, normally 3. A change moves the data in the background.
+    */
+  def withReplicationFactor(copies: Int): Settings = copy(replicationFactor = Some(copies))
+
+  /** How many copies in a cluster a write waits for. Default `Quorum`. */
+  def withWriteConsistency(level: Consistency): Settings = copy(writeConsistency = Some(level))
+
+  /** How many copies a read or a search asks. Default `Quorum`. */
+  def withReadConsistency(level: Consistency): Settings = copy(readConsistency = Some(level))
 
   /** Default `Hnsw`. Fixed once the collection exists. Named vectors have their
     * own. Server 1.7.0 or newer.
@@ -343,6 +371,8 @@ object Settings {
   *
   * @param dimension with named vectors, the total
   * @param vectors the named vectors; empty if documents have a single vector
+  * @param replicas the nodes that have a copy; empty without a cluster
+  * @param moving whether copies are being moved to other nodes
   */
 final case class CollectionInfo(
     name: String,
@@ -351,7 +381,9 @@ final case class CollectionInfo(
     settings: Settings,
     index: Index = Index.Hnsw,
     encoding: Encoding = Encoding.Float32,
-    vectors: Map[String, VectorSettings] = Map.empty
+    vectors: Map[String, VectorSettings] = Map.empty,
+    replicas: Seq[String] = Nil,
+    moving: Boolean = false
 )
 
 object CollectionInfo {
@@ -377,6 +409,25 @@ final case class CollectionStats(
     compactionBacklog: Long,
     mergePending: Boolean
 )
+
+/** A node of a cluster, as the node that was asked sees it.
+  *
+  * @param ready whether it takes requests
+  * @param error what is wrong, or empty
+  */
+final case class ClusterNode(
+    id: String,
+    address: String,
+    up: Boolean,
+    ready: Boolean,
+    error: String
+)
+
+/** The state of a cluster. A single server is not `enabled` and has no nodes.
+  *
+  * @param nodeId the node that answered
+  */
+final case class Cluster(enabled: Boolean, nodeId: String, nodes: Seq[ClusterNode])
 
 /** Totals of a server. The operations are counted since it started. */
 final case class Usage(

@@ -382,3 +382,42 @@ func TestAPIKey(t *testing.T) {
 	must(t, err)
 	must(t, col.Drop(ctx))
 }
+
+func TestCluster(t *testing.T) {
+	url := os.Getenv("ASTER_CLUSTER_URL")
+	if url == "" {
+		t.Skip("ASTER_CLUSTER_URL not set")
+	}
+	client := aster.New(url, aster.WithAPIKey(os.Getenv("ASTER_AUTH_KEY")))
+	cluster, err := client.Cluster(ctx)
+	must(t, err)
+	if !cluster.Enabled || cluster.NodeID != "n1" || len(cluster.Nodes) != 3 || cluster.Nodes[2].ID != "n3" {
+		t.Fatalf("unexpected %+v", cluster)
+	}
+	col, err := client.CreateCollection(ctx, "go-cluster", 2, aster.L2, aster.ReplicationFactor(2),
+		aster.WriteConsistency(aster.ConsistencyAll), aster.ReadConsistency(aster.ConsistencyOne))
+	must(t, err)
+	defer func() { must(t, col.Drop(ctx)) }()
+	info, err := col.Info(ctx)
+	must(t, err)
+	if info.ReplicationFactor != 2 || len(*info.Replicas) != 2 || info.WriteConsistency != "all" || info.ReadConsistency != "one" {
+		t.Fatalf("unexpected %+v", info)
+	}
+	careful := col.WithConsistency(aster.ConsistencyAll)
+	must(t, careful.Upsert(ctx, aster.Doc("a", 1, 0)))
+	must(t, careful.UpsertBatch(ctx, []aster.Document{aster.Doc("b", 0, 1)}))
+	wantHits(t, careful.Query(1, 0), "a", "b")
+	must(t, careful.Delete(ctx, "b"))
+	if _, err := careful.Get(ctx, "b"); !aster.IsNotFound(err) {
+		t.Fatalf("want 404, got %v", err)
+	}
+	info, err = col.Configure(ctx, aster.ReplicationFactor(3), aster.ReadConsistency(aster.ConsistencyQuorum))
+	must(t, err)
+	if info.ReplicationFactor != 3 || info.ReadConsistency != "quorum" {
+		t.Fatalf("unexpected %+v", info)
+	}
+	var e *aster.Error
+	if _, err := col.WithConsistency("most").Get(ctx, "a"); !errors.As(err, &e) || e.Status != 400 {
+		t.Fatalf("want 400, got %v", err)
+	}
+}

@@ -42,6 +42,9 @@ export type Encoding = "float32" | "float16" | "int8" | "binary" | "bits";
  */
 export type Fusion = "rank" | "score";
 
+/** How many replicas in a cluster a request waits for. */
+export type Consistency = "one" | "quorum" | "all";
+
 /** A pure function from a value to a changed copy. */
 export type Change<T> = (value: T) => T;
 
@@ -120,6 +123,12 @@ interface SharedSettings extends GraphAndListSettings {
   readonly maxQps?: number;
   /** Size of the vectors: count x dimension x 4 bytes. */
   readonly storageQuotaBytes?: number;
+  /** In a cluster: how many nodes have a copy. Default that of the server, normally 3. */
+  readonly replicationFactor?: number;
+  /** In a cluster: how many copies a write waits for. Default `quorum`. */
+  readonly writeConsistency?: Consistency;
+  /** In a cluster: how many copies a read or a search asks. Default `quorum`. */
+  readonly readConsistency?: Consistency;
 }
 
 /** Settings of a collection. Limits default to 0, which means unlimited. */
@@ -162,6 +171,29 @@ export interface CollectionInfo extends Settings {
   readonly metric: Metric;
   /** The named vectors, if the collection has them. */
   readonly vectors?: Readonly<Record<string, VectorConfig>>;
+  /** In a cluster: the nodes that have a copy. */
+  readonly replicas?: readonly string[];
+  /** In a cluster: whether copies are being moved to other nodes. */
+  readonly moving?: boolean;
+}
+
+/** A node of a cluster, as the node that was asked sees it. */
+export interface ClusterNode {
+  readonly id: string;
+  readonly address: string;
+  readonly up: boolean;
+  /** Whether it takes requests. */
+  readonly ready: boolean;
+  /** What is wrong, if anything. */
+  readonly error?: string;
+}
+
+/** The state of a cluster. A single server is not `enabled` and has no nodes. */
+export interface Cluster {
+  readonly enabled: boolean;
+  /** The node that answered. */
+  readonly nodeId?: string;
+  readonly nodes: readonly ClusterNode[];
 }
 
 /** Aster Cloud reports only `vectors` and `segments`; the others are then 0. */
@@ -229,6 +261,12 @@ interface CreateCollection {
 /** A handle to one collection. Its functions can be passed around freely. */
 export interface Collection {
   readonly name: string;
+  /**
+   * The same collection, whose reads, writes and searches wait for this many
+   * replicas (server 1.8.0 or newer): `products.withConsistency("all").get("sku-1")`.
+   * Without it, that is up to the settings of the collection.
+   */
+  readonly withConsistency: (level: Consistency) => Collection;
   /** Inserts or replaces one document. */
   readonly upsert: (document: Document) => Promise<void>;
   /**
@@ -277,6 +315,8 @@ export interface Aster {
   readonly createCollection: CreateCollection;
   readonly listCollections: () => Promise<readonly CollectionInfo[]>;
   readonly usage: () => Promise<Usage>;
+  /** The nodes of the cluster and their state (server 1.8.0 or newer). */
+  readonly cluster: () => Promise<Cluster>;
   /** Flushes every collection, for example before a shutdown. Resolves to how many. */
   readonly flushAll: () => Promise<number>;
   /** A handle; performs no I/O. */
@@ -382,8 +422,8 @@ export const efSearch =
   <T extends { readonly efSearch?: number }>(value: T): T => ({ ...value, efSearch: ef });
 
 const setting =
-  (key: keyof SharedSettings) =>
-  (value: number): SettingChange =>
+  <K extends keyof SharedSettings>(key: K) =>
+  (value: NonNullable<SharedSettings[K]>): SettingChange =>
   <T extends SharedSettings>(settings: T): T => ({ ...settings, [key]: value });
 
 /** How vectors are searched, for `createCollection`. Default `hnsw`. */
@@ -411,6 +451,12 @@ export const memoryBudgetBytes = setting("memoryBudgetBytes");
 export const maxQps = setting("maxQps");
 /** Largest size of the vectors, count x dimension x 4 bytes; 0 is unlimited. */
 export const storageQuotaBytes = setting("storageQuotaBytes");
+/** In a cluster: how many nodes have a copy. A change moves the data in the background. */
+export const replicationFactor = setting("replicationFactor");
+/** In a cluster: how many copies a write waits for. */
+export const writeConsistency = setting("writeConsistency");
+/** In a cluster: how many copies a read or a search asks. */
+export const readConsistency = setting("readConsistency");
 
 // What a collection and a named vector have in common.
 const encodeConfig = (config: Omit<VectorConfig, "dimension">) => ({
@@ -430,6 +476,9 @@ const encodeSettings = (settings: Settings | NamedSettings) => ({
   memory_budget_bytes: settings.memoryBudgetBytes,
   max_qps: settings.maxQps,
   storage_quota_bytes: settings.storageQuotaBytes,
+  replication_factor: settings.replicationFactor,
+  write_consistency: settings.writeConsistency,
+  read_consistency: settings.readConsistency,
 });
 
 const withoutUndefined = <T extends object>(value: T): T =>
@@ -458,6 +507,11 @@ const decodeInfo = (json: any): CollectionInfo =>
     memoryBudgetBytes: json.memory_budget_bytes,
     maxQps: json.max_qps,
     storageQuotaBytes: json.storage_quota_bytes,
+    replicationFactor: json.replication_factor,
+    writeConsistency: json.write_consistency,
+    readConsistency: json.read_consistency,
+    replicas: json.replicas,
+    moving: json.moving,
   });
 
 type Send = (method: string, path: string, body?: unknown) => Promise<any>;
@@ -520,16 +574,18 @@ const encodeSearch = ({ topK = 10, efSearch, minScore, tags, ...rest }: AnySearc
   tags: tags.length ? tags : undefined,
 });
 
-const collectionOf = (send: Send, name: string): Collection => {
+const collectionOf = (send: Send, name: string, level?: Consistency): Collection => {
   const path = `/v1/collections/${encodeURIComponent(name)}`;
-  const doc = (id: string) => `${path}/docs/${encodeURIComponent(id)}`;
+  const query = level ? `?consistency=${encodeURIComponent(level)}` : "";
+  const doc = (id: string) => `${path}/docs/${encodeURIComponent(id)}${query}`;
   return Object.freeze({
     name,
+    withConsistency: (other: Consistency) => collectionOf(send, name, other),
     upsert: async (document: Document) => {
       await send("PUT", doc(document.id), encode(document));
     },
     upsertAll: async (documents: Iterable<Document>) => {
-      await send("POST", `${path}/docs`, { docs: Array.from(documents, encode) });
+      await send("POST", `${path}/docs${query}`, { docs: Array.from(documents, encode) });
     },
     get: (id: string) =>
       send("GET", doc(id)).then((json) => ({ vector: [], ...json }), missingAsUndefined),
@@ -538,7 +594,7 @@ const collectionOf = (send: Send, name: string): Collection => {
     },
     search: async (target: Vector | NamedVectors | Like, ...options: Change<any>[]) => {
       const search = applyAll<AnySearch>(startSearch(target), options);
-      const { hits } = await send("POST", `${path}/search`, encodeSearch(search));
+      const { hits } = await send("POST", `${path}/search${query}`, encodeSearch(search));
       return hits;
     },
     info: async () => decodeInfo(await send("GET", path)),
@@ -599,6 +655,10 @@ export const connect = (url: string, config: Config = {}): Aster => {
         "/v1/usage",
       );
       return { collections, vectors: vectors_estimate, upserts, deletes, searches, gets };
+    },
+    cluster: async () => {
+      const { enabled, node_id: nodeId, nodes = [] } = await send("GET", "/v1/cluster");
+      return withoutUndefined({ enabled, nodeId, nodes });
     },
     flushAll: async () => (await send("POST", "/v1/admin/drain")).collections_flushed,
     collection,

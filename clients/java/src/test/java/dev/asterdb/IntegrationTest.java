@@ -359,4 +359,46 @@ class IntegrationTest {
     builder.apiKey(System.getenv("ASTER_AUTH_KEY"));
     builder.build().newCollection("java-auth").dimension(1).create().drop();
   }
+
+  @Test
+  @EnabledIfEnvironmentVariable(named = "ASTER_CLUSTER_URL", matches = ".+")
+  void cluster() {
+    AsterClient client =
+        AsterClient.builder()
+            .url(System.getenv("ASTER_CLUSTER_URL"))
+            .apiKey(System.getenv("ASTER_AUTH_KEY"))
+            .build();
+    Cluster cluster = client.cluster();
+    assertTrue(cluster.enabled());
+    assertEquals("n1", cluster.nodeId());
+    assertEquals(List.of("n1", "n2", "n3"), cluster.nodes().stream().map(Cluster.Node::id).toList());
+    Collection col =
+        client
+            .newCollection("java-cluster")
+            .dimension(2)
+            .metric(Metric.L2)
+            .replicationFactor(2)
+            .writeConsistency(Consistency.ALL)
+            .readConsistency(Consistency.ONE)
+            .create();
+    try {
+      CollectionInfo info = col.info();
+      assertEquals(2, info.replicationFactor());
+      assertEquals(2, info.replicas().size());
+      assertEquals(Consistency.ALL, info.writeConsistency());
+      assertEquals(Consistency.ONE, info.readConsistency());
+      Collection careful = col.withConsistency(Consistency.ALL);
+      careful.upsert(Document.builder("a").vector(1, 0).build());
+      careful.upsertBatch(List.of(Document.builder("b").vector(0, 1).build()));
+      assertEquals(List.of("a", "b"), ids(careful.query(1, 0).run()));
+      careful.delete("b");
+      assertTrue(careful.get("b").isEmpty());
+      info = col.configure().replicationFactor(3).readConsistency(Consistency.QUORUM).apply();
+      assertEquals(3, info.replicationFactor());
+      assertEquals(Consistency.QUORUM, info.readConsistency());
+    } finally {
+      col.drop();
+    }
+    assertEquals(new Cluster(false, "", List.of()), aster.cluster());
+  }
 }

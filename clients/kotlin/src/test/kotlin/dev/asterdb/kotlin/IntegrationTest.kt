@@ -261,4 +261,36 @@ class IntegrationTest {
             .createCollection("kotlin-auth", dimension = 1)
             .drop()
     }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "ASTER_CLUSTER_URL", matches = ".+")
+    fun cluster() = runBlocking {
+        val client =
+            Aster(System.getenv("ASTER_CLUSTER_URL")) { apiKey = System.getenv("ASTER_AUTH_KEY") }
+        assertEquals(listOf("n1", "n2", "n3"), client.cluster().nodes().map { it.id() })
+        val col =
+            client.createCollection("kotlin-cluster", dimension = 2, metric = Metric.L2) {
+                replicationFactor = 2
+                writeConsistency = Consistency.ALL
+                readConsistency = Consistency.ONE
+            }
+        try {
+            val info = col.info()
+            assertEquals(listOf(2, 2), listOf(info.replicationFactor(), info.replicas().size))
+            assertEquals(Consistency.ALL, info.writeConsistency())
+            assertEquals(Consistency.ONE, info.readConsistency())
+            val careful = col.withConsistency(Consistency.ALL)
+            careful.upsert("a", floatArrayOf(1f, 0f))
+            assertEquals("a", careful.search(floatArrayOf(1f, 0f)).single().id)
+            assertEquals("a", careful.get("a")?.id)
+            val changed = col.configure {
+                replicationFactor = 3
+                readConsistency = Consistency.QUORUM
+            }
+            assertEquals(3, changed.replicationFactor())
+            assertEquals(Consistency.QUORUM, changed.readConsistency())
+        } finally {
+            col.drop()
+        }
+    }
 }

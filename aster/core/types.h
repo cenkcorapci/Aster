@@ -92,6 +92,8 @@ struct SearchHit {
   // Searches over several vector fields only: the row's score in each searched
   // field that it has a vector in.
   std::vector<FieldScore> field_scores = {};
+  // The version of the row that was scored.
+  RowStamp stamp = {};
 };
 
 // How a search over several vector fields ranks rows. Every candidate is
@@ -125,6 +127,8 @@ struct SearchRequest {
   std::vector<FieldQuery> fields;
   Fusion fusion = Fusion::kRank;
   RowId like;
+  // A row to leave out. `like` is left out anyway.
+  RowId exclude;
   // Same as ef_search for IVF indexes: how many lists to read. 0 = default.
   uint32_t probes = 0;
   // Leaves out this many of the best hits.

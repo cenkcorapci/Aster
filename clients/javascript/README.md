@@ -91,6 +91,20 @@ The settings and their limits are in the
 Changing a collection needs server 1.6.0 or newer; indexes, encodings, several vectors,
 `like`, `offset` and `minScore` need 1.7.0.
 
+## Clusters
+
+In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
+newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
+changed while it is in use:
+
+```ts
+const products = await aster.createCollection(
+  "products", 384, "cosine", replicationFactor(3), readConsistency("one"));
+await products.configure(replicationFactor(2), writeConsistency("all"));
+await products.withConsistency("quorum").get("sku-1"); // for one request
+const { nodes } = await aster.cluster(); // and their state
+```
+
 ## API key and errors
 
 Pass a key with `connect(url, { apiKey })`. Failures are a rejection with `AsterError`, which has the HTTP `status`; network failures reject as `fetch` does.

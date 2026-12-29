@@ -16,6 +16,7 @@ the same:
 | configure | Change limits and the search default while the collection is in use |
 | flush, compact, drop | Seal recent writes; merge segments; delete the collection |
 | usage, flush all | Totals of the server; flush every collection |
+| cluster | The nodes of a [cluster](../cluster.md) and their state (server 1.8.0 or newer) |
 
 [Configuration and management](#configuration-and-management) explains the settings.
 
@@ -204,7 +205,7 @@ do not fit, such as `weights` in a search near a single unnamed vector.
 
 ```toml
 [dependencies]
-aster-client = "1.7"
+aster-client = "1.8"
 ```
 
 ```rust
@@ -232,7 +233,7 @@ dependencies. Rust's standard library has no TLS, so `https://` URLs need a
 feature, which does bring in rustls:
 
 ```toml
-aster-client = { version = "1.7", features = ["tls"] }
+aster-client = { version = "1.8", features = ["tls"] }
 ```
 
 Configure and manage:
@@ -369,7 +370,7 @@ Java 17 or newer.
 <dependency>
   <groupId>dev.asterdb</groupId>
   <artifactId>aster-client</artifactId>
-  <version>1.7.1</version>
+  <version>1.8.0</version>
 </dependency>
 ```
 
@@ -446,7 +447,7 @@ shop.like("sku-1").fields("image").run();
 JVM 17 or newer, Kotlin 2.1 or newer.
 
 ```kotlin
-implementation("dev.asterdb:aster-client-kotlin:1.7.1")
+implementation("dev.asterdb:aster-client-kotlin:1.8.0")
 ```
 
 ```kotlin
@@ -535,9 +536,9 @@ shop.searchLike("sku-1") { fields("image") }
 For Scala 2.13 and 3. Pick the module for your effect:
 
 ```scala
-libraryDependencies += "dev.asterdb" %% "aster-client-scala" % "1.7.1" // Future
-libraryDependencies += "dev.asterdb" %% "aster-client-cats" % "1.7.1"  // cats-effect
-libraryDependencies += "dev.asterdb" %% "aster-client-zio" % "1.7.1"   // ZIO
+libraryDependencies += "dev.asterdb" %% "aster-client-scala" % "1.8.0" // Future
+libraryDependencies += "dev.asterdb" %% "aster-client-cats" % "1.8.0"  // cats-effect
+libraryDependencies += "dev.asterdb" %% "aster-client-zio" % "1.8.0"   // ZIO
 ```
 
 ```scala
@@ -618,7 +619,7 @@ use CMake:
 ```cmake
 include(FetchContent)
 FetchContent_Declare(aster GIT_REPOSITORY https://github.com/cenkcorapci/Aster
-                     GIT_TAG v1.7.1 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
+                     GIT_TAG v1.8.0 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
 FetchContent_MakeAvailable(aster)
 target_link_libraries(app PRIVATE aster::client)
 ```
@@ -720,6 +721,9 @@ each language's style.
 | `memory_budget_bytes` | 0 | Most memory for writes that are not on disk yet | yes |
 | `max_qps` | 0 | Most searches per second | yes |
 | `storage_quota_bytes` | 0 | Largest size of the vectors: count × dimension × 4 bytes | yes |
+| `replication_factor` | the server's, normally 3 | [In a cluster](#clusters): how many nodes have a copy | yes |
+| `write_consistency` | `quorum` | In a cluster: how many copies a write waits for | yes |
+| `read_consistency` | `quorum` | In a cluster: how many copies a read or a search asks | yes |
 
 - A limit of 0 means unlimited. A request over a limit fails with HTTP status 429.
 - `configure` needs server 1.6.0 or newer. It takes effect at once, survives a
@@ -732,6 +736,42 @@ each language's style.
   merges segments on its own, so this is rarely needed.
 - Settings of the whole server, such as the write-ahead log and the automatic
   merges, are in its [configuration file](../server-config.md) and need a restart.
+
+## Clusters
+
+In a [cluster](../cluster.md) (client and server 1.8.0 or newer), each collection has its own
+replication factor and consistency levels. Set them when you create it, or later with
+`configure`; a new replication factor moves the data in the background. For single requests, take
+a handle with another level: everything done with it waits for that many copies.
+
+| Language | Create a collection on 3 nodes | Another level for one request |
+| --- | --- | --- |
+| Python | `.replication(3, write="quorum", read="one")` | `products.with_consistency("all").get("sku-1")` |
+| JavaScript | `replicationFactor(3), writeConsistency("quorum"), readConsistency("one")` | `products.withConsistency("all").get("sku-1")` |
+| Rust | `Settings::new().replication_factor(3).read_consistency(Consistency::One)` | `products.with_consistency(Consistency::All).get("sku-1")` |
+| Go | `aster.ReplicationFactor(3), aster.ReadConsistency(aster.ConsistencyOne)` | `products.WithConsistency(aster.ConsistencyAll).Get(ctx, "sku-1")` |
+| Java | `.replicationFactor(3).readConsistency(Consistency.ONE)` | `products.withConsistency(Consistency.ALL).get("sku-1")` |
+| Kotlin | `{ replicationFactor = 3; readConsistency = Consistency.ONE }` | `products.withConsistency(Consistency.ALL).get("sku-1")` |
+| Scala | `Settings().withReplicationFactor(3).withReadConsistency(Consistency.One)` | `products.withConsistency(Consistency.All).get("sku-1")` |
+| C++ | `.ReplicationFactor(3).ReadConsistency("one")` | `products.WithConsistency("all").Get("sku-1")` |
+
+For example, in Python:
+
+```python
+products = (
+    client.new_collection("products")
+    .dimension(384)
+    .replication(3, write="quorum", read="one")
+    .create()
+)
+products.configure(read_consistency="quorum")          # later, for everybody
+products.with_consistency("one").query(vector).run()   # only here
+client.cluster()["nodes"]                              # who is up
+```
+
+[Which levels to choose](../cluster.md#which-levels-to-choose) compares them. A request that not
+enough copies answer fails with status 503. A single server takes the levels without effect and
+refuses a replication factor above 1.
 
 ## Thrift
 

@@ -105,6 +105,44 @@ wal_sync = "nope"
             std::string::npos);
 }
 
+TEST(TomlConfigLoader, ReadsCluster) {
+  const auto config = LoadTomlConfigText("c", R"(
+[cluster]
+node_id = "n1"
+nodes = [
+  "n1=10.0.0.1:7946",  # this one, a = [
+  "n2=10.0.0.2:7946",
+]
+leaving = []
+host = "0.0.0.0"
+replication_factor = 2
+write_consistency = "all"
+read_consistency = "one"
+request_timeout_ms = 5000
+repair_interval_seconds = 60
+)");
+  ASSERT_TRUE(config.ok()) << config.status().message();
+  const TomlClusterConfig& cluster = config.value().cluster;
+  EXPECT_EQ(cluster.node_id, "n1");
+  ASSERT_EQ(cluster.nodes->size(), 2u);
+  EXPECT_EQ(cluster.nodes->at(1), "n2=10.0.0.2:7946");
+  EXPECT_TRUE(cluster.leaving->empty());
+  EXPECT_EQ(cluster.replication_factor, 2u);
+  EXPECT_EQ(cluster.write_consistency, Consistency::kAll);
+  EXPECT_EQ(cluster.read_consistency, Consistency::kOne);
+  EXPECT_EQ(cluster.repair_interval_seconds, 60u);
+  for (const char* bad :
+       {"nodes = \"a\"", "nodes = [\"a\"", "nodes = [a]", "nodes = [\"a\" \"b\"]",
+        "nodes = [,\"a\"]", "write_consistency = \"two\"",
+        "replication_factor = 0", "replication_factor = 65",
+        "request_timeout_ms = 60001", "x = 1", "node_id = \"\"",
+        "node_id = \"a\"\nnode_id = \"b\""}) {
+    EXPECT_FALSE(
+        LoadTomlConfigText("c", std::string("[cluster]\n") + bad).ok())
+        << bad;
+  }
+}
+
 }  // namespace
 }  // namespace cli
 }  // namespace aster

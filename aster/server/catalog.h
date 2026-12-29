@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -13,96 +14,11 @@
 #include "aster/core/status.h"
 #include "aster/core/types.h"
 #include "aster/db/db.h"
+#include "aster/server/collection_store.h"
 
 namespace aster {
 
 class S3Storage;
-
-// One of a collection's named vectors. Settings that are 0 are those of the
-// collection, or else the Db's defaults.
-struct VectorInfo {
-  std::string name;
-  uint32_t dimension = 0;
-  Metric metric = Metric::kCosine;
-  VectorEncoding encoding = VectorEncoding::kFloat32;
-  IndexKind index = IndexKind::kHnsw;
-  uint32_t hnsw_m = 0;
-  uint32_t hnsw_ef_construction = 0;
-  uint32_t hnsw_ef_search_default = 0;
-  uint32_t ivf_lists = 0;
-  uint32_t ivf_probes = 0;
-};
-
-struct CollectionInfo {
-  std::string name;
-  // 0 = not configured yet. With named vectors: all of theirs together.
-  uint32_t dimension = 0;
-  Metric metric = Metric::kCosine;
-  VectorEncoding encoding = VectorEncoding::kFloat32;
-  IndexKind index = IndexKind::kHnsw;
-  uint32_t ivf_lists = 0;   // 0 = by the number of vectors
-  uint32_t ivf_probes = 0;  // 0 = a tenth of the lists, at least 8
-  // Not empty: documents have these named vectors, and metric, encoding and
-  // index above do not count.
-  std::vector<VectorInfo> vectors;
-  StorageMode storage_mode = StorageMode::kHot;
-  ResourceLimits resource_limits{};
-#if ASTER_ENABLE_HNSW
-  // 0 = Db default (m=16, ef_construction=128, ef_search_default=64).
-  uint32_t hnsw_m = 0;
-  uint32_t hnsw_ef_construction = 0;
-  uint32_t hnsw_ef_search_default = 0;
-#endif
-};
-
-// Settings that can change while a collection is in use. Unset fields keep
-// their value.
-struct CollectionChanges {
-  std::optional<uint64_t> max_vectors;
-  std::optional<size_t> memory_budget_bytes;
-  std::optional<uint32_t> max_qps;
-  std::optional<uint64_t> storage_quota_bytes;
-  std::optional<IsolationLevel> isolation;
-#if ASTER_ENABLE_HNSW
-  std::optional<uint32_t> hnsw_ef_search_default;
-#endif
-  std::optional<uint32_t> ivf_probes;
-
-  void ApplyTo(CollectionInfo* info) const;
-};
-
-struct UsageStats {
-  uint64_t upserts = 0;
-  uint64_t deletes = 0;
-  uint64_t searches = 0;
-  uint64_t gets = 0;
-  size_t collections = 0;
-  size_t vectors_estimate = 0;
-  size_t segments = 0;
-  size_t memtable_rows = 0;
-  // Segments above compaction_tier_threshold, summed across collections.
-  size_t compaction_backlog = 0;
-};
-
-// Per-collection statistics (GET /v1/collections/{name}/stats).
-struct CollectionStats {
-  uint32_t dimension = 0;
-  Metric metric = Metric::kCosine;  // see CollectionInfo
-  std::vector<VectorInfo> vectors;
-  size_t vectors_estimate = 0;
-  size_t segments = 0;
-  size_t memtable_rows = 0;
-  size_t write_memory_bytes = 0;
-  size_t compaction_backlog = 0;
-  // Segments will be merged once writes pause.
-  bool idle_merge_pending = false;
-};
-
-// Optional breakdown returned by Catalog::Flush (memtable seal vs HNSW build).
-struct CatalogFlushStats {
-  double memtable_flush_seconds = 0.0;
-  double index_build_seconds = 0.0;
-};
 
 // Multi-collection facade over aster::Db for the single-node SaaS kernel.
 // Layout under data_dir:
@@ -123,7 +39,7 @@ struct CatalogFlushStats {
 //
 // Db instances are shared_ptr so search/get can run without holding mu_
 // for the whole call (DropCollection cannot free a Db still in use).
-class Catalog {
+class Catalog : public CollectionStore {
  public:
   static constexpr uint32_t kMaxDimension = 8192;
 
@@ -134,6 +50,9 @@ class Catalog {
     size_t compaction_tier_threshold = 4;
     size_t max_segments_before_compact = 8;
     uint64_t idle_compaction_ms = 5000;  // 0 = off; see Db::Options
+    // See Db::Options; asked with the name of the collection.
+    std::function<Timestamp(const std::string& collection)>
+        purge_tombstones_before;
     // Shared object store for WARM/COLD collections (optional; required when
     // any collection uses a non-HOT storage mode).
     std::shared_ptr<S3Storage> object_store;
@@ -141,7 +60,7 @@ class Catalog {
 
   // Fails while another process has the same data_dir open.
   static Result<std::unique_ptr<Catalog>> Open(Options options);
-  ~Catalog();
+  ~Catalog() override;
 
   static std::string MetricToString(Metric m);
   static Result<Metric> MetricFromString(const std::string& s);
@@ -151,24 +70,49 @@ class Catalog {
   // "hnsw", "ivf" or "flat".
   static std::string IndexToString(IndexKind k);
   static Result<IndexKind> IndexFromString(const std::string& s);
+  // "one", "quorum" or "all".
+  static std::string ConsistencyToString(Consistency c);
+  static Result<Consistency> ConsistencyFromString(const std::string& s);
   // Fills in total dimension and the encodings that follow from metrics.
   static Status CheckVectors(CollectionInfo* info);
+  static Status ValidateName(const std::string& name);
+  // What the vectors of a checked collection are.
+  static Result<VectorSchema> SchemaFor(const CollectionInfo& info);
+  // The line of a collection in the CATALOG file.
+  static std::string ToLine(const CollectionInfo& info);
+  static Result<CollectionInfo> FromLine(const std::string& line);
 
   // Lifecycle phase 1: durable placeholder (not searchable/writeable yet).
-  Status CreateCollectionCreated(const std::string& name);
+  Status CreateCollectionCreated(const std::string& name) override;
   // Lifecycle phase 2: provides vector config and opens the underlying Db.
-  Status ConfigureCollection(const CollectionInfo& info);
+  Status ConfigureCollection(const CollectionInfo& info) override;
 
   // Backwards compatible: single-call create+configure (used by HTTP API).
-  Status CreateCollection(const CollectionInfo& info);
+  Status CreateCollection(const CollectionInfo& info) override;
   // Applies the changes to the running collection and persists them. Returns
   // the new configuration.
   Result<CollectionInfo> UpdateCollection(const std::string& name,
-                                          const CollectionChanges& changes);
+                                          const CollectionChanges& changes) override;
   // Removes the collection from the catalog and deletes data_dir/<name>/.
-  Status DropCollection(const std::string& name);
-  std::vector<CollectionInfo> ListCollections() const;
+  Status DropCollection(const std::string& name) override;
+  std::vector<CollectionInfo> ListCollections() const override;
+  Result<CollectionInfo> Describe(const std::string& name) const override;
   std::optional<CollectionInfo> GetCollection(const std::string& name) const;
+
+  // CollectionStore. A single copy meets every consistency level.
+  Status Write(const std::string& collection, std::vector<Row> rows,
+               const WriteOptions& options) override;
+  Status Remove(const std::string& collection, const RowId& id,
+                Timestamp timestamp, const WriteOptions& options) override;
+  Result<std::optional<Row>> Read(
+      const std::string& collection, const RowId& id,
+      std::optional<Consistency> consistency) const override;
+  Result<std::vector<SearchHit>> Find(
+      const std::string& collection, const SearchRequest& request,
+      std::optional<Consistency> consistency) const override;
+  Status FlushAll(size_t* flushed) override;
+  Result<CollectionStats> Statistics(
+      const std::string& collection) const override;
 
   Status Upsert(const std::string& collection, Row row);
   // One WAL write for all rows; see Db::UpsertBatch for partial failures.
@@ -180,15 +124,18 @@ class Catalog {
   Result<std::vector<SearchHit>> Search(const std::string& collection,
                                         const SearchRequest& request) const;
   Status Flush(const std::string& collection,
-               CatalogFlushStats* stats = nullptr);
-  Status Compact(const std::string& collection);
+               CatalogFlushStats* stats = nullptr) override;
+  Status Compact(const std::string& collection) override;
 
   // What the vectors of a collection are. Keeps the collection's Db open:
   // do not hold on to it.
   Result<std::shared_ptr<const VectorSchema>> Schema(
-      const std::string& collection) const;
+      const std::string& collection) const override;
+  // For replication; see the methods of Db with these names. The caller must
+  // not keep the Db.
+  Result<std::shared_ptr<Db>> Open(const std::string& collection) const;
 
-  UsageStats Usage() const;
+  UsageStats Usage() const override;
   // nullopt when the collection does not exist or is not yet configured.
   std::optional<CollectionStats> Stats(const std::string& collection) const;
 
@@ -205,7 +152,6 @@ class Catalog {
   static void ApplySearchDefaults(const CollectionInfo& info, Db& db);
   Status PersistCatalog() const;
   Result<std::shared_ptr<Db>> LookupDb(const std::string& name) const;
-  static Status ValidateName(const std::string& name);
   std::string CollectionDir(const std::string& name) const;
 
   Options options_;

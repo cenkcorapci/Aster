@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <random>
 #include <sstream>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -1345,6 +1346,51 @@ TEST(HttpServer, ListenRejectsBadHost) {
   hop.port = 0;
   HttpServer server(hop, handler);
   EXPECT_FALSE(server.Listen().ok());
+}
+
+
+TEST(ApiHandler, ASingleServerSaysThatItIsNoCluster) {
+  const auto dir = std::filesystem::path(::testing::TempDir()) / "no_cluster";
+  std::filesystem::remove_all(dir);
+  Catalog::Options options;
+  options.data_dir = dir.string();
+  auto catalog = Catalog::Open(options);
+  ASSERT_TRUE(catalog.ok());
+  ApiHandler handler(catalog.value().get());
+  const auto call = [&](const std::string& method, const std::string& path,
+                        const std::string& body = "",
+                        const std::string& query = "") {
+    HttpRequest request;
+    request.method = method;
+    request.path = path;
+    request.query = query;
+    request.body = body;
+    return handler.Handle(request);
+  };
+  EXPECT_EQ(call("GET", "/ready").status, 200);
+  EXPECT_NE(call("GET", "/v1/cluster").body.find("\"enabled\":false"),
+            std::string::npos);
+  const auto refused = call("PUT", "/v1/collections/c",
+                            R"({"dimension":1,"replication_factor":2})");
+  EXPECT_EQ(refused.status, 400);
+  EXPECT_NE(refused.body.find("cluster"), std::string::npos) << refused.body;
+  EXPECT_EQ(call("PUT", "/v1/collections/c",
+                 R"({"dimension":1,"replication_factor":1,)"
+                 R"("write_consistency":"all"})")
+                .status,
+            201);
+  EXPECT_EQ(call("PATCH", "/v1/collections/c", R"({"replication_factor":3})")
+                .status,
+            400);
+  EXPECT_EQ(call("PATCH", "/v1/collections/c",
+                 R"({"read_consistency":"most"})").status, 400);
+  // Levels are taken, for programs that also run against a cluster.
+  EXPECT_EQ(call("PUT", "/v1/collections/c/docs/a", R"({"vector":[1]})",
+                 "consistency=all").status, 200);
+  EXPECT_EQ(call("GET", "/v1/collections/c/docs/a", "", "consistency=most")
+                .status, 400);
+  EXPECT_EQ(call("GET", "/v1/collections/c").body.find("replicas"),
+            std::string::npos);
 }
 
 }  // namespace

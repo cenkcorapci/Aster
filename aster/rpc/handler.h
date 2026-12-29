@@ -8,10 +8,10 @@
 namespace aster {
 namespace rpc {
 
-// AsterIf implementation backed by a multi-collection Catalog.
+// AsterIf implementation backed by a CollectionStore.
 class AsterHandler : public AsterIf {
  public:
-  explicit AsterHandler(Catalog* catalog);
+  explicit AsterHandler(CollectionStore* catalog);
 
   void createCollection(const std::string& name) override;
   void configureCollection(const CollectionConfig& config) override;
@@ -26,7 +26,7 @@ class AsterHandler : public AsterIf {
   void search(SearchResponse& _return, const SearchRequest& req) override;
 
  private:
-  Catalog* catalog_;
+  CollectionStore* catalog_;
 };
 
 }  // namespace rpc

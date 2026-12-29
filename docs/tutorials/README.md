@@ -11,6 +11,7 @@ engine API (`aster::Db`) is the stable in-process contract — see
 | [Client libraries](client-libraries.md) | Use `aster serve` from Python, JavaScript, Rust, Go, Java, Kotlin, Scala or C++ |
 
 What reads, writes and crashes guarantee: [consistency](../consistency.md).
+Several servers with copies of each other's data: [clusters](../cluster.md).
 
 For architecture and roadmap, see [design](../design.md),
 [vector encodings](../vector-encoding.md), and the

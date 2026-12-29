@@ -18,8 +18,10 @@ bazel run //aster/cli:aster -- serve --data-dir /tmp/aster-data --port 8080
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/health` | Liveness (no auth) |
+| `GET` | `/ready` | 200 if requests can be served, otherwise 503 (no auth, 1.8.0 or newer) |
 | `GET` | `/metrics` | Prometheus text |
 | `GET` | `/v1/usage` | Upserts / searches / vector estimate |
+| `GET` | `/v1/cluster` | The nodes of a [cluster](../cluster.md) and their state (1.8.0 or newer) |
 | `GET` | `/v1/collections` | List collections with their configuration |
 | `PUT` | `/v1/collections/{name}` | Create, see [collection options](#collection-options) |
 | `GET` | `/v1/collections/{name}` | Describe: dimension, metric and every setting |
@@ -61,13 +63,17 @@ fit a 32-bit float; `float16` ends at ±65,504.
 | `memory_budget_bytes` | 0 | Most memory for writes that are not on disk yet |
 | `max_qps` | 0 | Most searches per second |
 | `storage_quota_bytes` | 0 | Largest size of the vectors: count × dimension × 4 bytes |
+| `replication_factor` | the server's, normally 3 | In a cluster: how many nodes have a copy |
+| `write_consistency` | `quorum` | In a cluster: copies a write waits for, `one`, `quorum` or `all` |
+| `read_consistency` | `quorum` | In a cluster: copies a read or a search asks |
 
 A limit of 0 means unlimited. Requests over a limit get 429.
 
 If the collection exists, the request returns `"status":"exists"` and changes nothing.
 
 `index`, `encoding`, `vectors`, the `ivf_` fields and the metrics after `dot` need
-1.7.0 or newer.
+1.7.0 or newer. The last three need 1.8.0 and a [cluster](../cluster.md): a single server
+refuses a `replication_factor` above 1, and takes the levels without effect.
 
 ### Metrics
 
@@ -107,8 +113,8 @@ slightly from what was sent. Details: [vector encoding](../vector-encoding.md).
 
 ### Change a collection
 
-`PATCH /v1/collections/{name}` changes `hnsw_ef_search`, `ivf_probes` and the four limits while
-the collection is in use. Fields left out keep their value. The change is stored, and the
+`PATCH /v1/collections/{name}` changes `hnsw_ef_search`, `ivf_probes`, the four limits and the
+three settings for clusters while the collection is in use. Fields left out keep their value. The change is stored, and the
 answer is the new configuration, as from `GET`:
 
 ```bash
@@ -251,6 +257,19 @@ seconds, the server merges leftover segments in the background, which makes
 searches faster. `GET /v1/collections/{name}/stats` shows `segment_count` and
 `idle_merge_pending`. Change or disable the pause with `idle_compaction_ms` in the
 [server configuration](../server-config.md).
+
+## Consistency in a cluster
+
+In a [cluster](../cluster.md), requests for documents and searches wait for as many copies as
+the collection is set to. Add `?consistency=one`, `quorum` or `all` to decide otherwise for
+one request:
+
+```bash
+curl -s "${KEY[@]}" "$BASE/v1/collections/products/docs/sku-1?consistency=all"
+```
+
+If not enough copies answer, the request fails with 503. A write can still take effect then;
+sending it again is safe.
 
 ## Connections
 

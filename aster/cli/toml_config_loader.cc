@@ -4,9 +4,13 @@
 #include <cerrno>
 #include <charconv>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 #include "aster/core/status.h"
 
@@ -58,6 +62,7 @@ ParsedString ParseStringLiteral(std::string_view raw) {
   out.reserve(raw.size());
   for (size_t i = 1; i + 1 < raw.size(); ++i) {
     char c = raw[i];
+    if (c == '"') return ParsedString{false, {}, "text after a string"};
     if (c != '\\') {
       out.push_back(c);
       continue;
@@ -90,6 +95,58 @@ ParsedString ParseStringLiteral(std::string_view raw) {
   return ParsedString{true, std::move(out), {}};
 }
 
+// Calls `visit` with every character outside of strings.
+template <typename Visit>
+void OutsideStrings(std::string_view text, const Visit& visit) {
+  bool in_string = false;
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (in_string && text[i] == '\\') {
+      ++i;
+    } else if (text[i] == '"') {
+      in_string = !in_string;
+    } else if (!in_string) {
+      visit(i, text[i]);
+    }
+  }
+}
+
+// Whether the value of `key = [ ...` lacks the closing bracket.
+bool IsOpenArray(std::string_view line) {
+  size_t equals = std::string_view::npos;
+  bool open = false;
+  OutsideStrings(line, [&](size_t i, char c) {
+    if (c == '=' && equals == std::string_view::npos) equals = i;
+    if (equals == std::string_view::npos) return;
+    if (c == '[') open = true;
+    if (c == ']') open = false;
+  });
+  return open;
+}
+
+// An array of strings.
+Result<std::vector<std::string>> ParseStringArray(std::string_view text) {
+  const Status bad =
+      Status::InvalidArgument("expected an array of strings, like [\"a\", \"b\"]");
+  if (text.size() < 2 || text.front() != '[' || text.back() != ']') return bad;
+  text = text.substr(1, text.size() - 2);
+  std::vector<std::string_view> parts;
+  size_t begin = 0;
+  OutsideStrings(text, [&](size_t i, char c) {
+    if (c != ',') return;
+    parts.push_back(text.substr(begin, i - begin));
+    begin = i + 1;
+  });
+  // The last comma may be followed by nothing.
+  if (!Trim(text.substr(begin)).empty()) parts.push_back(text.substr(begin));
+  std::vector<std::string> out;
+  for (const std::string_view part : parts) {
+    ParsedString parsed = ParseStringLiteral(Trim(part));
+    if (!parsed.ok) return bad;
+    out.push_back(std::move(parsed.value));
+  }
+  return out;
+}
+
 Result<TomlConfig> ParseToml(std::string_view source_name,
                             std::string_view toml_text) {
   std::string cur_section;
@@ -110,9 +167,11 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
   bool compaction_tier_threshold_set = false;
   bool max_segments_before_compact_set = false;
   bool idle_compaction_ms_set = false;
+  std::set<std::string> cluster_keys;
 
   std::istringstream iss{std::string(toml_text)};
   std::string line;
+  std::string array;  // begun on an earlier line
   int line_no = 0;
   while (std::getline(iss, line)) {
     line_no++;
@@ -147,19 +206,29 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
       no_comment.push_back(c);
     }
 
+    // An array may go on over several lines.
+    if (!array.empty()) {
+      no_comment = array + ' ' + no_comment;
+      array.clear();
+    }
     auto trimmed = Trim(no_comment);
     if (trimmed.empty()) continue;
+    if (trimmed.front() != '[' && IsOpenArray(trimmed)) {
+      array = trimmed;
+      continue;
+    }
 
     if (trimmed.front() == '[') {
-      // Expect: [server] or [catalog]
+      // Expect: [server], [catalog] or [cluster]
       if (trimmed.back() != ']') {
         return set_err(line_no, "unterminated table header");
       }
       cur_section = Trim(trimmed.substr(1, trimmed.size() - 2));
-      if (cur_section != "server" && cur_section != "catalog") {
+      if (cur_section != "server" && cur_section != "catalog" &&
+          cur_section != "cluster") {
         return set_err(line_no,
                         "unknown table '" + cur_section +
-                            "' (expected [server] or [catalog])");
+                            "' (expected [server], [catalog] or [cluster])");
       }
       continue;
     }
@@ -329,9 +398,76 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
       return set_err(line_no, "unknown key '" + key + "' in section [catalog]");
     }
 
+    if (cur_section == "cluster") {
+      if (!cluster_keys.insert(key).second) {
+        return set_err(line_no, "duplicate key: cluster." + key);
+      }
+      const auto text = [&](std::optional<std::string>* to) -> Status {
+        auto parsed = ParseStringLiteral(val);
+        if (!parsed.ok) return Status::InvalidArgument(parsed.error);
+        if (parsed.value.empty()) return Status::InvalidArgument("empty");
+        *to = std::move(parsed.value);
+        return Status::Ok();
+      };
+      const auto list =
+          [&](std::optional<std::vector<std::string>>* to) -> Status {
+        auto parsed = ParseStringArray(val);
+        if (!parsed.ok()) return parsed.status();
+        *to = std::move(parsed).value();
+        return Status::Ok();
+      };
+      const auto level = [&](std::optional<Consistency>* to) -> Status {
+        std::optional<std::string> name;
+        if (auto st = text(&name); !st.ok()) return st;
+        const auto parsed = Catalog::ConsistencyFromString(*name);
+        if (!parsed.ok()) return parsed.status();
+        *to = parsed.value();
+        return Status::Ok();
+      };
+      const auto number = [&](uint64_t max, auto* to) -> Status {
+        const auto parsed = parse_uint(val, key.c_str());
+        if (!parsed.ok() || parsed.value() < 1 || parsed.value() > max) {
+          return Status::InvalidArgument("expected integer 1.." +
+                                         std::to_string(max));
+        }
+        *to = static_cast<typename std::remove_pointer_t<decltype(to)>::value_type>(
+            parsed.value());
+        return Status::Ok();
+      };
+      TomlClusterConfig& cluster = out.cluster;
+      Status st;
+      if (key == "node_id") {
+        st = text(&cluster.node_id);
+      } else if (key == "nodes") {
+        st = list(&cluster.nodes);
+      } else if (key == "leaving") {
+        st = list(&cluster.leaving);
+      } else if (key == "host") {
+        st = text(&cluster.host);
+      } else if (key == "replication_factor") {
+        st = number(64, &cluster.replication_factor);
+      } else if (key == "write_consistency") {
+        st = level(&cluster.write_consistency);
+      } else if (key == "read_consistency") {
+        st = level(&cluster.read_consistency);
+      } else if (key == "request_timeout_ms") {
+        st = number(60'000, &cluster.request_timeout_ms);
+      } else if (key == "repair_interval_seconds") {
+        st = number(31'536'000, &cluster.repair_interval_seconds);
+      } else {
+        return set_err(line_no,
+                       "unknown key '" + key + "' in section [cluster]");
+      }
+      if (!st.ok()) {
+        return set_err(line_no, "cluster." + key + ": " + st.message());
+      }
+      continue;
+    }
+
     return set_err(line_no, "unknown parser error");
   }
 
+  if (!array.empty()) return set_err(line_no, "unterminated array");
   return Result<TomlConfig>(std::move(out));
 }
 

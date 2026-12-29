@@ -8,7 +8,7 @@ Java 17 or newer.
 <dependency>
   <groupId>dev.asterdb</groupId>
   <artifactId>aster-client</artifactId>
-  <version>1.7.1</version>
+  <version>1.8.0</version>
 </dependency>
 ```
 
@@ -90,6 +90,20 @@ Changing a collection needs server 1.6.0 or newer; indexes, encodings, several v
 
 In a `CollectionInfo`, a metric, index or encoding is `UNKNOWN` if each named vector has its own
 (see `vectors()`), or if this client does not know it.
+
+## Clusters
+
+In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
+newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
+changed while it is in use:
+
+```java
+Collection products = aster.newCollection("products").dimension(384)
+    .replicationFactor(3).readConsistency(Consistency.ONE).create();
+products.configure().replicationFactor(2).writeConsistency(Consistency.ALL).apply();
+products.withConsistency(Consistency.QUORUM).get("sku-1"); // for one request
+List<Cluster.Node> nodes = aster.cluster().nodes(); // and their state
+```
 
 ## API key and errors
 

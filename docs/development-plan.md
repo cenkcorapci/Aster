@@ -103,9 +103,11 @@ Go module, and pushes the image to GHCR. See [publishing.md](publishing.md) and
 
 ### M7 — Distribution (~10 weeks)
 
-Gossip, replication (ONE/QUORUM/ALL), read repair, hinted handoff and rebalancing
-exist as library code in `aster/distributed`. Remaining: a server that uses them
-over the network, and anti-entropy. Must match `tla/AsterReplication.tla`.
+Since 1.8.0 both servers can form a [cluster](cluster.md): replication per collection
+(ONE/QUORUM/ALL), read repair, comparing copies, and moving them while they are in use, as
+modeled in `tla/AsterCluster.tla` and `tla/AsterTombstones.tla`. Remaining: splitting one
+collection over several nodes, for which the ring, gossip and rebalancing exist as library code
+in `aster/distributed`, and encryption between nodes.
 Depends on the M2 gate and the M4 server interface.
 
 ### M8 — Cloud & SaaS (~8 weeks)

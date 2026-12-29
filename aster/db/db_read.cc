@@ -77,6 +77,70 @@ Row Db::Impl::GetRaw(const RowId& id) const {
   return missing;
 }
 
+std::vector<Db::RowState> Db::Impl::States(std::span<const RowId> ids) const {
+  const std::shared_ptr<const View> view = CurrentView();
+  std::vector<RowState> out;
+  out.reserve(ids.size());
+  for (const RowId& id : ids) {
+    const Located row = FindNewest(*view, id);
+    out.push_back({row.stamp, row.found(), row.tombstone});
+  }
+  return out;
+}
+
+void Db::Impl::ForEachRow(const RowVisitor& visit) const {
+  const std::shared_ptr<const View> view = CurrentView();
+  struct Table {
+    const ConcurrentMemtable* rows;
+    uint32_t snapshot;  // one for all of the scan
+  };
+  std::vector<Table> tables;  // oldest first
+  for (const auto& stage : view->frozen) {
+    tables.push_back({&stage->rows, stage->rows.snapshot()});
+  }
+  tables.push_back({&view->active->rows, view->active->rows.snapshot()});
+
+  // On equal versions the earlier write wins.
+  for (const LiveSegment& s : view->segments) {
+    const RowTable& rows = s.segment->rows();
+    for (uint32_t i = 0; i < rows.size(); ++i) {
+      if (s.hidden != nullptr && s.hidden->Contains(i)) continue;
+      const std::string_view id = rows.id(i);
+      const RowStamp stamp = rows.stamp(i);
+      const uint64_t hash = Hash64(id);
+      const bool replaced = std::any_of(
+          tables.begin(), tables.end(), [&](const Table& table) {
+            const uint32_t entry = table.rows->Find(id, hash, table.snapshot);
+            return entry != ConcurrentMemtable::kNone &&
+                   NewerThan(StampOf(table.rows->row(entry)), stamp);
+          });
+      if (!replaced) visit(id, stamp, rows.tombstone(i));
+    }
+  }
+  for (size_t t = 0; t < tables.size(); ++t) {
+    for (uint32_t entry = 0; entry < tables[t].snapshot; ++entry) {
+      const Row& row = tables[t].rows->row(entry);
+      const uint64_t hash = Hash64(row.id);
+      if (tables[t].rows->Find(row.id, hash, tables[t].snapshot) != entry) {
+        continue;
+      }
+      const RowStamp stamp = StampOf(row);
+      const Located sealed = FindInSegments(*view, row.id, hash);
+      bool replaced = sealed.found() && !NewerThan(stamp, sealed.stamp);
+      for (size_t other = 0; other < tables.size() && !replaced; ++other) {
+        if (other == t) continue;
+        const uint32_t found =
+            tables[other].rows->Find(row.id, hash, tables[other].snapshot);
+        if (found == ConcurrentMemtable::kNone) continue;
+        const RowStamp theirs = StampOf(tables[other].rows->row(found));
+        replaced = other < t ? !NewerThan(stamp, theirs)
+                             : NewerThan(theirs, stamp);
+      }
+      if (!replaced) visit(row.id, stamp, row.tombstone);
+    }
+  }
+}
+
 Status Db::Impl::AdmitSearch() const {
   const uint32_t max_qps = max_qps_.load(std::memory_order_acquire);
   if (max_qps == 0) return Status::Ok();
@@ -116,15 +180,16 @@ Result<std::vector<SearchHit>> Db::Impl::Search(
   if (targets.empty()) return std::vector<SearchHit>{};
 
   const auto want = static_cast<uint32_t>(std::min<uint64_t>(
-      uint64_t{request.top_k} + request.offset + (request.like.empty() ? 0 : 1),
+      uint64_t{request.top_k} + request.offset +
+          (request.like.empty() ? 0 : 1) + (request.exclude.empty() ? 0 : 1),
       0x7FFFFFFFu));
   std::vector<SearchHit> hits =
       targets.size() == 1
           ? SearchField(*view, targets[0], want, request)
           : SearchFields(*view, targets, want, request);
-  if (!request.like.empty()) {
-    std::erase_if(hits,
-                  [&](const SearchHit& hit) { return hit.id == request.like; });
+  for (const RowId& id : {request.like, request.exclude}) {
+    if (id.empty()) continue;
+    std::erase_if(hits, [&](const SearchHit& hit) { return hit.id == id; });
   }
   if (request.min_score.has_value()) {
     std::erase_if(hits, [&](const SearchHit& hit) {
@@ -249,6 +314,7 @@ std::vector<SearchHit> Db::Impl::SearchFields(
   field_scores.assign(rows.size() * n, kMissing);
   for (size_t i = 0; i < rows.size(); ++i) {
     const Located row = FindNewest(view, rows[i].id);
+    rows[i].stamp = row.stamp;
     for (size_t t = 0; t < n; ++t) {
       const Target& target = targets[t];
       float& score = field_scores[i * n + t];
@@ -508,7 +574,10 @@ std::vector<SearchHit> Db::Impl::SearchField(
     if (best == sources.size()) break;
     const RowHit hit = sources[best].hits[sources[best].next++];
     const std::string_view id = sources[best].IdOf(hit);
-    if (!replaced(best, hit, id)) results.push_back({RowId(id), hit.score});
+    if (!replaced(best, hit, id)) {
+      results.push_back(
+          {RowId(id), hit.score, {}, sources[best].StampOfHit(hit)});
+    }
   }
   return results;
 }

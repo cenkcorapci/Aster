@@ -117,6 +117,16 @@ public final class AsterClient {
     return send("GET", "/v1/usage", () -> "").thenApply(Usage::of);
   }
 
+  /** The nodes of the cluster and their state (server 1.8.0 or newer). */
+  public Cluster cluster() {
+    return await(clusterAsync());
+  }
+
+  /** The nodes of the cluster and their state (server 1.8.0 or newer). */
+  public CompletableFuture<Cluster> clusterAsync() {
+    return send("GET", "/v1/cluster", () -> "").thenApply(Cluster::of);
+  }
+
   /** Flushes every collection, for example before a shutdown. Returns how many. */
   public long flushAll() {
     return await(flushAllAsync());

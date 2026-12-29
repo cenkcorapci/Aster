@@ -32,9 +32,12 @@
 // Tutorial: docs/tutorials/database-management.md
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "aster/core/features.h"
@@ -122,6 +125,10 @@ class Db {
     // Largest segment file a compaction writes; a bigger merge is split into
     // several segments with disjoint id ranges. 0 = the format's limit (4 GiB).
     uint64_t max_segment_bytes = 0;
+    // Merges forget deletes only if they are older than what this returns, so
+    // that replicas which missed one can still learn of it. Called from
+    // background threads. Not set = all of them.
+    std::function<Timestamp()> purge_tombstones_before;
     // Hard cap on write-path memory: the memtable plus those being flushed.
     // 0 = unlimited. A write that would exceed it first waits for a flush to
     // reclaim memory; one that can never fit returns ResourceExhausted.
@@ -201,6 +208,23 @@ class Db {
   // tombstone with timestamp 0. Distributed read repair uses this to ensure
   // deletes win over stale live replicas.
   Row GetRaw(const RowId& id) const;
+
+  // For replication: applies versions that another replica has, deletes too,
+  // whatever the limits say.
+  Status Merge(std::vector<Row> rows);
+  // Which version of a row there is, without reading it.
+  struct RowState {
+    RowStamp stamp{};
+    bool found = false;
+    bool tombstone = false;
+  };
+  std::vector<RowState> States(std::span<const RowId> ids) const;
+  // Calls `visit` once for the newest version of every row, tombstones
+  // included, in no particular order.
+  using RowVisitor =
+      std::function<void(std::string_view id, const RowStamp& stamp,
+                         bool tombstone)>;
+  void ForEachRow(const RowVisitor& visit) const;
 
   // Top-k over memtable + segments; higher score is always better. Exact
   // except in segments whose HNSW graph is READY. A non-empty request.tags

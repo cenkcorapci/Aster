@@ -173,6 +173,18 @@ TEST_F(HandlerTest, DropMissingCollectionFails) {
   }
 }
 
+
+TEST_F(HandlerTest, ReplicationNeedsACluster) {
+  CollectionConfig config;
+  config.__set_name("many");
+  config.vector.__set_dimension(2);
+  handler_->createCollection("many");
+  config.__set_replicationFactor(3);
+  EXPECT_THROW(handler_->configureCollection(config), AsterError);
+  config.__set_replicationFactor(1);
+  EXPECT_NO_THROW(handler_->configureCollection(config));
+}
+
 }  // namespace
 }  // namespace rpc
 }  // namespace aster

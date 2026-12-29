@@ -2,6 +2,9 @@
 
 #include <chrono>
 #include <cstring>
+#include <optional>
+#include <utility>
+#include <vector>
 
 #include "aster/core/status.h"
 #include "aster/core/types.h"
@@ -37,6 +40,19 @@ Metric ToMetric(DistanceMetric::type m) {
   ThrowStatus(Status::InvalidArgument("unknown distance metric"));
 }
 
+Consistency ToConsistency(ConsistencyLevel::type level) {
+  switch (level) {
+    case ConsistencyLevel::ONE:
+    case ConsistencyLevel::LOCAL_ONE:
+      return Consistency::kOne;
+    case ConsistencyLevel::QUORUM:
+      return Consistency::kQuorum;
+    case ConsistencyLevel::ALL:
+      return Consistency::kAll;
+  }
+  ThrowStatus(Status::InvalidArgument("unknown consistency level"));
+}
+
 std::vector<float> DecodeVector(const std::string& bytes) {
   if (bytes.size() % sizeof(float) != 0) {
     ThrowStatus(Status::InvalidArgument("vector byte length not multiple of 4"));
@@ -66,7 +82,7 @@ Timestamp NowMicros() {
 
 }  // namespace
 
-AsterHandler::AsterHandler(Catalog* catalog) : catalog_(catalog) {}
+AsterHandler::AsterHandler(CollectionStore* catalog) : catalog_(catalog) {}
 
 void AsterHandler::createCollection(const std::string& name) {
   ThrowIfNotOk(catalog_->CreateCollectionCreated(name));
@@ -94,6 +110,12 @@ void AsterHandler::configureCollection(const CollectionConfig& config) {
       default:
         ThrowStatus(Status::InvalidArgument("unknown storage mode"));
     }
+  }
+  if (config.__isset.replicationFactor) {
+    if (config.replicationFactor < 1 || config.replicationFactor > 64) {
+      ThrowStatus(Status::InvalidArgument("replicationFactor out of range"));
+    }
+    info.replication.factor = static_cast<uint32_t>(config.replicationFactor);
   }
   if (config.__isset.resourceLimits) {
     const auto& lim = config.resourceLimits;
@@ -144,8 +166,8 @@ void AsterHandler::dropCollection(const std::string& name) {
 }
 
 void AsterHandler::upsert(const std::string& collection, const Document& doc,
-                          const ConsistencyLevel::type /*consistency*/) {
-  // Consistency is single-node ONE today; QUORUM/ALL land with M7.
+                          const ConsistencyLevel::type consistency) {
+  const Timestamp now = NowMicros();
   Row row;
   row.id = doc.id;
   row.vector = DecodeVector(doc.vector);
@@ -157,15 +179,18 @@ void AsterHandler::upsert(const std::string& collection, const Document& doc,
     }
     row.timestamp = static_cast<Timestamp>(doc.timestampMicros);
   } else {
-    row.timestamp = NowMicros();
+    row.timestamp = now;
   }
-  ThrowIfNotOk(catalog_->Upsert(collection, std::move(row)));
+  std::vector<Row> rows;
+  rows.push_back(std::move(row));
+  ThrowIfNotOk(catalog_->Write(collection, std::move(rows),
+                               {ToConsistency(consistency), now}));
 }
 
 void AsterHandler::get(Document& _return, const std::string& collection,
                        const std::string& id,
-                       const ConsistencyLevel::type /*consistency*/) {
-  auto got = catalog_->Get(collection, id);
+                       const ConsistencyLevel::type consistency) {
+  auto got = catalog_->Read(collection, id, ToConsistency(consistency));
   if (!got.ok()) ThrowStatus(got.status());
   if (!got.value().has_value()) {
     ThrowStatus(Status::NotFound("document not found"));
@@ -184,8 +209,10 @@ void AsterHandler::get(Document& _return, const std::string& collection,
 }
 
 void AsterHandler::remove(const std::string& collection, const std::string& id,
-                          const ConsistencyLevel::type /*consistency*/) {
-  ThrowIfNotOk(catalog_->Delete(collection, id, NowMicros()));
+                          const ConsistencyLevel::type consistency) {
+  const Timestamp now = NowMicros();
+  ThrowIfNotOk(catalog_->Remove(collection, id, now,
+                                {ToConsistency(consistency), now}));
 }
 
 void AsterHandler::search(SearchResponse& _return, const SearchRequest& req) {
@@ -205,7 +232,9 @@ void AsterHandler::search(SearchResponse& _return, const SearchRequest& req) {
   }
   if (req.__isset.tags) local.tags = req.tags;
 
-  auto hits = catalog_->Search(req.collection, local);
+  std::optional<Consistency> consistency;
+  if (req.__isset.consistency) consistency = ToConsistency(req.consistency);
+  auto hits = catalog_->Find(req.collection, local, consistency);
   if (!hits.ok()) ThrowStatus(hits.status());
 
   _return.hits.clear();

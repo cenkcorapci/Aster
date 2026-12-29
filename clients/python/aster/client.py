@@ -278,6 +278,11 @@ def _metadata(value: Union[str, bytes, None]) -> Optional[str]:
     return value
 
 
+def _levels(write: Optional[str], read: Optional[str]) -> Dict[str, str]:
+    given = {"write_consistency": write, "read_consistency": read}
+    return {k: v.lower() for k, v in given.items() if v is not None}
+
+
 def _quote(segment: str) -> str:
     return urllib.parse.quote(segment, safe="")
 
@@ -288,6 +293,8 @@ class Collection:
 
     name: str
     _client: Optional["Client"] = field(default=None, repr=False, compare=False)
+    #: For every request of this handle, see :meth:`with_consistency`.
+    consistency: Optional[str] = None
 
     def _c(self) -> "Client":
         if self._client is None:
@@ -299,6 +306,19 @@ class Collection:
             "//", "/"
         )
 
+    def with_consistency(self, level: Optional[str]) -> "Collection":
+        """The same collection, whose reads, writes and searches wait for ``one``
+        replica, a ``quorum`` or ``all`` (server 1.8.0 or newer):
+        ``products.with_consistency("all").get("sku-1")``. ``None``, the default, is
+        what the collection is set to. A single server takes it without effect."""
+        return replace(self, consistency=level)
+
+    def _at(self, path: str, level: Optional[str] = None) -> str:
+        level = level or self.consistency
+        if level is None:
+            return path
+        return f"{path}{'&' if '?' in path else '?'}consistency={_quote(level.lower())}"
+
     def upsert(
         self,
         id: Union[str, Document],
@@ -307,12 +327,12 @@ class Collection:
         tags: Iterable[str] = (),
         metadata: Union[str, bytes, None] = None,
         timestamp: Optional[int] = None,
-        consistency: str = "ONE",
+        consistency: Optional[str] = None,
     ) -> None:
         """Insert or replace a document: ``upsert(document)``, or
         ``upsert("sku-1", vector, tags=[...])``. Named vectors are a mapping:
-        ``upsert("sku-1", {"title": [...], "image": [...]})``. ``consistency`` is accepted for
-        forward compatibility; the single-node HTTP server ignores it."""
+        ``upsert("sku-1", {"title": [...], "image": [...]})``. ``consistency`` is that of
+        :meth:`with_consistency`, for this call."""
         if isinstance(id, Document):
             if vector is not None:
                 raise TypeError("pass a Document or an id and a vector, not both")
@@ -325,7 +345,7 @@ class Collection:
         body = _document_body(
             None if named else vector, vector if named else {}, tags, metadata, timestamp
         )
-        self._c()._request("PUT", self._path("docs", _quote(id)), body)
+        self._c()._request("PUT", self._at(self._path("docs", _quote(id)), consistency), body)
 
     def upsert_batch(self, documents: Iterable[Union[Document, Mapping[str, Any]]]) -> None:
         """Insert or replace many documents in one request (server 1.2.0 or
@@ -349,12 +369,12 @@ class Collection:
                     ),
                 }
             )
-        self._c()._request("POST", self._path("docs"), {"docs": docs})
+        self._c()._request("POST", self._at(self._path("docs")), {"docs": docs})
 
-    def get(self, id: str, *, consistency: str = "ONE") -> Optional[Document]:
+    def get(self, id: str, *, consistency: Optional[str] = None) -> Optional[Document]:
         """Fetch a document; ``None`` when it does not exist."""
         try:
-            data = self._c()._request("GET", self._path("docs", _quote(id)))
+            data = self._c()._request("GET", self._at(self._path("docs", _quote(id)), consistency))
         except NotFoundError as e:
             if "collection" in e.message:
                 raise
@@ -369,12 +389,12 @@ class Collection:
         )
 
     def delete(
-        self, id: str, *, timestamp: Optional[int] = None, consistency: str = "ONE"
+        self, id: str, *, timestamp: Optional[int] = None, consistency: Optional[str] = None
     ) -> None:
         path = self._path("docs", _quote(id))
         if timestamp is not None:
             path += "?timestamp=%d" % int(timestamp)
-        self._c()._request("DELETE", path)
+        self._c()._request("DELETE", self._at(path, consistency))
 
     def query(self, vector: Union[Sequence[float], Mapping[str, Sequence[float]]]) -> Query:
         """Starts a search: ``query(v).top_k(5).tags("sale").run()``. In a
@@ -400,7 +420,7 @@ class Collection:
         ef_search: Optional[int] = None,
         tags: Iterable[str] = (),
         include_metadata: bool = False,
-        consistency: str = "ONE",
+        consistency: Optional[str] = None,
     ) -> List[Hit]:
         """ANN search. ``tags`` restricts to documents carrying the tags.
 
@@ -412,19 +432,19 @@ class Collection:
         tag_list = list(tags)
         if tag_list:
             body["tags"] = tag_list
-        hits = self._search(body)
+        hits = self._search(body, consistency)
         if include_metadata:
             enriched = []
             for h in hits:
-                doc = self.get(h.id)
+                doc = self.get(h.id, consistency=consistency)
                 enriched.append(
                     Hit(h.id, h.score, doc.metadata if doc is not None else None)
                 )
             hits = enriched
         return hits
 
-    def _search(self, body: Dict[str, Any]) -> List[Hit]:
-        data = self._c()._request("POST", self._path("search"), body)
+    def _search(self, body: Dict[str, Any], consistency: Optional[str] = None) -> List[Hit]:
+        data = self._c()._request("POST", self._at(self._path("search"), consistency), body)
         return [
             Hit(id=h["id"], score=float(h["score"]), scores=h.get("scores", {}))
             for h in data.get("hits", [])
@@ -447,10 +467,15 @@ class Collection:
         memory_budget_bytes: Optional[int] = None,
         max_qps: Optional[int] = None,
         storage_quota_bytes: Optional[int] = None,
+        replication_factor: Optional[int] = None,
+        write_consistency: Optional[str] = None,
+        read_consistency: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Changes settings of the running collection (server 1.6.0 or newer).
-        What you leave out stays as it is; a limit of 0 means unlimited. Returns
-        the new :meth:`info`."""
+        What you leave out stays as it is; a limit of 0 means unlimited. The last
+        three are for a cluster, see :meth:`CollectionBuilder.replication`; a new
+        ``replication_factor`` moves the data in the background. Returns the new
+        :meth:`info`."""
         settings = {
             "hnsw_ef_search": hnsw_ef_search,
             "ivf_probes": ivf_probes,
@@ -458,8 +483,10 @@ class Collection:
             "memory_budget_bytes": memory_budget_bytes,
             "max_qps": max_qps,
             "storage_quota_bytes": storage_quota_bytes,
+            "replication_factor": replication_factor,
         }
-        body = {k: int(v) for k, v in settings.items() if v is not None}
+        body: Dict[str, Any] = {k: int(v) for k, v in settings.items() if v is not None}
+        body.update(_levels(write_consistency, read_consistency))
         return self._c()._request("PATCH", self._path(), body)
 
     def stats(self) -> Dict[str, Any]:
@@ -604,6 +631,19 @@ class CollectionBuilder:
             storage_quota_bytes=storage_quota_bytes,
         )
 
+    def replication(
+        self,
+        factor: Optional[int] = None,
+        *,
+        write: Optional[str] = None,
+        read: Optional[str] = None,
+    ) -> "CollectionBuilder":
+        """In a cluster (server 1.8.0 or newer): how many nodes have a copy, and how
+        many of them a write and a read wait for: ``one``, ``quorum`` or ``all``.
+        The defaults are those of the server, normally 3 copies and ``quorum``."""
+        self._options.update(_levels(write, read))
+        return self._set(replication_factor=factor)
+
     def _set(self, **settings: Optional[int]) -> "CollectionBuilder":
         self._options.update({k: int(v) for k, v in settings.items() if v is not None})
         return self
@@ -630,7 +670,7 @@ class CollectionBuilder:
 
 @dataclass
 class Client:
-    """Entry point for a single ``aster serve`` node.
+    """Entry point for a server, or for a cluster, any node of which can be asked.
 
     ``seeds`` is a list of ``host:port`` strings; the first entry is used and
     the rest are tried in order on connection failure. Alternatively pass
@@ -737,6 +777,12 @@ class Client:
         """Totals of the server: ``collections``, ``vectors_estimate``, and the
         ``upserts``, ``deletes``, ``searches`` and ``gets`` since it started."""
         return self._request("GET", "/v1/usage")
+
+    def cluster(self) -> Dict[str, Any]:
+        """The cluster as the answering node sees it (server 1.8.0 or newer):
+        ``enabled``, and if so ``node_id`` and ``nodes``, each with ``id``,
+        ``address``, ``up``, ``ready`` and, if something is wrong, ``error``."""
+        return self._request("GET", "/v1/cluster")
 
     def flush_all(self) -> int:
         """Flushes every collection, for example before a shutdown or a backup.

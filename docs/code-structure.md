@@ -11,6 +11,7 @@ aster/
 ├── storage/        WAL, memtable, SSTable, manifest, segment, storage_policy / page_cache
 ├── index/          distance kernels, bloom, exact index, packed encodings, HNSW (+ S3 upper-layer pin), IVF
 ├── query/          top-k merge across segments / replicas
+├── cluster/        servers that keep copies of collections: records, coordinator, repair
 ├── distributed/    hash ring, gossip, replication, rebalancing (library code)
 ├── db/             hosted single-node Db (POSIX durable path)
 ├── server/         multi-collection catalog + HTTP JSON API
@@ -45,7 +46,9 @@ cli / bench / embedded
 ```
 
 In `distributed`, the ring and gossip do not depend on storage; replication sits
-above `db`. Neither server uses this package yet.
+above `db`. Neither server uses this package: `cluster` replicates whole collections, on top of
+`server`, whose `CollectionStore` interface it implements next to the `Catalog` of a single
+node. See [cluster](cluster.md).
 
 ## Profiles (`aster/core/features.h`)
 

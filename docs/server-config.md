@@ -18,7 +18,7 @@ address.
 
 TOML is parsed as a strict subset:
 
-- Supported tables: `[server]`, `[catalog]`
+- Supported tables: `[server]`, `[catalog]`, `[cluster]`
 - Supported keys:
   - `[server]`
     - `host` (string)
@@ -31,6 +31,10 @@ TOML is parsed as a strict subset:
     - `max_segments_before_compact` (integer, > 0)
     - `idle_compaction_ms` (integer, default 5000; 0 disables): merge leftover
       segments once no write arrived for this long
+  - `[cluster]`: `node_id`, `nodes`, `leaving`, `host`, `replication_factor`,
+    `write_consistency`, `read_consistency`, `request_timeout_ms` and
+    `repair_interval_seconds`, explained in [cluster](cluster.md#configuration)
+- Arrays of strings, for `nodes` and `leaving`, can go over several lines
 
 What each `wal_sync` value protects against: [durability](consistency.md#durability).
 
@@ -55,6 +59,8 @@ process at once.
 - `serve-rpc` has no key. `--tls --tls-cert CERT --tls-key KEY` encrypts, but still takes
   unencrypted clients. With `--tls-ca CA` as well, clients need a certificate signed by
   that CA, and unencrypted ones are refused. `--tls-insecure` turns that check off again.
+- In a [cluster](cluster.md) the key in `ASTER_API_KEY` is required, also for `serve-rpc`,
+  because the nodes check it of each other. What they send each other is not encrypted.
 
 ## Precedence rules
 
@@ -62,7 +68,8 @@ For each knob, precedence is:
 
 1) explicit CLI flags (e.g. `--host`, `--port`, `--data-dir`)
 2) `--config` TOML
-3) environment defaults (`ASTER_DATA_DIR`, etc.)
+3) environment defaults (`ASTER_DATA_DIR`, etc.). `ASTER_NODE_ID` and `ASTER_CLUSTER_NODES`
+   are the exception and win over the file, so that all nodes can share one
 4) built-in defaults: host `127.0.0.1`; port 8080 for `serve`, 9090 for `serve-rpc`;
    `wal_sync` is `every_ms`
 

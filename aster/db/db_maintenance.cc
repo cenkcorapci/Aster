@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <limits>
 #include <unordered_map>
 #include <utility>
 
@@ -474,10 +475,18 @@ Status Db::Impl::CompactInputs(const View& view,
   std::vector<const ConcurrentMemtable*> memtables;
   for (const auto& stage : view.frozen) memtables.push_back(&stage->rows);
   memtables.push_back(&view.active->rows);
+  const Timestamp purge_before =
+      options_.purge_tombstones_before
+          ? options_.purge_tombstones_before()
+          : std::numeric_limits<Timestamp>::max();
   const SegmentMerge merge(
       std::move(segments), std::move(hidden),
       [&](std::string_view id, const RowStamp& stamp) {
         if (!full) return false;
+        if (options_.purge_tombstones_before &&
+            stamp.timestamp >= purge_before) {
+          return false;
+        }
         const uint64_t hash = Hash64(id);
         for (const ConcurrentMemtable* memtable : memtables) {
           const uint32_t entry =

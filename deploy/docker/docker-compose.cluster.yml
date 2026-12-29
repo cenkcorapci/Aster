@@ -1,0 +1,33 @@
+# Three nodes on one machine, to try a cluster (docs/cluster.md):
+#   docker compose -f deploy/docker/docker-compose.cluster.yml up
+#   curl -H 'X-Api-Key: change-me' localhost:8081/v1/cluster
+x-node: &node
+  image: ghcr.io/cenkcorapci/aster:${ASTER_VERSION:-1.8.0}
+  restart: unless-stopped
+
+x-environment: &environment
+  ASTER_MODE: serve
+  ASTER_API_KEY: ${ASTER_API_KEY:-change-me}
+  ASTER_CLUSTER_NODES: n1=n1:7946,n2=n2:7946,n3=n3:7946
+
+services:
+  n1:
+    <<: *node
+    environment: { <<: *environment, ASTER_NODE_ID: n1 }
+    ports: ["127.0.0.1:8081:8080"]
+    volumes: ["n1:/data"]
+  n2:
+    <<: *node
+    environment: { <<: *environment, ASTER_NODE_ID: n2 }
+    ports: ["127.0.0.1:8082:8080"]
+    volumes: ["n2:/data"]
+  n3:
+    <<: *node
+    environment: { <<: *environment, ASTER_NODE_ID: n3 }
+    ports: ["127.0.0.1:8083:8080"]
+    volumes: ["n3:/data"]
+
+volumes:
+  n1:
+  n2:
+  n3:

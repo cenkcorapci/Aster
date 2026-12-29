@@ -2,7 +2,9 @@
 
 What you can rely on when you read and write with `aster serve`, and what you cannot.
 
-**In short:** a server is one node with one copy of the data. Once a write is
+This page is about one server. What changes with [several](#several-nodes) is at the end.
+
+**In short:** a server has one copy of the data. Once a write is
 acknowledged, every read and search that starts afterwards takes it into account. Each
 document changes as a whole. There are no transactions across documents, and conflicting
 writes are settled by timestamp.
@@ -61,7 +63,8 @@ you send a `timestamp`. The highest timestamp wins, whatever order the writes ar
 - **A write that loses is still answered with 200.** It had no effect, because a newer
   version is there. This goes for deletes too.
 - **With equal timestamps, the write that arrived first stays.** To replace a document,
-  send a higher timestamp.
+  send a higher timestamp. (In a cluster, where copies can see them in a different order, the
+  content decides.)
 - **A timestamp in the future blocks later writes** that use the server's clock until that
   time has come. Deletes as well.
 - **The server's clock matters.** If it is set back, new writes to a document lose against
@@ -106,25 +109,24 @@ when the log is forced to disk ([server configuration](server-config.md)):
 - All of this relies on the disk keeping what `fsync` reported as written. macOS does not
   empty the cache of the drive then, so use Linux where it matters.
 
-There is one copy of the data. If the disk fails, only a backup helps:
-[database management](tutorials/database-management.md).
+A single server has one copy of the data. If its disk fails, only a backup helps:
+[database management](tutorials/database-management.md). A [cluster](cluster.md) keeps
+several copies.
 
 ## Several nodes
 
-`aster serve` and `aster serve-rpc` do not replicate. The clients and the Thrift API accept
-a consistency level (`ONE`, `QUORUM`, `ALL`) for later use; **it has no effect today.**
+In a [cluster](cluster.md) (1.8.0 or newer), each collection is on several nodes, three by
+default. How many of them a write and a read wait for is set per collection, and can be
+overridden per request:
 
-The C++ library has a `Coordinator` that writes to several databases within one process and
-does honor the level ([design](design.md#c)):
+- With the default, `quorum` for both, everything above still holds: a read or search on any
+  node sees every write acknowledged before it began, though one of three nodes may be down.
+- With `one`, reads and searches can miss recent writes, and an acknowledged write can be lost
+  together with the node that has it.
+- A write that fails with 503 may still take effect.
 
-- A write succeeds when enough replicas have it: one, more than half, or all.
-- If it returns an error, some replicas can have the write nevertheless, and it can
-  still reach the others.
-- A `QUORUM` read sees every successful `QUORUM` write. It also updates replicas that were
-  behind.
-- It covers reading and writing by id, not search.
-
-[Indexing](indexing.md#8-distributed-indexing-and-search) describes the design of search across nodes.
+The details are in [what you can rely on](cluster.md#what-you-can-rely-on). A single server
+accepts the levels without effect, as it has one copy.
 
 ## In the C++ library
 
@@ -140,3 +142,4 @@ does honor the level ([design](design.md#c)):
 - `db_model_test` compares random operations and restarts with a simple map, for several
   metrics and encodings.
 - `db_concurrency_test` reads and searches while others write, flush and merge.
+- A cluster has [tests of its own](cluster.md#how-this-is-checked).

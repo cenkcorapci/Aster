@@ -131,6 +131,20 @@ pub enum Encoding {
     Unknown,
 }
 
+/// How many replicas in a cluster a request waits for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Consistency {
+    One,
+    /// More than half of them.
+    #[default]
+    Quorum,
+    All,
+    /// Only reported: by a server that is not in a cluster, or as
+    /// [`Metric::Unknown`].
+    Unknown,
+}
+
 /// How the scores in several named vectors become one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -171,6 +185,7 @@ names!(Metric {
     Hamming = "hamming",
     Jaccard = "jaccard"
 });
+names!(Consistency { One = "one", Quorum = "quorum", All = "all" });
 names!(Index { Hnsw = "hnsw", Ivf = "ivf", Flat = "flat" });
 names!(Encoding {
     Float32 = "float32",
@@ -283,14 +298,18 @@ pub struct Hit {
 /// status 429.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[must_use]
-pub struct Settings(Vec<(&'static str, u64)>);
+pub struct Settings(Vec<(&'static str, String)>); // with the JSON of the value
 
 impl Settings {
     pub fn new() -> Self {
         Self::default()
     }
 
-    fn set(mut self, name: &'static str, value: u64) -> Self {
+    fn set(self, name: &'static str, value: u64) -> Self {
+        self.set_json(name, value.to_string())
+    }
+
+    fn set_json(mut self, name: &'static str, value: String) -> Self {
         self.0.retain(|(n, _)| *n != name);
         self.0.push((name, value));
         self
@@ -343,6 +362,24 @@ impl Settings {
     /// Largest size of the vectors: count x dimension x 4 bytes.
     pub fn storage_quota_bytes(self, bytes: u64) -> Self {
         self.set("storage_quota_bytes", bytes)
+    }
+
+    /// In a cluster, how many nodes have a copy (server 1.8.0 or newer). Default
+    /// that of the server, normally 3. A change moves the data in the background.
+    pub fn replication_factor(self, copies: u32) -> Self {
+        self.set("replication_factor", copies.into())
+    }
+
+    /// In a cluster, how many copies a write waits for. Default
+    /// [`Consistency::Quorum`].
+    pub fn write_consistency(self, level: Consistency) -> Self {
+        self.set_json("write_consistency", format!("\"{}\"", level.name()))
+    }
+
+    /// In a cluster, how many copies a read or a search asks. Default
+    /// [`Consistency::Quorum`].
+    pub fn read_consistency(self, level: Consistency) -> Self {
+        self.set_json("read_consistency", format!("\"{}\"", level.name()))
     }
 
     fn fields(&self) -> String {
@@ -502,6 +539,14 @@ pub struct CollectionInfo {
     pub ivf_probes: u32,
     /// The named vectors, if the collection has them.
     pub vectors: BTreeMap<String, VectorInfo>,
+    /// Only in a cluster, as the rest: how many nodes have a copy.
+    pub replication_factor: u32,
+    pub write_consistency: Consistency,
+    pub read_consistency: Consistency,
+    /// The nodes that have a copy.
+    pub replicas: Vec<String>,
+    /// Whether copies are being moved to other nodes.
+    pub moving: bool,
 }
 
 impl CollectionInfo {
@@ -525,6 +570,13 @@ impl CollectionInfo {
             ivf_lists: number(json, "ivf_lists"),
             ivf_probes: number(json, "ivf_probes"),
             vectors,
+            replication_factor: number(json, "replication_factor"),
+            write_consistency: Consistency::read(json.get("write_consistency")),
+            read_consistency: Consistency::read(json.get("read_consistency")),
+            replicas: json.get("replicas").and_then(Json::items).map_or(Vec::new(), |names| {
+                names.iter().filter_map(Json::str).map(str::to_string).collect()
+            }),
+            moving: flag(json, "moving"),
         })
     }
 }
@@ -556,6 +608,57 @@ pub struct Usage {
     pub deletes: u64,
     pub searches: u64,
     pub gets: u64,
+}
+
+/// A node of a cluster, as the node that was asked sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ClusterNode {
+    pub id: String,
+    pub address: String,
+    pub up: bool,
+    /// Whether it takes requests.
+    pub ready: bool,
+    /// What is wrong, or empty.
+    pub error: String,
+}
+
+/// The state of a cluster. A single server is not `enabled` and has no nodes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Cluster {
+    pub enabled: bool,
+    /// The node that answered.
+    pub node_id: String,
+    pub nodes: Vec<ClusterNode>,
+}
+
+impl Cluster {
+    fn read(json: &Json) -> Option<Self> {
+        let node = |json: &Json| ClusterNode {
+            id: text(json, "id"),
+            address: text(json, "address"),
+            up: flag(json, "up"),
+            ready: flag(json, "ready"),
+            error: text(json, "error"),
+        };
+        Some(Self {
+            enabled: json.get("enabled")?.bool()?,
+            node_id: text(json, "node_id"),
+            nodes: json
+                .get("nodes")
+                .and_then(Json::items)
+                .map_or(Vec::new(), |nodes| nodes.iter().map(node).collect()),
+        })
+    }
+}
+
+fn flag(json: &Json, key: &str) -> bool {
+    json.get(key).and_then(Json::bool).unwrap_or(false)
+}
+
+fn text(json: &Json, key: &str) -> String {
+    json.get(key).and_then(Json::str).unwrap_or_default().to_string()
 }
 
 /// A number, or 0 if the server does not report it.
@@ -670,6 +773,11 @@ impl Client {
         })
     }
 
+    /// The nodes of the cluster and their state (server 1.8.0 or newer).
+    pub fn cluster(&self) -> Request<Cluster> {
+        Request::new(self, "GET", "/v1/cluster".into(), Ok(String::new()), Cluster::read)
+    }
+
     /// Flushes every collection, for example before a shutdown. Returns how many.
     pub fn flush_all(&self) -> Request<u64> {
         Request::new(self, "POST", "/v1/admin/drain".into(), Ok(String::new()), |json| {
@@ -679,7 +787,11 @@ impl Client {
 
     /// A handle; performs no I/O.
     pub fn collection(&self, name: &str) -> Collection {
-        Collection { client: self.clone(), path: format!("/v1/collections/{}", escape(name)) }
+        Collection {
+            client: self.clone(),
+            path: format!("/v1/collections/{}", escape(name)),
+            query: "",
+        }
     }
 }
 
@@ -814,9 +926,28 @@ impl IntoFuture for CreateCollection {
 pub struct Collection {
     client: Client,
     path: String,
+    /// For requests about documents.
+    query: &'static str,
 }
 
 impl Collection {
+    /// The same collection, whose reads, writes and searches wait for this many
+    /// replicas, whatever it is set to (server 1.8.0 or newer):
+    /// `products.with_consistency(Consistency::All).get("sku-1")`
+    pub fn with_consistency(&self, level: Consistency) -> Self {
+        let query = match level {
+            Consistency::One => "?consistency=one",
+            Consistency::Quorum => "?consistency=quorum",
+            Consistency::All => "?consistency=all",
+            Consistency::Unknown => "",
+        };
+        Self { query, ..self.clone() }
+    }
+
+    fn doc(&self, id: &str) -> String {
+        format!("/docs/{}{}", escape(id), self.query)
+    }
+
     fn request<T>(
         &self,
         method: &'static str,
@@ -831,7 +962,7 @@ impl Collection {
     pub fn upsert(&self, document: &Document) -> Request<()> {
         let mut body = String::new();
         let written = document.write(&mut body).map(|()| body);
-        self.request("PUT", &format!("/docs/{}", escape(&document.id)), written, |_| Some(()))
+        self.request("PUT", &self.doc(&document.id), written, |_| Some(()))
     }
 
     /// Writes many documents in one request (server 1.2.0 or newer). Limited
@@ -848,20 +979,19 @@ impl Collection {
             body.push_str("]}");
             Ok(body)
         };
-        self.request("POST", "/docs", write(), |_| Some(()))
+        self.request("POST", &format!("/docs{}", self.query), write(), |_| Some(()))
     }
 
     /// The document, or `None` if there is none.
     pub fn get(&self, id: &str) -> Request<Option<Document>> {
-        let path = format!("/docs/{}", escape(id));
         let mut request =
-            self.request("GET", &path, Ok(String::new()), |json| Document::read(json).map(Some));
+            self.request("GET", &self.doc(id), Ok(String::new()), |json| Document::read(json).map(Some));
         request.missing = Some(|| None);
         request
     }
 
     pub fn delete(&self, id: &str) -> Request<()> {
-        self.request("DELETE", &format!("/docs/{}", escape(id)), Ok(String::new()), |_| Some(()))
+        self.request("DELETE", &self.doc(id), Ok(String::new()), |_| Some(()))
     }
 
     /// Starts a search for the nearest documents.
@@ -1085,7 +1215,8 @@ impl Search {
 
     /// The nearest documents, best first.
     pub fn send(self) -> Result<Vec<Hit>> {
-        let request = self.collection.request("POST", "/search", self.body(), |json| {
+        let path = format!("/search{}", self.collection.query);
+        let request = self.collection.request("POST", &path, self.body(), |json| {
             let hit = |h: &Json| {
                 Some(Hit {
                     id: h.get("id")?.str()?.to_string(),

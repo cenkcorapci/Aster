@@ -29,6 +29,12 @@ public typealias Index = dev.asterdb.Index
 /** How vectors are stored. */
 public typealias Encoding = dev.asterdb.Encoding
 
+/** How many replicas in a cluster a request waits for (server 1.8.0 or newer). */
+public typealias Consistency = dev.asterdb.Consistency
+
+/** The state of a cluster. */
+public typealias Cluster = dev.asterdb.Cluster
+
 /** How a search over several named vectors combines their scores. */
 public typealias Fusion = dev.asterdb.Fusion
 
@@ -144,6 +150,9 @@ public class Aster internal constructor(private val client: AsterClient) {
     /** Totals of the server. */
     public suspend fun usage(): Usage = client.usageAsync().await()
 
+    /** The nodes of the cluster and their state (server 1.8.0 or newer). */
+    public suspend fun cluster(): Cluster = client.clusterAsync().await()
+
     /** Flushes every collection, for example before a shutdown. Returns how many. */
     public suspend fun flushAll(): Long = client.flushAllAsync().await()
 
@@ -154,6 +163,14 @@ public class Aster internal constructor(private val client: AsterClient) {
 /** Handle to one collection. Immutable and thread-safe. */
 public class AsterCollection
 internal constructor(private val collection: dev.asterdb.Collection) {
+    /**
+     * The same collection, whose reads, writes and searches wait for this many replicas, whatever
+     * it is set to (server 1.8.0 or newer):
+     * `products.withConsistency(Consistency.ALL).get("sku-1")`.
+     */
+    public fun withConsistency(level: Consistency): AsterCollection =
+        AsterCollection(collection.withConsistency(level))
+
     /** Inserts or replaces one document. */
     public suspend fun upsert(document: Document) {
         collection.upsertAsync(document).await()
@@ -283,6 +300,18 @@ public open class ChangeableSettings internal constructor() {
     /** Largest size of the vectors: count x dimension x 4 bytes. */
     public var storageQuotaBytes: Long? = null
 
+    /**
+     * How many nodes of a cluster have a copy (server 1.8.0 or newer). Default that of the server,
+     * normally 3. A change moves the data in the background.
+     */
+    public var replicationFactor: Int? = null
+
+    /** How many copies in a cluster a write waits for. Default [Consistency.QUORUM]. */
+    public var writeConsistency: Consistency? = null
+
+    /** How many copies a read or a search asks. Default [Consistency.QUORUM]. */
+    public var readConsistency: Consistency? = null
+
     internal fun applyTo(builder: SettingsBuilder<*>) {
         hnswEfSearch?.let(builder::hnswEfSearch)
         ivfProbes?.let(builder::ivfProbes)
@@ -290,6 +319,9 @@ public open class ChangeableSettings internal constructor() {
         memoryBudgetBytes?.let(builder::memoryBudgetBytes)
         maxQps?.let(builder::maxQps)
         storageQuotaBytes?.let(builder::storageQuotaBytes)
+        replicationFactor?.let(builder::replicationFactor)
+        writeConsistency?.let(builder::writeConsistency)
+        readConsistency?.let(builder::readConsistency)
     }
 }
 

@@ -17,6 +17,7 @@ cc_test(
     srcs = ["aster_client_test.cc"],
     deps = [
         ":aster_client",
+        "//aster/cluster",
         "//aster/server",
         "@googletest//:gtest_main",
     ],

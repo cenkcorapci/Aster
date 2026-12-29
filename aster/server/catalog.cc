@@ -264,6 +264,34 @@ Result<IndexKind> Catalog::IndexFromString(const std::string& s) {
   return Status::InvalidArgument("unknown index");
 }
 
+std::string Catalog::ConsistencyToString(Consistency c) {
+  switch (c) {
+    case Consistency::kOne:
+      return "one";
+    case Consistency::kQuorum:
+      return "quorum";
+    case Consistency::kAll:
+      return "all";
+  }
+  return "quorum";
+}
+
+Result<Consistency> Catalog::ConsistencyFromString(const std::string& s) {
+  for (const auto c :
+       {Consistency::kOne, Consistency::kQuorum, Consistency::kAll}) {
+    if (ConsistencyToString(c) == s) return c;
+  }
+  return Status::InvalidArgument("consistency must be one, quorum or all");
+}
+
+Result<VectorSchema> Catalog::SchemaFor(const CollectionInfo& info) {
+  std::vector<VectorField> named;
+  for (const VectorInfo& vector : info.vectors) {
+    named.push_back(ToField(vector, info));
+  }
+  return VectorSchema::Make(ToField(Unnamed(info), info), std::move(named));
+}
+
 Status Catalog::CheckVectors(CollectionInfo* info) {
   std::vector<VectorField> named;
   uint64_t dimension = info->dimension;
@@ -428,7 +456,32 @@ bool ParseCatalogLine(const std::string& line, CollectionInfo* info) {
   return named == !info->vectors.empty();
 }
 
+// Settings that only mean something in a cluster.
+Status CheckReplication(uint32_t factor) {
+  if (factor <= 1) return Status::Ok();
+  return Status::InvalidArgument(
+      "replication_factor above 1 needs a cluster (docs/cluster.md)");
+}
+
 }  // namespace
+
+std::string Catalog::ToLine(const CollectionInfo& info) {
+  return CatalogLine(info);
+}
+
+Result<CollectionInfo> Catalog::FromLine(const std::string& line) {
+  CollectionInfo info;
+  std::string text = line;
+  if (text.ends_with('\n')) text.pop_back();
+  if (!ParseCatalogLine(text, &info)) {
+    return Status::Corruption("bad collection settings");
+  }
+  if (auto st = ValidateName(info.name); !st.ok()) return st;
+  if (info.dimension > 0) {
+    if (auto st = CheckVectors(&info); !st.ok()) return st;
+  }
+  return info;
+}
 
 Result<std::shared_ptr<Db>> Catalog::OpenDb(const CollectionInfo& info) const {
   Db::Options options;
@@ -452,6 +505,12 @@ Result<std::shared_ptr<Db>> Catalog::OpenDb(const CollectionInfo& info) const {
   options.compaction_tier_threshold = options_.compaction_tier_threshold;
   options.max_segments_before_compact = options_.max_segments_before_compact;
   options.idle_compaction_ms = options_.idle_compaction_ms;
+  if (options_.purge_tombstones_before) {
+    options.purge_tombstones_before =
+        [ask = options_.purge_tombstones_before, name = info.name] {
+          return ask(name);
+        };
+  }
   options.storage_mode = info.storage_mode;
   options.object_store = options_.object_store;
   options.resource_limits = info.resource_limits;
@@ -582,6 +641,9 @@ Status Catalog::ConfigureCollection(const CollectionInfo& info) {
 
 Status Catalog::Configure(const CollectionInfo& requested) {
   if (auto st = ValidateName(requested.name); !st.ok()) return st;
+  if (auto st = CheckReplication(requested.replication.factor); !st.ok()) {
+    return st;
+  }
   CollectionInfo info = requested;
   if (auto st = CheckVectors(&info); !st.ok()) return st;
 
@@ -626,6 +688,9 @@ Status Catalog::CreateCollection(const CollectionInfo& info) {
   if (infos_.count(info.name) == 0) {
     CollectionInfo checked = info;
     if (auto st = CheckVectors(&checked); !st.ok()) return st;
+    if (auto st = CheckReplication(info.replication.factor); !st.ok()) {
+      return st;
+    }
     if (auto st = AddPlaceholder(info.name); !st.ok()) return st;
     added = true;
   }
@@ -659,10 +724,17 @@ void CollectionChanges::ApplyTo(CollectionInfo* info) const {
     info->ivf_probes = *ivf_probes;
     for (VectorInfo& vector : info->vectors) vector.ivf_probes = 0;
   }
+  if (replication_factor) info->replication.factor = *replication_factor;
+  if (write_consistency) info->replication.write = *write_consistency;
+  if (read_consistency) info->replication.read = *read_consistency;
 }
 
 Result<CollectionInfo> Catalog::UpdateCollection(
     const std::string& name, const CollectionChanges& changes) {
+  if (auto st = CheckReplication(changes.replication_factor.value_or(0));
+      !st.ok()) {
+    return st;
+  }
   std::lock_guard update_lock(update_mu_);
   std::shared_ptr<Db> db;
   CollectionInfo updated;
@@ -754,6 +826,57 @@ Result<std::shared_ptr<Db>> Catalog::LookupDb(const std::string& name) const {
     return Status::NotFound("collection not found");
   }
   return it->second;
+}
+
+Result<CollectionInfo> Catalog::Describe(const std::string& name) const {
+  auto info = GetCollection(name);
+  if (!info) return Status::NotFound("collection not found");
+  return *std::move(info);
+}
+
+Result<CollectionStats> Catalog::Statistics(
+    const std::string& collection) const {
+  auto stats = Stats(collection);
+  if (!stats) return Status::NotFound("collection not found");
+  return *std::move(stats);
+}
+
+Status Catalog::Write(const std::string& collection, std::vector<Row> rows,
+                      const WriteOptions&) {
+  return UpsertBatch(collection, std::move(rows));
+}
+
+Status Catalog::Remove(const std::string& collection, const RowId& id,
+                       Timestamp timestamp, const WriteOptions&) {
+  return Delete(collection, id, timestamp);
+}
+
+Result<std::optional<Row>> Catalog::Read(const std::string& collection,
+                                         const RowId& id,
+                                         std::optional<Consistency>) const {
+  return Get(collection, id);
+}
+
+Result<std::vector<SearchHit>> Catalog::Find(
+    const std::string& collection, const SearchRequest& request,
+    std::optional<Consistency>) const {
+  return Search(collection, request);
+}
+
+Status Catalog::FlushAll(size_t* flushed) {
+  for (const CollectionInfo& info : ListCollections()) {
+    if (info.dimension == 0) continue;  // created but not configured: no data
+    const Status st = Flush(info.name);
+    if (st.code() == StatusCode::kNotFound) continue;  // dropped meanwhile
+    if (!st.ok()) return st;
+    ++*flushed;
+  }
+  return Status::Ok();
+}
+
+Result<std::shared_ptr<Db>> Catalog::Open(const std::string& collection) const {
+  std::lock_guard lock(mu_);
+  return LookupDb(collection);
 }
 
 Status Catalog::Upsert(const std::string& collection, Row row) {

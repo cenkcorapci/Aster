@@ -6,7 +6,7 @@ the [Java client](https://github.com/cenkcorapci/Aster/tree/main/clients/java) a
 JVM 17 or newer, Kotlin 2.1 or newer.
 
 ```kotlin
-implementation("dev.asterdb:aster-client-kotlin:1.7.1")
+implementation("dev.asterdb:aster-client-kotlin:1.8.0")
 ```
 
 ```kotlin
@@ -100,6 +100,22 @@ Changing a collection needs server 1.6.0 or newer; indexes, encodings, several v
 
 In a `CollectionInfo`, a metric, index or encoding is `UNKNOWN` if each named vector has its own
 (see `vectors`), or if this client does not know it.
+
+## Clusters
+
+In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
+newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
+changed while it is in use:
+
+```kotlin
+val products = aster.createCollection("products", dimension = 384) {
+    replicationFactor = 3
+    readConsistency = Consistency.ONE
+}
+products.configure { replicationFactor = 2; writeConsistency = Consistency.ALL }
+products.withConsistency(Consistency.QUORUM).get("sku-1") // for one request
+val nodes = aster.cluster().nodes() // and their state
+```
 
 ## API key and errors
 

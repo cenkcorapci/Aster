@@ -441,9 +441,10 @@ enhancements.
 
 ## 8. Distributed indexing and search
 
-This section describes the target. The ring, gossip, replication and rebalancing
-exist as library code in `aster/distributed`; scatter-gather search between nodes
-and anti-entropy repair do not, and neither server is distributed.
+This section describes the target, in which a collection is split over nodes. Its ring, gossip
+and rebalancing exist as library code in `aster/distributed`. The servers replicate since
+1.8.0, but keep a collection whole on each of its nodes, so that a search needs no
+scatter-gather over ranges: see [cluster](cluster.md).
 
 Everything above is per node — in fact per **vnode**: each vnode's data is
 an independent LSM tree with independent segments and graphs. This is what

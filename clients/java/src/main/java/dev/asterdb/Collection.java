@@ -3,6 +3,7 @@ package dev.asterdb;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -11,14 +12,30 @@ import java.util.concurrent.CompletableFuture;
 public final class Collection {
   private final AsterClient client;
   private final String path;
+  private final String query; // of requests about documents
 
   Collection(AsterClient client, String name) {
+    this(client, "/v1/collections/" + AsterClient.escape(name), "");
+  }
+
+  private Collection(AsterClient client, String path, String query) {
     this.client = client;
-    this.path = "/v1/collections/" + AsterClient.escape(name);
+    this.path = path;
+    this.query = query;
+  }
+
+  /**
+   * The same collection, whose reads, writes and searches wait for this many replicas, whatever it
+   * is set to (server 1.8.0 or newer): {@code
+   * products.withConsistency(Consistency.ALL).get("sku-1")}.
+   */
+  public Collection withConsistency(Consistency level) {
+    String name = level.name().toLowerCase(Locale.ROOT);
+    return new Collection(client, path, "?consistency=" + name);
   }
 
   private String doc(String id) {
-    return path + "/docs/" + AsterClient.escape(id);
+    return path + "/docs/" + AsterClient.escape(id) + query;
   }
 
   CompletableFuture<Collection> create(Map<String, Object> request) {
@@ -103,7 +120,7 @@ public final class Collection {
     return client
         .send(
             "POST",
-            path + "/docs",
+            path + "/docs" + query,
             () -> json(Map.of("docs", documents.stream().map(Collection::request).toList())))
         .thenApply(answer -> null);
   }
@@ -211,7 +228,7 @@ public final class Collection {
 
   CompletableFuture<List<Hit>> search(Map<String, Object> request) {
     return client
-        .send("POST", path + "/search", () -> json(request))
+        .send("POST", path + "/search" + query, () -> json(request))
         .thenApply(
             answer ->
                 ((List<?>) answer.get("hits"))

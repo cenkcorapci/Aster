@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "aster/core/status.h"
 #include "aster/rpc/server.h"
@@ -30,9 +31,23 @@ struct TomlCatalogConfig {
   std::optional<uint64_t> idle_compaction_ms;
 };
 
+// Present when this server is a node of a cluster (docs/cluster.md).
+struct TomlClusterConfig {
+  std::optional<std::string> node_id;
+  std::optional<std::vector<std::string>> nodes;  // "id=host:port"
+  std::optional<std::vector<std::string>> leaving;
+  std::optional<std::string> host;
+  std::optional<uint32_t> replication_factor;
+  std::optional<Consistency> write_consistency;
+  std::optional<Consistency> read_consistency;
+  std::optional<uint64_t> request_timeout_ms;
+  std::optional<uint64_t> repair_interval_seconds;
+};
+
 struct TomlConfig {
   TomlServerConfig server;
   TomlCatalogConfig catalog;
+  TomlClusterConfig cluster;
 };
 
 // Parse TOML from an in-memory string (tests use this to avoid file IO).

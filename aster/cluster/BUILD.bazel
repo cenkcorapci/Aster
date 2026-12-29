@@ -1,0 +1,51 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# Several servers that keep copies of the same collections (docs/cluster.md).
+cc_library(
+    name = "cluster",
+    srcs = [
+        "coordinator.cc",
+        "purge_bounds.h",
+        "record.cc",
+        "repair.cc",
+        "replica.cc",
+        "schema.cc",
+        "transport.cc",
+    ],
+    hdrs = [
+        "cluster_catalog.h",
+        "record.h",
+        "transport.h",
+        "wire.h",
+    ],
+    target_compatible_with = select({
+        "//platforms:is_baremetal": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//aster/core",
+        "//aster/db",
+        "//aster/metrics",
+        "//aster/server",
+        "//aster/storage",
+    ],
+)
+
+cc_test(
+    name = "cluster_test",
+    size = "medium",
+    srcs = ["cluster_test.cc"],
+    shard_count = 4,
+    target_compatible_with = select({
+        "//platforms:is_baremetal": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":cluster",
+        "//aster/server",
+        "@googletest//:gtest_main",
+    ],
+)

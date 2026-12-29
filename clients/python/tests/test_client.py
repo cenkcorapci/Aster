@@ -552,6 +552,56 @@ class LiveServerTests(unittest.TestCase):
             self.client.collection("missing_col").upsert("x", [1, 0])
         col.drop()
 
+    def test_a_single_server_is_not_a_cluster(self):
+        self.assertFalse(self.client.cluster()["enabled"])
+        with self.assertRaises(AsterError) as cm:
+            self.client.new_collection("repl").dimension(2).replication(3).create()
+        self.assertEqual(cm.exception.status, 400)
+        col = self.client.create_collection("levels", 2)
+        col.upsert("a", [1, 0], consistency="ALL")
+        self.assertEqual(col.with_consistency("one").get("a").id, "a")
+        col.drop()
+
+
+@unittest.skipUnless(os.environ.get("ASTER_CLUSTER_URL"), "ASTER_CLUSTER_URL not set")
+class ClusterTests(unittest.TestCase):
+    def test_replication(self):
+        client = Client(
+            base_url=os.environ["ASTER_CLUSTER_URL"], api_key=os.environ["ASTER_AUTH_KEY"]
+        )
+        cluster = client.cluster()
+        self.assertTrue(cluster["enabled"])
+        self.assertEqual([n["id"] for n in cluster["nodes"]], ["n1", "n2", "n3"])
+        col = (
+            client.new_collection("py-cluster")
+            .dimension(2)
+            .replication(2, write="all", read="ONE")
+            .create()
+        )
+        try:
+            info = col.info()
+            self.assertEqual(info["replication_factor"], 2)
+            self.assertEqual((info["write_consistency"], info["read_consistency"]), ("all", "one"))
+            self.assertEqual(len(info["replicas"]), 2)
+            careful = col.with_consistency("all")
+            careful.upsert("a", [1, 0])
+            careful.upsert_batch([{"id": "b", "vector": [0, 1]}])
+            self.assertEqual(careful.get("a").id, "a")
+            self.assertEqual([h.id for h in careful.query([1, 0]).run()], ["a", "b"])
+            self.assertEqual([h.id for h in col.search([1, 0], consistency="QUORUM")], ["a", "b"])
+            careful.delete("b")
+            self.assertIsNone(col.get("b", consistency="all"))
+            info = col.configure(
+                replication_factor=3, write_consistency="quorum", read_consistency="quorum"
+            )
+            self.assertEqual((info["replication_factor"], info["read_consistency"]), (3, "quorum"))
+            self.assertEqual(col.get("a").id, "a")
+            with self.assertRaises(AsterError) as cm:
+                col.get("a", consistency="most")
+            self.assertEqual(cm.exception.status, 400)
+        finally:
+            col.drop()
+
 
 if __name__ == "__main__":
     unittest.main()
