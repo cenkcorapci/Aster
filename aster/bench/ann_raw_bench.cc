@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "aster/db/db.h"
+#include "aster/index/distance.h"
 #include "aster/index/vector_encoding.h"
 
 namespace {
@@ -92,6 +93,7 @@ int main(int argc, char** argv) {
   uint32_t m = 16, ef_construction = 200;
   bool exact = false;
   bool single_upsert = false;
+  size_t self = 0;  // rows to search by their own vector
 
   for (int i = 1; i < argc; ++i) {
     auto need = [&](const char* flag) -> const char* {
@@ -138,6 +140,8 @@ int main(int argc, char** argv) {
       metric_name = need("--metric");
     } else if (std::strcmp(argv[i], "--encoding") == 0) {
       encoding_name = need("--encoding");
+    } else if (std::strcmp(argv[i], "--self") == 0) {
+      self = static_cast<size_t>(std::strtoull(need("--self"), nullptr, 10));
     } else if (std::strcmp(argv[i], "--exact") == 0) {
       exact = true;
     } else if (std::strcmp(argv[i], "--single-upsert") == 0) {
@@ -232,6 +236,7 @@ int main(int argc, char** argv) {
     }
     Lat lat;
     double recall_sum = 0;
+    size_t first = 0;
     const auto t_search = Clock::now();
     for (size_t qi = 0; qi < nq; ++qi) {
       const auto a = Clock::now();
@@ -242,6 +247,7 @@ int main(int argc, char** argv) {
       for (uint32_t k = 0; k < top_k && k < k_gt; ++k) {
         truth.insert(gt[qi * k_gt + k]);
       }
+      if (!hits.empty() && hits[0].id == std::to_string(gt[qi * k_gt])) ++first;
       uint32_t hit = 0;
       for (const auto& h : hits) {
         const int32_t id = static_cast<int32_t>(std::strtol(h.id.c_str(), nullptr, 10));
@@ -255,12 +261,34 @@ int main(int argc, char** argv) {
     std::printf(
         "n=%zu nq=%zu dim=%u metric=%s encoding=%s mode=%s m=%u efc=%u ef=%u "
         "top_k=%u load_s=%.3f qps=%.1f mean_ms=%.5f p50_ms=%.3f p95_ms=%.3f recall@%u=%.4f "
-        "errors=%llu\n",
+        "recall@1=%.4f errors=%llu\n",
         n, nq, dim, metric_name.c_str(), encoding_name.c_str(),
         exact ? "exact" : "hnsw", m, ef_construction, ef, top_k, load_sec,
         search_sec > 0 ? static_cast<double>(nq) / search_sec : 0.0, lat.Mean(),
         lat.Pct(50), lat.Pct(95), top_k, nq > 0 ? recall_sum / static_cast<double>(nq) : 0.0,
+        nq > 0 ? static_cast<double>(first) / static_cast<double>(nq) : 0.0,
         static_cast<unsigned long long>(errors));
+    if (self == 0) continue;
+    // A copy of the row with the same score is as good.
+    size_t missed = 0;
+    const size_t step = std::max<size_t>(1, n / self);
+    size_t asked = 0;
+    for (size_t i = 0; i < n; i += step, ++asked) {
+      aster::SearchRequest req;
+      req.vector.assign(
+          train.begin() + static_cast<std::ptrdiff_t>(i * dim),
+          train.begin() + static_cast<std::ptrdiff_t>((i + 1) * dim));
+      req.top_k = 1;
+      req.ef_search = ef;
+      const auto hits = db.Search(req);
+      const float own = aster::Score(opt.metric, req.vector, req.vector);
+      if (hits.empty() ||
+          (hits[0].id != std::to_string(i) &&
+           hits[0].score < own - 1e-5f * (1 + std::abs(own)))) {
+        ++missed;
+      }
+    }
+    std::printf("ef=%u self_missed=%zu of=%zu\n", ef, missed, asked);
   }
   return errors == 0 ? 0 : 2;
 }

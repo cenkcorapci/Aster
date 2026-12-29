@@ -21,6 +21,7 @@ using hnsw_internal::Better;
 using hnsw_internal::GreedyDescent;
 using hnsw_internal::ScoredNode;
 using hnsw_internal::SearchLayer;
+using hnsw_internal::SearchLayers;
 using hnsw_internal::SearchScratch;
 using hnsw_internal::SelectDiverse;
 using hnsw_internal::ThreadScratch;
@@ -100,7 +101,7 @@ class GraphBuild {
       done += batch;
     }
     ConnectAll();
-    return true;
+    return MakeFindable(cancel);
   }
 
   // Takes over the lists of `base` for the first `count` nodes of the order.
@@ -256,6 +257,53 @@ class GraphBuild {
       }
       if (!displaced) return;
     }
+  }
+
+  // Searches for every node by its own vector and links those that a narrow
+  // beam misses from where it ended. A path to them exists, but it leads
+  // through nodes too far away to be kept. False when cancelled.
+  bool MakeFindable(const std::atomic<bool>* cancel) {
+    constexpr uint32_t kBeam = 32;
+    constexpr uint32_t kBlock = 8192;  // links are added between blocks
+    const auto n = static_cast<uint32_t>(levels_.size());
+    if (n <= hnsw_internal::kBruteForceThreshold) return true;  // scanned
+    std::vector<uint32_t> ends(size_t{kBlock} * kBeam);
+    std::vector<uint32_t> counts(kBlock);
+    for (uint32_t first = 0; first < n; first += kBlock) {
+      if (cancel != nullptr && cancel->load(std::memory_order_relaxed)) {
+        return false;
+      }
+      const uint32_t count = std::min(kBlock, n - first);
+      For(count, 64, [&](size_t begin, size_t end) {
+        SearchScratch& scratch = ThreadScratch();
+        for (size_t i = begin; i < end; ++i) {
+          const auto node = static_cast<uint32_t>(first + i);
+          SearchLayers(
+              FromNode{pairs_, node},
+              [&](uint32_t v, uint16_t layer) { return Neighbors(v, layer); },
+              n, entry_, max_level_, std::min(kBeam, n), scratch);
+          counts[i] = 0;
+          // Another node with the same score is as good an answer.
+          if (scratch.pool[0].id == node ||
+              scratch.pool[0].score >= Self(node)) {
+            continue;
+          }
+          counts[i] = static_cast<uint32_t>(scratch.pool.size());
+          for (uint32_t j = 0; j < counts[i]; ++j) {
+            ends[i * kBeam + j] = scratch.pool[j].id;
+          }
+        }
+      });
+      for (uint32_t i = 0; i < count; ++i) {
+        for (uint32_t j = 0; j < counts[i]; ++j) {
+          uint32_t* record = Record(ends[size_t{i} * kBeam + j], 0);
+          if (record[0] == Cap(0)) continue;  // taking a place cuts off others
+          record[++record[0]] = first + i;
+          break;
+        }
+      }
+    }
+    return true;
   }
 
   // Adds `node` to the list of a close node that can be reached. True when that

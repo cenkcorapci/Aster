@@ -302,6 +302,52 @@ TEST(Db, IdleMergeLeavesUnevenSegmentsAndCanBeOff) {
   EXPECT_FALSE(off.idle_merge_pending());
 }
 
+TEST(Db, FlushesALargeMemtableWhenIdle) {
+  const auto fill = [](Db& db, int n) {
+    std::vector<Row> rows;
+    for (int i = 0; i < n; ++i) {
+      rows.push_back(MakeRow("r" + std::to_string(i),
+                             {static_cast<float>(i), 1.0f}, 1));
+    }
+    ASSERT_TRUE(db.UpsertBatch(std::move(rows)).ok());
+  };
+  Db::Options options = SmallDb();
+  options.data_dir = ::testing::TempDir() + "/aster_db_idle_flush";
+  std::filesystem::remove_all(options.data_dir);
+  options.idle_compaction_ms = 60000;
+  {
+    auto opened = Db::Open(options);
+    ASSERT_TRUE(opened.ok());
+    fill(*opened.value(), 3000);
+    EXPECT_TRUE(opened.value()->idle_merge_pending());
+    EXPECT_EQ(opened.value()->memtable_rows(), 3000u);
+  }
+  // Also what a restart read back from the log.
+  options.idle_compaction_ms = 50;
+  auto opened = Db::Open(options);
+  ASSERT_TRUE(opened.ok());
+  Db& db = *opened.value();
+  ASSERT_TRUE(WaitFor([&] { return db.memtable_rows() == 0; }));
+  EXPECT_FALSE(db.idle_merge_pending());
+  EXPECT_EQ(db.approximate_row_count(), 3000u);
+  EXPECT_TRUE(db.Get("r2999").has_value());
+
+  // Writes that go on put it off; few rows are left where they are.
+  options.data_dir.clear();
+  options.idle_compaction_ms = 500;
+  Db busy(options);
+  fill(busy, 3000);
+  for (int i = 0; i < 100; ++i) {  // one second
+    ASSERT_TRUE(busy.Upsert(MakeRow("w", {1, 2}, i + 1)).ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(busy.memtable_rows(), 3001u);
+  EXPECT_TRUE(WaitFor([&] { return busy.memtable_rows() == 0; }));
+  Db few(options);
+  fill(few, 100);
+  EXPECT_FALSE(few.idle_merge_pending());
+}
+
 TEST(Db, IdleMergeWaitsForWritesToPause) {
   Db::Options options = SmallDb();
   options.idle_compaction_ms = 400;

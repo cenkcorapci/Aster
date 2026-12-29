@@ -201,8 +201,14 @@ void Db::Impl::ApplyLocked(PendingWrite& write) {
   if (active_->first_write.load(std::memory_order_relaxed) == 0) {
     active_->first_write.store(NowTicks(), std::memory_order_relaxed);
   }
+  const bool was_large = active_->rows.snapshot() >= kIdleFlushRows;
   for (Row& row : write.rows) active_->rows.Apply(std::move(row));
   ++writes_;
+  // The flush thread sleeps until there is something to watch.
+  if (!was_large && active_->rows.snapshot() >= kIdleFlushRows &&
+      flushes_when_idle()) {
+    RequestFlush();
+  }
 }
 
 size_t Db::Impl::memtable_limit() const {

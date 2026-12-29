@@ -29,8 +29,9 @@ TOML is parsed as a strict subset:
     - `memtable_flush_bytes` (integer, > 0)
     - `compaction_tier_threshold` (integer, > 0)
     - `max_segments_before_compact` (integer, > 0)
-    - `idle_compaction_ms` (integer, default 5000; 0 disables): merge leftover
-      segments once no write arrived for this long
+    - `idle_compaction_ms` (integer, default 5000; 0 disables): once no write
+      arrived for this long, flush 2,048 or more rows that have no index yet, and merge
+      leftover segments
   - `[cluster]`: `node_id`, `nodes`, `leaving`, `host`, `replication_factor`,
     `write_consistency`, `read_consistency`, `request_timeout_ms` and
     `repair_interval_seconds`, explained in [cluster](cluster.md#configuration)

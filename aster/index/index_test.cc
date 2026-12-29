@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <numeric>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -370,6 +372,54 @@ TEST(HnswBuild, BuildsFixtureWithinDegreeBounds) {
       }
     }
   }
+}
+
+// Outliers between dense clusters get few links into them. A path to each
+// exists, but a search must also find it with a narrow beam.
+TEST(HnswBuild, FindsEveryRowByItsOwnVector) {
+  constexpr uint32_t kDim = 24;
+  constexpr uint32_t kRows = 12000;
+  std::mt19937 rng(7);
+  std::normal_distribution<float> normal;
+  std::vector<std::vector<float>> centers(60, std::vector<float>(kDim));
+  for (auto& center : centers) {
+    for (float& x : center) x = normal(rng);
+  }
+  std::vector<std::vector<float>> vectors(kRows, std::vector<float>(kDim));
+  for (uint32_t i = 0; i < kRows; ++i) {
+    const float spread = i % 10 == 0 ? 1.5f : 0.15f;
+    for (uint32_t d = 0; d < kDim; ++d) {
+      vectors[i][d] = centers[i % 60][d] + spread * normal(rng);
+    }
+  }
+  const auto missed = [&](const HnswGraph& graph) {
+    int count = 0;
+    for (uint32_t i = 0; i < kRows; ++i) {
+      const auto hits =
+          HnswSearch(Metric::kCosine, graph, vectors, vectors[i], 1, 32);
+      count += hits.empty() || hits[0].first != i;
+    }
+    return count;
+  };
+  const HnswBuilder builder(Metric::kCosine, HnswParams{}, 1, 4);
+  auto graph = HnswBuilder(builder).Build(vectors);
+  ASSERT_TRUE(graph.ok());
+  EXPECT_EQ(missed(graph.value()), 0);
+
+  // The same for a graph that continues from one over two thirds of the rows.
+  std::vector<float> dense;
+  for (const auto& v : vectors) dense.insert(dense.end(), v.begin(), v.end());
+  auto store = CompactVectorStore::Encode(VectorEncoding::kFloat32, kDim,
+                                          dense.data(), kRows);
+  ASSERT_TRUE(store.ok());
+  std::vector<uint32_t> all(kRows);
+  std::iota(all.begin(), all.end(), 0u);
+  const std::vector<uint32_t> part(all.begin(), all.begin() + kRows / 3 * 2);
+  auto base = HnswBuilder(builder).Build(store.value(), part, part);
+  ASSERT_TRUE(base.ok());
+  auto extended = HnswBuilder(builder).Extend(base.value(), part, store.value(), all);
+  ASSERT_TRUE(extended.ok());
+  EXPECT_EQ(missed(extended.value()), 0);
 }
 
 TEST(HnswBuild, EmptyAndSingleNode) {

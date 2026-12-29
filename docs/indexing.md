@@ -202,12 +202,17 @@ already kept. This prevents all links pointing into one dense cluster and
 is what preserves graph navigability — a plain "M closest" selection
 measurably hurts recall on clustered data.
 
-Two additions keep every row within reach (since 1.7.1):
+Three additions keep every row within reach (the first two since 1.7.1):
 
 - Neighbors with the same vector as `x` get at most a quarter of its places.
   Otherwise the many copies that bit vectors have would link only to each other.
 - After building or merging, Aster walks layer 0 from the entry point and links
   each node it did not reach to a close one that has room.
+- Then it searches for every row by its own vector with `ef = 32`, and links each
+  row that is not found from where that search ended (since 1.9.1). A path to such a
+  row existed, but it led through nodes too far away for a narrow beam to keep. Before,
+  a search for one of 1,000,000 GloVe vectors missed that very row in 3.7% of cases with
+  `ef = 64`; now in 0.03%. Builds take about a third longer.
 
 Build cost is `O(N · log N · ef_construction · d)` in practice; building is
 the expensive part of HNSW, which is precisely why Aster never rebuilds
@@ -432,6 +437,11 @@ one merge at a time per process. A segment takes part only if it is at most
 trickle of writes does not rewrite a large segment again and again. The merge
 continues from the largest graph (§6.2). `Compact()`, or a `Flush()` that has
 something to compact, cancels it.
+
+**Idle flushes** (since 1.9.1). Searches go through a memtable row by row. One with
+2,048 rows or more is therefore flushed after the same pause, without waiting for
+`memtable_flush_bytes`, and gets an index. 100,000 vectors of 100 dimensions fit into the
+default 64 MiB: they were scanned by every search until more data came.
 
 ### 6.2 Graph merge strategies
 

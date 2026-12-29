@@ -62,6 +62,9 @@ class Db::Impl {
 
   size_t segment_count() const;
   bool idle_merge_pending() const;
+  bool idle_work_pending() const {
+    return idle_flush_pending() || idle_merge_pending();
+  }
   size_t column_bytes() const;
   // Whether any segment has rows that will expire.
   bool expiry_pending() const;
@@ -267,6 +270,12 @@ class Db::Impl {
   // multi-tenant server, should not cost more than it must. Needs
   // background_mu_.
   void StartOnce(std::thread& thread, void (Impl::*loop)());
+  // Memtables are searched row by row. One with this many rows is flushed once
+  // writes pause, to be searched by an index: smaller ones cost no more than
+  // an additional graph.
+  static constexpr uint32_t kIdleFlushRows = 2048;
+  bool flushes_when_idle() const;
+  bool idle_flush_pending() const;
   void FlushLoop();
   void CompactionLoop();
   void IndexLoop();

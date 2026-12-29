@@ -261,14 +261,28 @@ void Db::Impl::FlushLoop() {
   constexpr uint64_t kDayMs = 24ull * 3600 * 1000;  // keeps the clock in range
   const auto max_age =
       std::chrono::milliseconds(std::min(options_.memtable_flush_ms, kDayMs));
+  const auto idle =
+      std::chrono::milliseconds(std::min(options_.idle_compaction_ms, kDayMs));
+  uint64_t seen = writes_.load();
+  auto seen_at = std::chrono::steady_clock::now();
   std::unique_lock lock(background_mu_);
   for (;;) {
     const auto wake = [&] { return stopping_ || flush_requested_; };
-    if (max_age.count() > 0) {
-      flush_cv_.wait_for(lock, max_age, wake);
+    const bool watch = idle_flush_pending();
+    if (watch || max_age.count() > 0) {
+      const auto nap = !watch                 ? max_age
+                       : max_age.count() == 0 ? idle
+                                              : std::min(idle, max_age);
+      flush_cv_.wait_for(lock, nap, wake);
     } else {
       flush_cv_.wait(lock, wake);
     }
+    const auto now = std::chrono::steady_clock::now();
+    if (const uint64_t writes = writes_.load(); writes != seen) {
+      seen = writes;
+      seen_at = now;
+    }
+    const bool paused = watch && now - seen_at >= idle;
     const bool stopping = stopping_;
     flush_requested_ = false;
     lock.unlock();
@@ -283,6 +297,7 @@ void Db::Impl::FlushLoop() {
                            std::chrono::steady_clock::duration(
                                active_->first_write.load());
           if (active_->rows.approximate_bytes() >= memtable_limit() ||
+              (paused && active_->rows.snapshot() >= kIdleFlushRows) ||
               (max_age.count() > 0 && age >= max_age)) {
             (void)RotateLocked();  // no-op when empty
           }
@@ -436,6 +451,18 @@ bool Db::Impl::expiry_pending() const {
                      [](const LiveSegment& s) {
                        return s.segment->rows().has_expiry();
                      });
+}
+
+bool Db::Impl::flushes_when_idle() const {
+  return ASTER_ENABLE_HNSW && options_.background_index_build &&
+         options_.idle_compaction_ms > 0 &&
+         (options_.compaction_tier_threshold > 0 ||
+          options_.max_segments_before_compact > 0);
+}
+
+bool Db::Impl::idle_flush_pending() const {
+  return flushes_when_idle() &&
+         CurrentView()->active->rows.snapshot() >= kIdleFlushRows;
 }
 
 bool Db::Impl::idle_merge_pending() const {

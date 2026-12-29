@@ -3,6 +3,30 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
+## [1.9.1] - 2026-12-29
+
+Searches are faster after loading, and find a row by its own vector.
+
+### Performance
+- **Rows that were loaded last get an index too.** Up to 64 MiB of them stayed in memory without
+  one until more data came, and every search went through them one by one. Now they are indexed once
+  writes pause (`idle_compaction_ms`, 5 seconds). Over HTTP with 100,000 vectors of 100 dimensions
+  on an Apple M4, a search takes 0.07 ms instead of 0.42, and 16 clients get 61,700 searches per
+  second instead of 2,700.
+
+### Fixed
+- **A search for a stored vector finds that row.** With the default `ef_search`, 3.7% of 1,000,000
+  GloVe vectors were not found by their own vector; now 0.03%. With 200,000 it was 1.1%, and now none
+  of the 20,000 tried. Graphs built from now on have this; existing ones get it when their
+  segments are merged. Building an index takes about a third longer.
+
+### Changed
+- `idle_merge_pending` in the statistics of a collection is also true while rows wait to be indexed.
+- `ann_raw_bench` reports `recall@1` and, with `--self`, rows not found by their own vector.
+
+### Documentation
+- Columns, words and expiry in C++, publishing by hand, and current benchmark results.
+
 ## [1.9.0] - 2026-12-29
 
 Documents have typed values, and searches find words and sparse vectors in them, filter, sort,

@@ -123,8 +123,9 @@ class Db {
     // few or too different in size for the triggers above are merged too: each
     // one costs every search a graph walk. Only segments whose size is at most
     // compaction_bucket_ratio times that of all smaller ones together are
-    // rewritten, so data is not rewritten over and over. 0 disables this, as
-    // does disabling both triggers.
+    // rewritten, so data is not rewritten over and over. A memtable with 2048
+    // rows or more is flushed after the same pause, as searches go through it
+    // row by row. 0 disables both, as does disabling both triggers.
     uint64_t idle_compaction_ms = 5000;
     // Largest segment file a compaction writes; a bigger merge is split into
     // several segments with disjoint id ranges. 0 = the format's limit (4 GiB).
@@ -260,7 +261,8 @@ class Db {
   Status Compact();
 
   size_t segment_count() const;
-  // Whether segments will be merged once writes pause (idle_compaction_ms).
+  // Whether rows will be flushed or segments merged once writes pause
+  // (idle_compaction_ms).
   bool idle_merge_pending() const;
   // Of the columns and their indexes in all segments.
   size_t column_bytes() const;
