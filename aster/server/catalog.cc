@@ -1257,6 +1257,7 @@ std::optional<CollectionStats> Catalog::Stats(
   s.memtable_rows = db->memtable_rows();
   s.write_memory_bytes = db->approximate_write_memory_bytes();
   s.idle_merge_pending = db->idle_merge_pending();
+  s.column_bytes = db->column_bytes();
   if (s.segments > options_.compaction_tier_threshold) {
     s.compaction_backlog = s.segments - options_.compaction_tier_threshold;
   }

@@ -297,6 +297,7 @@ Reply ClusterCatalog::HandleCopy(uint8_t op, Reader in) const {
         out.U64(value);
       }
       out.Bool(stats->idle_merge_pending);
+      out.U64(stats->column_bytes);  // since level 1
       return Answered(out);
     }
     case kDigest:

@@ -56,6 +56,60 @@ hits, err = shop.Like("sku-1").Fields("image").Do(ctx)
 are none when a single vector was searched. `Fusion(aster.FusionScore)` combines the
 scores by their mean instead of by rank.
 
+## Columns and full-text search
+
+```go
+shop, err := client.CreateCollection(ctx, "shop", 384, aster.Cosine,
+	aster.WithColumns(map[string]aster.ColumnConfig{
+		"title": {Type: aster.StringColumn, Search: true, Stemmer: aster.StemEnglish,
+			Stopwords: []string{aster.EnglishStopwords}},
+		"brand": {Type: aster.StringColumn},
+		"price": {Type: aster.FloatColumn},
+		"terms": {Type: aster.SparseColumn},
+	}),
+	aster.TTL(30*24*time.Hour)) // vanish after that, unless a document says otherwise
+
+err = shop.Upsert(ctx, aster.Doc("sku-1", vector...).
+	WithColumn("title", "Brass desk lamp").WithColumn("brand", "acme").WithColumn("price", 49.5).
+	WithColumn("terms", aster.Sparse{17: 0.8, 4211: 0.3}).
+	WithTTL(time.Hour))
+
+hits, err := shop.Match("title", "desk lamp").Do(ctx)                                  // words
+hits, err = shop.MatchSparse("terms", aster.Sparse{17: 1.2}).Do(ctx)                   // a sparse vector
+hits, err = shop.Query(vector...).Match("title", "lamp", aster.MatchWeight(2)).Do(ctx) // both in one
+
+groups, err := shop.Query(vector...).
+	Where(aster.Col("price").Lt(60), aster.Col("brand").In("acme", "other")).
+	Sort("price").
+	GroupBy("brand"). // the best of each
+	Aggregate("offers", aster.Count()).
+	Aggregate("cheapest", aster.Col("price").Min()).
+	Select("title", "price").
+	Groups(ctx) // Do returns only the hits
+for _, group := range groups {
+	cheapest, _ := group.Aggregates.Float("cheapest")
+	title, _ := group.Hits[0].Columns.Text("title")
+	fmt.Println(group.Value, group.Count, cheapest, title)
+}
+```
+
+`Int`, `Float`, `Text` and `Sparse` return a value and whether there is one. `Decode` fills a
+struct. `WhereAny` takes alternatives, and `Eq(nil)` finds documents without a value. Bignumbers
+are strings, or a `*big.Int`, `*big.Rat` or `*big.Float`.
+`CreateCollectionWithoutVectors` makes a collection that has only columns.
+
+What the types and settings mean: [columns](https://github.com/cenkcorapci/Aster/blob/main/docs/columns.md)
+(server 1.9.0 or newer).
+
+See what is running, and stop it:
+
+```go
+client := aster.New(url, aster.WithName("shop-backend"))
+running, err := client.Queries(ctx, "shop-backend") // "" for all: ID, Client, RunningMS, ...
+err = client.StopQuery(ctx, running[0].ID)
+stopped, err := client.StopQueries(ctx, "shop-backend")
+```
+
 ## Configure and manage
 
 ```go
@@ -80,19 +134,18 @@ flushed, err := client.FlushAll(ctx)
 The settings and their limits are in the
 [client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
 `IVFLists` and `IVFProbes` tune an `IVF` index, and `Probes` a single query of it.
+`Configure` takes only settings that can be changed, which have the type `LiveSetting`.
 Changing a collection needs server 1.6.0 or newer; indexes, encodings, several vectors,
 `Like`, `Offset` and `MinScore` need 1.7.0.
 
 ## Clusters
 
 In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
-newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
-changed while it is in use:
+newer), replication and consistency (`one`, `quorum`, `all`) are set when a collection is created:
 
 ```go
 products, err := client.CreateCollection(ctx, "products", 384, aster.Cosine,
-	aster.ReplicationFactor(3), aster.ReadConsistency(aster.ConsistencyOne))
-info, err := products.Configure(ctx, aster.ReplicationFactor(2), aster.WriteConsistency(aster.ConsistencyAll))
+	aster.ReplicationFactor(3), aster.ReadConsistency(aster.ConsistencyOne), aster.VirtualNodes(16))
 doc, err := products.WithConsistency(aster.ConsistencyQuorum).Get(ctx, "sku-1") // for one request
 cluster, err := client.Cluster(ctx) // the nodes and their state
 ```

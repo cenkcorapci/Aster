@@ -266,6 +266,10 @@ Status ParseConditions(const ColumnSchema& schema, size_t index,
   const ColumnInfo& column = schema.columns()[index];
   const auto add = [&](Op op, std::string_view value) -> Status {
     Refinement::Condition condition{index, op};
+    if (value != "null") {  // which can be asked of any column
+      const auto comparable = ComparableColumn(schema, column.name);
+      if (!comparable.ok()) return comparable.status();
+    }
     if (op == Op::kIn || op == Op::kNotIn) {
       const auto list = json::ParseArray(value);
       if (!list || list->size() > kMaxListed) {
@@ -533,6 +537,7 @@ Status ParseRefinement(const json::Object& refine, const ColumnSchema& schema,
     } else if (key == "where") {
       std::vector<std::string_view> any{value};
       if (value[0] == '[') any = json::ParseArray(value).value_or(any);
+      if (any.empty()) return Bad("where must not be an empty array");
       size_t conditions = 0;
       for (const std::string_view all : any) {
         const json::Object body(all);
@@ -542,10 +547,7 @@ Status ParseRefinement(const json::Object& refine, const ColumnSchema& schema,
         }
         auto& list = out->where.emplace_back();
         for (const auto& [name, condition] : body.members()) {
-          // Whether there is a value can be asked of any column.
-          const auto column = condition == "null"
-                                  ? ColumnNamed(schema, name)
-                                  : ComparableColumn(schema, name);
+          const auto column = ColumnNamed(schema, name);
           if (!column.ok()) return column.status();
           if (auto st = ParseConditions(schema, column.value(), condition,
                                         &list);

@@ -267,7 +267,7 @@ crash: [consistency guarantees](../consistency.md).
 Data is searched in segments, each with its own index. When writes pause for five
 seconds, the server merges leftover segments in the background, which makes
 searches faster. `GET /v1/collections/{name}/stats` shows `segment_count` and
-`idle_merge_pending`. Change or disable the pause with `idle_compaction_ms` in the
+`idle_merge_pending`, and `column_bytes` how much [columns](../columns.md) take on disk. Change or disable the pause with `idle_compaction_ms` in the
 [server configuration](../server-config.md).
 
 ## Consistency in a cluster

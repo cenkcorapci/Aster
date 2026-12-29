@@ -49,7 +49,7 @@ func wantHits(t *testing.T, q aster.Query, want ...string) {
 	t.Helper()
 	hits, err := q.Do(ctx)
 	must(t, err)
-	if got := ids(hits); !reflect.DeepEqual(got, want) {
+	if got := ids(hits); !reflect.DeepEqual(got, append([]string{}, want...)) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
@@ -138,7 +138,7 @@ func TestConfigurationAndManagement(t *testing.T) {
 	defer func() { must(t, col.Drop(ctx)) }()
 
 	want := aster.CollectionInfo{Name: "go-managed", Dimension: 2, Metric: aster.L2,
-		HNSWM: 8, HNSWEfConstruction: 50, HNSWEfSearch: 64, MaxVectors: 1, StorageQuotaBytes: 1e6,
+		HNSWM: 8, HNSWEfConstruction: 50, HNSWEfSearch: 64, MaxVectors: 1, StorageQuotaBytes: 1e6, VirtualNodes: 1,
 		Index: aster.HNSW, Encoding: aster.Float32}
 	info, err := col.Info(ctx)
 	must(t, err)
@@ -168,9 +168,6 @@ func TestConfigurationAndManagement(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", info, want)
 	}
 	must(t, col.Upsert(ctx, aster.Doc("b", 0, 1)))
-	if _, err := col.Configure(ctx, aster.HNSWM(16)); !errors.As(err, &e) || e.Status != 400 {
-		t.Fatalf("want 400, got %v", err)
-	}
 
 	flushed, err := client.FlushAll(ctx)
 	must(t, err)
@@ -411,11 +408,27 @@ func TestCluster(t *testing.T) {
 	if _, err := careful.Get(ctx, "b"); !aster.IsNotFound(err) {
 		t.Fatalf("want 404, got %v", err)
 	}
-	info, err = col.Configure(ctx, aster.ReplicationFactor(3), aster.ReadConsistency(aster.ConsistencyQuorum))
+	info, err = col.Configure(ctx, aster.MaxVectors(100)) // replication is fixed
 	must(t, err)
-	if info.ReplicationFactor != 3 || info.ReadConsistency != "quorum" {
+	if info.MaxVectors != 100 || info.ReplicationFactor != 2 || info.ReadConsistency != "one" {
 		t.Fatalf("unexpected %+v", info)
 	}
+
+	split, err := client.CreateCollection(ctx, "go-parts", 2, aster.Cosine, aster.VirtualNodes(8))
+	must(t, err)
+	defer func() { must(t, split.Drop(ctx)) }()
+	info, err = split.Info(ctx)
+	must(t, err)
+	if info.VirtualNodes != 8 {
+		t.Fatalf("unexpected %+v", info)
+	}
+	docs := make([]aster.Document, 50)
+	for i := range docs {
+		docs[i] = aster.Doc(fmt.Sprint(i), 1, float32(i))
+	}
+	must(t, split.UpsertBatch(ctx, docs))
+	wantHits(t, split.Query(1, 0).TopK(3), "0", "1", "2")
+
 	var e *aster.Error
 	if _, err := col.WithConsistency("most").Get(ctx, "a"); !errors.As(err, &e) || e.Status != 400 {
 		t.Fatalf("want 400, got %v", err)

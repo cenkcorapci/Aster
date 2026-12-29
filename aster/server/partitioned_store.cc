@@ -449,6 +449,7 @@ Result<CollectionStats> PartitionedStore::Statistics(
     sum.memtable_rows += each[i].memtable_rows;
     sum.write_memory_bytes += each[i].write_memory_bytes;
     sum.compaction_backlog += each[i].compaction_backlog;
+    sum.column_bytes += each[i].column_bytes;
     sum.idle_merge_pending = sum.idle_merge_pending || each[i].idle_merge_pending;
   }
   return sum;

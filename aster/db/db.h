@@ -262,6 +262,8 @@ class Db {
   size_t segment_count() const;
   // Whether segments will be merged once writes pause (idle_compaction_ms).
   bool idle_merge_pending() const;
+  // Of the columns and their indexes in all segments.
+  size_t column_bytes() const;
   size_t memtable_rows() const;
   // Memtable + all segment rows (includes tombstones until compacted).
   size_t approximate_row_count() const;

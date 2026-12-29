@@ -7,6 +7,10 @@
 //	err = products.Upsert(ctx, aster.Doc("sku-1", 0.1, 0.2, 0.3).Tagged("sale"))
 //	hits, err := products.Query(0.1, 0.2, 0.3).TopK(5).Tagged("sale").Do(ctx)
 //
+// Documents can also have columns: values to search, filter, sort and group by.
+//
+//	shop.Match("title", "lamp").Where(aster.Col("price").Lt(60)).Select("title").Do(ctx)
+//
 // Every call blocks and honours its context, so any of them can run in a
 // goroutine. Query.Async and SearchAll do that for searches.
 package aster
@@ -86,6 +90,7 @@ const (
 type Client struct {
 	base   string
 	apiKey string
+	name   string
 	http   *http.Client
 }
 
@@ -94,6 +99,9 @@ type Option func(*Client)
 
 // WithAPIKey sends key with every request.
 func WithAPIKey(key string) Option { return func(c *Client) { c.apiKey = key } }
+
+// WithName says who is asking, such as the name of your service: see Client.Queries.
+func WithName(name string) Option { return func(c *Client) { c.name = name } }
 
 // WithHTTPClient replaces the default client, which times out after 30 seconds.
 func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.http = h } }
@@ -132,6 +140,9 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	if c.apiKey != "" {
 		req.Header.Set("X-API-Key", c.apiKey)
 	}
+	if c.name != "" {
+		req.Header.Set("X-Aster-Client", c.name)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
@@ -151,7 +162,9 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	if out == nil {
 		return nil
 	}
-	return json.Unmarshal(data, out)
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber() // a float64 cannot hold every int of a column
+	return dec.Decode(out)
 }
 
 // Health returns nil when the server answers.
@@ -159,63 +172,100 @@ func (c *Client) Health(ctx context.Context) error {
 	return c.do(ctx, http.MethodGet, "/health", nil, nil)
 }
 
-// A Setting configures a collection, in CreateCollection or Configure. Limits
-// default to 0, which means unlimited; requests over a limit fail with status 429.
-type Setting struct {
+// A Setting configures a collection in CreateCollection. Those that are a
+// LiveSetting can be changed later with Configure. Limits default to 0, which means
+// unlimited; requests over a limit fail with status 429.
+type Setting interface {
+	setting() (name string, value any)
+}
+
+// LiveSetting is a Setting for Configure too.
+type LiveSetting struct {
 	name  string
 	value any
 }
 
+func (s LiveSetting) setting() (string, any) { return s.name, s.value }
+
+// fixed is a Setting for new collections only.
+type fixed struct {
+	name  string
+	value any
+}
+
+func (s fixed) setting() (string, any) { return s.name, s.value }
+
 // Index sets how vectors are searched: HNSW (the default), IVF or Flat. It is
 // fixed once the collection exists.
-func Index(kind string) Setting { return Setting{"index", kind} }
+func Index(kind string) Setting { return fixed{"index", kind} }
 
 // Encoding sets how vectors are stored: Float32 (the default), Float16, Int8 or
 // Binary. It is fixed once the collection exists.
-func Encoding(kind string) Setting { return Setting{"encoding", kind} }
+func Encoding(kind string) Setting { return fixed{"encoding", kind} }
 
 // HNSWM sets the links per node of the search graph. The default is 16. It is
 // fixed once the collection exists.
-func HNSWM(n int) Setting { return Setting{"hnsw_m", n} }
+func HNSWM(n int) Setting { return fixed{"hnsw_m", n} }
 
 // HNSWEfConstruction sets the effort of building the search graph. The default is
 // 128. It is fixed once the collection exists.
-func HNSWEfConstruction(n int) Setting { return Setting{"hnsw_ef_construction", n} }
+func HNSWEfConstruction(n int) Setting { return fixed{"hnsw_ef_construction", n} }
 
 // HNSWEfSearch sets EfSearch for queries that give none. The default is 64.
-func HNSWEfSearch(n int) Setting { return Setting{"hnsw_ef_search", n} }
+func HNSWEfSearch(n int) LiveSetting { return LiveSetting{"hnsw_ef_search", n} }
 
 // IVFLists sets the lists per segment of an IVF index. The default is the square
 // root of the number of vectors. It is fixed once the collection exists.
-func IVFLists(n int) Setting { return Setting{"ivf_lists", n} }
+func IVFLists(n int) Setting { return fixed{"ivf_lists", n} }
 
 // IVFProbes sets Probes for queries that give none. The default is a tenth of the
 // lists, at least 8.
-func IVFProbes(n int) Setting { return Setting{"ivf_probes", n} }
+func IVFProbes(n int) LiveSetting { return LiveSetting{"ivf_probes", n} }
 
 // MaxVectors limits how many documents the collection may hold.
-func MaxVectors(n int64) Setting { return Setting{"max_vectors", n} }
+func MaxVectors(n int64) LiveSetting { return LiveSetting{"max_vectors", n} }
 
 // MemoryBudgetBytes limits the memory for writes that are not on disk yet.
-func MemoryBudgetBytes(n int64) Setting { return Setting{"memory_budget_bytes", n} }
+func MemoryBudgetBytes(n int64) LiveSetting { return LiveSetting{"memory_budget_bytes", n} }
 
 // MaxQPS limits the searches per second.
-func MaxQPS(n int64) Setting { return Setting{"max_qps", n} }
+func MaxQPS(n int64) LiveSetting { return LiveSetting{"max_qps", n} }
 
 // StorageQuotaBytes limits the size of the vectors: count x dimension x 4 bytes.
-func StorageQuotaBytes(n int64) Setting { return Setting{"storage_quota_bytes", n} }
+func StorageQuotaBytes(n int64) LiveSetting { return LiveSetting{"storage_quota_bytes", n} }
 
 // ReplicationFactor sets how many nodes of a cluster have a copy (server 1.8.0 or
-// newer). The default is that of the server, normally 3. A change moves the data in
-// the background.
-func ReplicationFactor(n int) Setting { return Setting{"replication_factor", n} }
+// newer). The default is that of the server, normally 3. It is fixed once the
+// collection exists, and so are the consistencies.
+func ReplicationFactor(n int) Setting { return fixed{"replication_factor", n} }
 
 // WriteConsistency sets how many copies a write waits for: ConsistencyOne,
 // ConsistencyQuorum (the default) or ConsistencyAll.
-func WriteConsistency(level string) Setting { return Setting{"write_consistency", level} }
+func WriteConsistency(level string) Setting { return fixed{"write_consistency", level} }
 
 // ReadConsistency sets how many copies a read or a search asks, as WriteConsistency.
-func ReadConsistency(level string) Setting { return Setting{"read_consistency", level} }
+func ReadConsistency(level string) Setting { return fixed{"read_consistency", level} }
+
+// VirtualNodes splits the collection into so many parts, 1 to 64, that each find
+// their own nodes in a cluster (server 1.9.0 or newer). The default is 1. It is fixed
+// once the collection exists.
+func VirtualNodes(n int) Setting { return fixed{"virtual_nodes", n} }
+
+// TTL makes documents vanish after this time, rounded up to seconds, unless they say
+// otherwise (server 1.9.0 or newer). 0, the default, is never. A change is for
+// documents written from then on.
+func TTL(d time.Duration) LiveSetting { return LiveSetting{"ttl_seconds", seconds(d)} }
+
+// seconds rounds away from 0, which would mean forever. The server refuses negative ones.
+func seconds(d time.Duration) int64 {
+	n := int64(d / time.Second)
+	if rest := d % time.Second; rest > 0 {
+		n++
+	} else if rest < 0 {
+		n--
+	}
+	return n
+}
 
 // VectorConfig is a named vector of a collection. Only Dimension is needed: the
 // metric is Cosine, the index HNSW and the encoding Float32 unless set, and the
@@ -232,17 +282,17 @@ type VectorConfig struct {
 	IVFProbes          int    `json:"ivf_probes,omitempty"`
 }
 
-// PerVector has a value for each named vector. A nil *PerVector is empty and safe
-// to use. It is used by pointer so that Hit and CollectionInfo work with ==.
+// PerVector has a value for each named vector, or column. A nil *PerVector is empty
+// and safe to use. It is used by pointer so that Hit and CollectionInfo work with ==.
 type PerVector[T any] map[string]T
 
-// Get returns the value for a named vector, and whether there is one.
-func (p *PerVector[T]) Get(vector string) (T, bool) {
-	value, ok := p.All()[vector]
+// Get returns the value for a name, and whether there is one.
+func (p *PerVector[T]) Get(name string) (T, bool) {
+	value, ok := p.All()[name]
 	return value, ok
 }
 
-// All returns the values by the name of the vector.
+// All returns the values by name.
 func (p *PerVector[T]) All() map[string]T {
 	if p == nil {
 		return nil
@@ -271,6 +321,11 @@ type CollectionInfo struct {
 	// Vectors has the named vectors, if there are any. Metric, Index and Encoding
 	// are then empty, and Dimension is the total.
 	Vectors *PerVector[VectorConfig] `json:"vectors,omitempty"`
+	// Columns has the columns with all their settings, if there are any.
+	Columns *PerVector[ColumnConfig] `json:"columns,omitempty"`
+	// TTLSeconds is how long documents stay that do not say. 0 is forever.
+	TTLSeconds   int64 `json:"ttl_seconds,omitempty"`
+	VirtualNodes int   `json:"virtual_nodes,omitempty"`
 	// The rest is reported by clusters only. Replicas are the nodes that have a copy
 	// (a pointer so that == works), and Moving tells whether copies are being moved.
 	ReplicationFactor int       `json:"replication_factor,omitempty"`
@@ -331,6 +386,46 @@ func (c *Client) Cluster(ctx context.Context) (Cluster, error) {
 	return out, err
 }
 
+// RunningQuery is a search that the server is working on.
+type RunningQuery struct {
+	ID string `json:"id"`
+	// Client is the name from WithName, or empty.
+	Client     string `json:"client"`
+	Collection string `json:"collection"`
+	Operation  string `json:"operation"`
+	RunningMS  int64  `json:"running_ms"`
+}
+
+// Queries returns the searches that are running, the longest first (server 1.9.0 or
+// newer): those of the clients with this name, see WithName, or all if it is empty.
+func (c *Client) Queries(ctx context.Context, clientName string) ([]RunningQuery, error) {
+	path := "/v1/queries"
+	if clientName != "" {
+		path += queriesOf(clientName)
+	}
+	var out struct{ Queries []RunningQuery }
+	err := c.do(ctx, http.MethodGet, path, nil, &out)
+	return out.Queries, err
+}
+
+// StopQuery stops one of Queries. Whoever waits for it gets an *Error with status
+// 499. IsNotFound(err) tells when it is not running.
+func (c *Client) StopQuery(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/v1/queries/"+url.PathEscape(id), nil, nil)
+}
+
+// StopQueries stops all searches of the clients with this name and returns how many.
+func (c *Client) StopQueries(ctx context.Context, clientName string) (int, error) {
+	var out struct{ Stopped int }
+	err := c.do(ctx, http.MethodDelete, "/v1/queries"+queriesOf(clientName), nil, &out)
+	return out.Stopped, err
+}
+
+// queriesOf writes spaces as %20: the server does not read + as one.
+func queriesOf(clientName string) string {
+	return "?client=" + strings.ReplaceAll(url.QueryEscape(clientName), "+", "%20")
+}
+
 // ListCollections describes every collection.
 func (c *Client) ListCollections(ctx context.Context) ([]CollectionInfo, error) {
 	var out struct{ Collections []CollectionInfo }
@@ -374,10 +469,21 @@ func (c *Client) CreateCollectionWithVectors(ctx context.Context, name string, v
 	return c.create(ctx, name, map[string]any{"vectors": vectors}, settings)
 }
 
+// CreateCollectionWithoutVectors is CreateCollection for documents that have only
+// columns, found with Match and MatchSparse (server 1.9.0 or newer).
+//
+//	client.CreateCollectionWithoutVectors(ctx, "articles", map[string]aster.ColumnConfig{
+//		"body": {Type: aster.TextColumn, Search: true},
+//	})
+func (c *Client) CreateCollectionWithoutVectors(ctx context.Context, name string, columns map[string]ColumnConfig, settings ...Setting) (*Collection, error) {
+	return c.create(ctx, name, map[string]any{"columns": columns}, settings)
+}
+
 func (c *Client) create(ctx context.Context, name string, in map[string]any, settings []Setting) (*Collection, error) {
 	col := c.Collection(name)
 	for _, s := range settings {
-		in[s.name] = s.value
+		key, value := s.setting()
+		in[key] = value
 	}
 	if err := c.do(ctx, http.MethodPut, col.path, in, nil); err != nil {
 		return nil, err
@@ -408,8 +514,8 @@ func (c *Collection) WithConsistency(level string) *Collection {
 // Vectors are named vectors: Vectors{"title": {0.1, 0.2}, "image": {0.3, 0.4}}.
 type Vectors map[string][]float32
 
-// Document is a stored vector, or several named ones in Vectors. A zero Timestamp means "now" when writing; the
-// newest timestamp wins.
+// Document is a stored vector, or several named ones in Vectors, or only Columns. A
+// zero Timestamp means "now" when writing; the newest timestamp wins.
 type Document struct {
 	ID        string    `json:"id"`
 	Vector    []float32 `json:"vector,omitempty"`
@@ -417,6 +523,29 @@ type Document struct {
 	Timestamp int64     `json:"timestamp,omitempty"`
 	Metadata  string    `json:"metadata,omitempty"`
 	Vectors   Vectors   `json:"vectors,omitempty"`
+	Columns   Columns   `json:"columns,omitempty"`
+	// TTL is for writing: the document vanishes after this time, rounded up to
+	// seconds. 0 is never, and nil what the collection says. See Document.WithTTL.
+	TTL *time.Duration `json:"-"`
+	// ExpiresAt is when a document that was read vanishes, in microseconds since
+	// 1970, or 0 for never. It is not written.
+	ExpiresAt int64 `json:"expires_at,omitempty"`
+}
+
+// written is a Document as the server takes it.
+type written struct {
+	Document
+	TTLSeconds *int64 `json:"ttl_seconds,omitempty"`
+	ExpiresAt  int64  `json:"expires_at,omitempty"` // hides that of Document
+}
+
+func write(d Document) written {
+	out := written{Document: d}
+	if d.TTL != nil {
+		n := seconds(*d.TTL)
+		out.TTLSeconds = &n
+	}
+	return out
 }
 
 // Doc returns a document for Upsert: Doc("sku-1", vector...).Tagged("sale").
@@ -441,6 +570,27 @@ func (d Document) Tagged(tags ...string) Document {
 	return d
 }
 
+// WithColumn returns a copy with one more column. value is a number, a string, a
+// Sparse, a *big.Int, *big.Rat or *big.Float for a bignumber (or a string with its
+// digits), or for a json column anything that encoding/json can write.
+func (d Document) WithColumn(name string, value any) Document {
+	columns := Columns{name: value}
+	for n, v := range d.Columns {
+		if n != name {
+			columns[n] = v
+		}
+	}
+	d.Columns = columns
+	return d
+}
+
+// WithTTL returns a copy that vanishes after this time, rounded up to seconds,
+// whatever the collection says. 0 is never.
+func (d Document) WithTTL(ttl time.Duration) Document {
+	d.TTL = &ttl
+	return d
+}
+
 // WithMetadata returns a copy with this free text.
 func (d Document) WithMetadata(text string) Document {
 	d.Metadata = text
@@ -452,8 +602,12 @@ type Hit struct {
 	ID    string  `json:"id"`
 	Score float64 `json:"score"`
 	// Scores has the score in each searched vector that the document has. It is
-	// nil unless several vectors were searched.
+	// nil unless several vectors or columns were searched; an unnamed vector is
+	// called "vector".
 	Scores *PerVector[float64] `json:"scores,omitempty"`
+	// Columns has what Query.Select asked for. It is a pointer so that == works, and
+	// its methods are safe on nil.
+	Columns *Columns `json:"columns,omitempty"`
 }
 
 // SearchOptions tunes a search. Zero values use the server's defaults.
@@ -470,15 +624,18 @@ func (c *Collection) doc(id string) string { return c.path + "/docs/" + url.Path
 
 // Upsert inserts or replaces one document.
 func (c *Collection) Upsert(ctx context.Context, d Document) error {
-	return c.client.do(ctx, http.MethodPut, c.doc(d.ID), d, nil)
+	return c.client.do(ctx, http.MethodPut, c.doc(d.ID), write(d), nil)
 }
 
 // UpsertBatch writes many documents in one request (server 1.2.0 or newer).
 // Requests are limited to 16 MiB and 10,000 documents with distinct ids.
 func (c *Collection) UpsertBatch(ctx context.Context, docs []Document) error {
 	in := struct {
-		Docs []Document `json:"docs"`
-	}{append([]Document{}, docs...)}
+		Docs []written `json:"docs"`
+	}{make([]written, len(docs))}
+	for i, d := range docs {
+		in.Docs[i] = write(d)
+	}
 	return c.client.do(ctx, http.MethodPost, c.path+"/docs"+c.query, in, nil)
 }
 
@@ -510,6 +667,10 @@ type searchRequest struct {
 	Weights map[string]float64 `json:"weights,omitempty"`
 	Fusion  string             `json:"fusion,omitempty"`
 	Fields  []string           `json:"fields,omitempty"`
+	Match   []match            `json:"match,omitempty"`
+	Weight  *float64           `json:"weight,omitempty"`
+	Columns []string           `json:"columns,omitempty"`
+	Refine  map[string]any     `json:"refine,omitempty"`
 	SearchOptions
 }
 
@@ -517,6 +678,8 @@ type searchRequest struct {
 type Result struct {
 	Hits []Hit
 	Err  error
+	// Groups is what Query.Groups returns.
+	Groups []Group
 }
 
 // Query starts a search: Query(vector...).TopK(5).Do(ctx).
@@ -585,7 +748,7 @@ func (q Query) Weight(vector string, weight float64) Query {
 	return q
 }
 
-// Fusion sets how the scores of several named vectors become one: FusionRank (the
+// Fusion sets how the scores of several vectors and columns become one: FusionRank (the
 // default) or FusionScore.
 func (q Query) Fusion(method string) Query {
 	q.in.Fusion = method
@@ -601,11 +764,42 @@ func (q Query) Fields(vectors ...string) Query {
 
 // Do returns the nearest documents, best first.
 func (q Query) Do(ctx context.Context) ([]Hit, error) {
+	hits, _, err := q.run(ctx)
+	return hits, err
+}
+
+// Groups runs a search with GroupBy or Aggregate and returns its groups, best first,
+// with their hits. With Aggregate alone, all hits are one group; without both there
+// are no groups.
+func (q Query) Groups(ctx context.Context) ([]Group, error) {
+	_, groups, err := q.run(ctx)
+	return groups, err
+}
+
+func (q Query) run(ctx context.Context) ([]Hit, []Group, error) {
 	var out struct {
-		Hits []Hit `json:"hits"`
+		Hits   []Hit `json:"hits"`
+		Groups []struct {
+			Value      any     `json:"value"`
+			Hits       int     `json:"hits"`
+			Count      int64   `json:"count"`
+			Aggregates Columns `json:"aggregates"`
+		} `json:"groups"`
 	}
 	err := q.collection.client.do(ctx, http.MethodPost, q.collection.path+"/search"+q.collection.query, q.in, &out)
-	return out.Hits, err
+	if err != nil {
+		return nil, nil, err
+	}
+	var groups []Group
+	rest := out.Hits // one group after the other
+	for _, g := range out.Groups {
+		if g.Hits < 0 || g.Hits > len(rest) {
+			return nil, nil, errors.New("aster: the groups in the response do not fit its hits")
+		}
+		groups = append(groups, Group{Value: g.Value, Hits: rest[:g.Hits:g.Hits], Count: g.Count, Aggregates: g.Aggregates})
+		rest = rest[g.Hits:]
+	}
+	return out.Hits, groups, nil
 }
 
 // Async runs the search in a goroutine. The channel delivers one result and is
@@ -614,8 +808,8 @@ func (q Query) Async(ctx context.Context) <-chan Result {
 	out := make(chan Result, 1)
 	go func() {
 		defer close(out)
-		hits, err := q.Do(ctx)
-		out <- Result{hits, err}
+		hits, groups, err := q.run(ctx)
+		out <- Result{Hits: hits, Err: err, Groups: groups}
 	}()
 	return out
 }
@@ -660,10 +854,11 @@ func (c *Collection) Info(ctx context.Context) (CollectionInfo, error) {
 }
 
 // Configure changes settings of the running collection and returns the new
-// configuration (server 1.6.0 or newer). Settings not given stay as they are.
+// configuration (server 1.6.0 or newer). Settings not given stay as they are. The
+// others, such as columns and replication, are fixed when a collection is created.
 //
 //	products.Configure(ctx, aster.MaxVectors(2_000_000), aster.HNSWEfSearch(128))
-func (c *Collection) Configure(ctx context.Context, settings ...Setting) (CollectionInfo, error) {
+func (c *Collection) Configure(ctx context.Context, settings ...LiveSetting) (CollectionInfo, error) {
 	in := map[string]any{}
 	for _, s := range settings {
 		in[s.name] = s.value

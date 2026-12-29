@@ -62,6 +62,7 @@ class Db::Impl {
 
   size_t segment_count() const;
   bool idle_merge_pending() const;
+  size_t column_bytes() const;
   // Whether any segment has rows that will expire.
   bool expiry_pending() const;
   size_t memtable_rows() const;

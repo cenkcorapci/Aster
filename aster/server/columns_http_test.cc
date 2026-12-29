@@ -218,6 +218,11 @@ TEST_F(ColumnsHttp, Refining) {
     EXPECT_EQ(refine(R"({"where":{"brand":{"not_in":["other"]}}})"), "a,b");
     EXPECT_EQ(refine(R"({"where":{"brand":null}})"), "d");
     EXPECT_EQ(refine(R"({"where":{"attributes":null}})"), "b,c,d");
+    EXPECT_EQ(refine(R"({"where":{"attributes":{"eq":null}}})"), "b,c,d");
+    EXPECT_EQ(refine(R"({"where":{"splade":{"ne":null}}})"), "a,c");
+    EXPECT_NE(refine(R"({"where":{"attributes":{"ne":"x"}}})").find("cannot be compared"),
+              std::string::npos);
+    EXPECT_NE(refine(R"({"where":[]})").find("empty"), std::string::npos);
     EXPECT_EQ(refine(R"({"where":{"brand":{"ne":null}}})"), "a,b,c");
     EXPECT_EQ(refine(R"({"where":{"title":{"contains":"amp"}}})"), "a,b");
     EXPECT_EQ(refine(R"({"where":{"title":{"prefix":"Lamp"}}})"), "b");
@@ -528,6 +533,10 @@ TEST_F(ColumnsHttp, VirtualNodesGiveTheSameAnswers) {
     both("POST", "/search", "{" + a.substr(0, a.size() - 1) + R"(,"b":[3]},
              "top_k":1000,"fusion":"rank"})");
     if (round % 10 == 5) {
+      if (round == 25) {
+        EXPECT_GT(json::GetInt(Call("GET", "split/stats").body, "column_bytes")
+                      .value_or(0), 1000);
+      }
       both("POST", "/compact");
       Ok("POST", "split/flush");
       Ok("POST", "whole/flush");

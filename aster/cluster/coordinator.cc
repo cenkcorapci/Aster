@@ -851,6 +851,7 @@ Result<CollectionStats> ClusterCatalog::Statistics(
       *value = static_cast<size_t>(in.U64());
     }
     stats.idle_merge_pending = in.Bool();
+    if (in.More()) stats.column_bytes = static_cast<size_t>(in.U64());
     return stats;
   }
   return Status::Unavailable("too many changes at the same time; try again");

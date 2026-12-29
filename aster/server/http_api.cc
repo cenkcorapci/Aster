@@ -1249,7 +1249,7 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
       std::ostringstream os;
       os << "{\"name\":\"" << json::Escape(name)
          << "\",\"dimension\":" << stats->dimension;
-      if (stats->vectors.empty()) {
+      if (stats->vectors.empty() && stats->dimension > 0) {
         os << ",\"metric\":\"" << Catalog::MetricToString(stats->metric)
            << "\"";
       }
@@ -1258,6 +1258,7 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
          << ",\"memtable_rows\":" << stats->memtable_rows
          << ",\"write_memory_bytes\":" << stats->write_memory_bytes
          << ",\"compaction_backlog\":" << stats->compaction_backlog
+         << ",\"column_bytes\":" << stats->column_bytes
          << ",\"idle_merge_pending\":"
          << (stats->idle_merge_pending ? "true" : "false") << "}";
       return {200, "application/json", os.str()};

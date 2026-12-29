@@ -146,6 +146,9 @@ struct CollectionStats {
   size_t memtable_rows = 0;
   size_t write_memory_bytes = 0;
   size_t compaction_backlog = 0;
+  // Columns and their indexes on disk, compressed, with those of rows that were
+  // replaced and wait for a merge.
+  size_t column_bytes = 0;
   // Segments will be merged once writes pause.
   bool idle_merge_pending = false;
 };
