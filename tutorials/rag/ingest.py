@@ -16,14 +16,15 @@ def passages(text):
     for section in re.split(r"^(?=#{1,3} )", text, flags=re.M):
         heading = re.match(r"#+ (.*)", section)
         title = heading[1].strip() if heading else ""
-        passage = ""
+        passage = lead = ""
         for paragraph in section.split("\n\n"):
             # A paragraph that is too long by itself is cut.
             for part in re.findall(rf"[\s\S]{{1,{MAX_CHARS}}}", paragraph):
                 if passage and len(passage) + len(part) > MAX_CHARS:
                     yield title, passage.strip()
-                    passage = ""
+                    passage = lead  # a list keeps the sentence that announces it
                 passage += part + "\n\n"
+                lead = part + "\n\n" if part.rstrip().endswith(":") else ""
         if passage.strip() and passage.strip() != section.split("\n")[0]:
             yield title, passage.strip()
 
