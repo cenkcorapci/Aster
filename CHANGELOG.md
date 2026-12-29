@@ -3,10 +3,26 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
-## [Unreleased]
+## [1.7.1] - 2026-12-29
+
+Faster searches with an `hnsw` index, and fixes for rows that such searches could miss.
 
 ### Fixed
 - Python client: `upsert` and `upsert_batch` take NumPy arrays again, which 1.7.0 rejected.
+- `hnsw` searches could return far fewer hits than asked for when many documents have the
+  same vector, as is common with `hamming` and `jaccard`.
+- After a merge, a few rows could be left out of reach of `hnsw` searches, though reading
+  them by id worked. Building an index now makes sure that each row can be reached.
+
+Indexes that are already on disk keep their graphs until a merge rewrites them.
+
+### Performance
+- `hnsw` searches score four vectors at a time and keep their list of candidates without
+  hard-to-predict branches. On an Apple M4 a search needs about 20% less processor time
+  with 100-dimensional GloVe vectors, and about 5% less with 768 dimensions, at the same
+  recall.
+- Scans of `flat` and `ivf` indexes of `float32` vectors score four at a time too.
+- Building an `hnsw` index takes about 15% less processor time at 100 dimensions.
 
 ## [1.7.0] - 2026-12-29
 

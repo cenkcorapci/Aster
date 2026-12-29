@@ -202,6 +202,13 @@ already kept. This prevents all links pointing into one dense cluster and
 is what preserves graph navigability — a plain "M closest" selection
 measurably hurts recall on clustered data.
 
+Two additions keep every row within reach (since 1.7.1):
+
+- Neighbors with the same vector as `x` get at most a quarter of its places.
+  Otherwise the many copies that bit vectors have would link only to each other.
+- After building or merging, Aster walks layer 0 from the entry point and links
+  each node it did not reach to a close one that has room.
+
 Build cost is `O(N · log N · ef_construction · d)` in practice; building is
 the expensive part of HNSW, which is precisely why Aster never rebuilds
 graphs on the write path (section 4).

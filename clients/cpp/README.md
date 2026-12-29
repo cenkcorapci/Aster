@@ -9,7 +9,7 @@ use CMake:
 ```cmake
 include(FetchContent)
 FetchContent_Declare(aster GIT_REPOSITORY https://github.com/cenkcorapci/Aster
-                     GIT_TAG v1.7.0 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
+                     GIT_TAG v1.7.1 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
 FetchContent_MakeAvailable(aster)
 target_link_libraries(app PRIVATE aster::client)
 ```

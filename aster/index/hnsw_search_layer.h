@@ -5,6 +5,7 @@
 #if ASTER_ENABLE_HNSW
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -13,6 +14,7 @@
 
 #include "aster/index/distance.h"
 #include "aster/index/hnsw_graph.h"
+#include "aster/index/packed_scorer.h"
 
 // Building blocks shared by HNSW search (hnsw_search.cc), construction
 // (hnsw_build.cc) and the S3-pinned search (hnsw_pin.cc). A "scorer" is any
@@ -44,25 +46,30 @@ inline bool Better(const ScoredNode& a, const ScoredNode& b) noexcept {
 class VisitedSet {
  public:
   void Reset(uint32_t node_count) {
-    for (uint32_t w : touched_) words_[w] = 0;
-    touched_.clear();
+    for (size_t i = 0; i < touched_count_; ++i) words_[touched_[i]] = 0;
+    touched_count_ = 0;
     const size_t words = (static_cast<size_t>(node_count) + 63) / 64;
-    if (words_.size() < words) words_.resize(words);
+    if (words_.size() < words) {
+      words_.resize(words);
+      touched_.resize(words + 1);  // one more, see Insert()
+    }
   }
 
-  // False when `id` was inserted before.
+  // False when `id` was inserted before. Free of branches: whether a neighbor
+  // is new is a coin toss that the processor cannot predict.
   [[nodiscard]] bool Insert(uint32_t id) {
     uint64_t& word = words_[id >> 6];
-    const uint64_t mask = 1ull << (id & 63);
-    if (word & mask) return false;
-    if (word == 0) touched_.push_back(id >> 6);
-    word |= mask;
-    return true;
+    const uint64_t before = word;
+    word = before | (uint64_t{1} << (id & 63));
+    touched_[touched_count_] = id >> 6;
+    touched_count_ += before == 0;
+    return ((before >> (id & 63)) & 1) == 0;
   }
 
  private:
   std::vector<uint64_t> words_;
-  std::vector<uint32_t> touched_;
+  std::vector<uint32_t> touched_;  // indices of the words that are not 0
+  size_t touched_count_ = 0;
 };
 
 // The best `capacity` nodes scored so far, best first, each flagged once its
@@ -78,57 +85,77 @@ class CandidatePool {
     next_ = 0;
   }
 
+  static constexpr uint32_t kNone = 0xFFFFFFFFu;
+
   size_t size() const { return size_; }
 
   void Insert(float score, uint32_t id) {
-    if (score != score) score = -std::numeric_limits<float>::infinity();
-    const ScoredNode node{score, id};
-    if (size_ == capacity_ && !Precedes(node, entries_[size_ - 1])) return;
-    size_t lo = 0;
-    size_t hi = size_;
-    while (lo < hi) {
-      const size_t mid = (lo + hi) / 2;
-      if (Precedes(node, entries_[mid])) {
-        hi = mid;
-      } else {
-        lo = mid + 1;
-      }
+    const uint64_t entry = Pack(score, id);
+    if (size_ == capacity_) {
+      if (size_ == 0 || entry < entries_[size_ - 1]) return;
+      --size_;
     }
-    if (size_ < capacity_) ++size_;
-    std::memmove(entries_.data() + lo + 1, entries_.data() + lo,
-                 (size_ - 1 - lo) * sizeof(ScoredNode));
-    entries_[lo] = node;
-    if (lo < next_) next_ = lo;
+    // Number of entries before the new one, by a binary search without branches.
+    uint64_t* const begin = entries_.data();
+    const uint64_t* at = begin;
+    for (size_t n = size_; n > 0;) {
+      const size_t half = (n + 1) / 2;
+      at += at[half - 1] > entry ? half : 0;
+      n -= half;
+    }
+    const auto lo = static_cast<size_t>(at - begin);
+    std::memmove(begin + lo + 1, begin + lo, (size_ - lo) * sizeof(uint64_t));
+    begin[lo] = entry;
+    ++size_;
+    next_ = std::min(next_, lo);
+  }
+
+  // The node that TakeNext() would return, if that is cheap to tell.
+  uint32_t PeekNext() const {
+    if (next_ >= size_ || (entries_[next_] & kExplored) != 0) return kNone;
+    return IdOf(entries_[next_]);
   }
 
   // Marks the best unexplored node explored and returns it; kNone when every
   // entry has been explored.
-  static constexpr uint32_t kNone = 0xFFFFFFFFu;
   uint32_t TakeNext() {
     for (; next_ < size_; ++next_) {
-      const uint32_t id = entries_[next_].id;
-      if ((id & kExplored) == 0) {
-        entries_[next_++].id = id | kExplored;
-        return id;
+      uint64_t& entry = entries_[next_];
+      if ((entry & kExplored) == 0) {
+        entry |= kExplored;
+        ++next_;
+        return IdOf(entry);
       }
     }
     return kNone;
   }
 
   ScoredNode operator[](size_t i) const {
-    return {entries_[i].score, entries_[i].id & ~kExplored};
+    const auto bits = static_cast<uint32_t>(entries_[i] >> 32);
+    return {std::bit_cast<float>((bits & kSign) != 0 ? bits ^ kSign : ~bits),
+            IdOf(entries_[i])};
   }
 
  private:
-  // HnswGraph caps node ids far below this bit.
-  static constexpr uint32_t kExplored = 0x80000000u;
+  // An entry is one number that is greater for the better node: the score with
+  // its bits changed to sort as an integer, then the inverted id, which
+  // HnswGraph keeps far below 2^31, then the flag.
+  static constexpr uint64_t kExplored = 1;
+  static constexpr uint32_t kSign = 0x80000000u;
+  static constexpr uint32_t kIdMask = 0x7FFFFFFFu;
 
-  static bool Precedes(const ScoredNode& node, const ScoredNode& entry) {
-    return node.score != entry.score ? node.score > entry.score
-                                     : node.id < (entry.id & ~kExplored);
+  static uint64_t Pack(float score, uint32_t id) {
+    if (score != score) score = -std::numeric_limits<float>::infinity();
+    score += 0.0f;  // -0 is as good as 0
+    const auto bits = std::bit_cast<uint32_t>(score);
+    const uint32_t ordered = (bits & kSign) != 0 ? ~bits : bits | kSign;
+    return (uint64_t{ordered} << 32) | (uint64_t{~id & kIdMask} << 1);
+  }
+  static uint32_t IdOf(uint64_t entry) {
+    return ~static_cast<uint32_t>(entry >> 1) & kIdMask;
   }
 
-  std::vector<ScoredNode> entries_;
+  std::vector<uint64_t> entries_;
   size_t capacity_ = 0;
   size_t size_ = 0;
   size_t next_ = 0;  // everything before it is explored
@@ -161,35 +188,66 @@ ScoredNode GreedyDescent(const Scorer& scorer, const NeighborFn& neighbors,
   }
 }
 
-// Best-first search of one layer from `entry`, leaving the best `ef` nodes
-// found in scratch.pool.
+// Best-first search of one layer from `entry`, and from `second` if it is
+// another node, leaving the best `ef` nodes found in scratch.pool.
 template <typename Scorer, typename NeighborFn>
 void SearchLayer(const Scorer& scorer, const NeighborFn& neighbors,
-                 uint32_t node_count, ScoredNode entry, uint32_t ef,
-                 SearchScratch& scratch) {
+                 uint32_t node_count, ScoredNode entry, ScoredNode second,
+                 uint32_t ef, SearchScratch& scratch) {
   constexpr size_t kPrefetchAhead = 4;
   scratch.visited.Reset(node_count);
   scratch.pool.Reset(ef);
   (void)scratch.visited.Insert(entry.id);
   scratch.pool.Insert(entry.score, entry.id);
+  if (scratch.visited.Insert(second.id)) {
+    scratch.pool.Insert(second.score, second.id);
+  }
 
-  std::vector<uint32_t>& fresh = scratch.fresh;
   for (uint32_t node = scratch.pool.TakeNext(); node != CandidatePool::kNone;
        node = scratch.pool.TakeNext()) {
-    fresh.clear();
-    for (uint32_t id : neighbors(node)) {
-      if (!scratch.visited.Insert(id)) continue;
-      if (fresh.size() < kPrefetchAhead) scorer.Prefetch(id);
-      fresh.push_back(id);
+    const auto& list = neighbors(node);
+    if (scratch.fresh.size() <= list.size()) {
+      scratch.fresh.resize(list.size() + 1);
     }
-    for (size_t i = 0; i < fresh.size(); ++i) {
-      if (i + kPrefetchAhead < fresh.size()) {
-        scorer.Prefetch(fresh[i + kPrefetchAhead]);
-      }
-      scratch.pool.Insert(Ordered(scorer(fresh[i])), fresh[i]);
+    uint32_t* const fresh = scratch.fresh.data();
+    size_t count = 0;
+    for (uint32_t id : list) {
+      fresh[count] = id;
+      count += scratch.visited.Insert(id);
     }
+    for (size_t i = 0; i < std::min(count, kPrefetchAhead); ++i) {
+      scorer.Prefetch(fresh[i]);
+    }
+    // Most often the next node to explore is known by now.
+    if constexpr (requires { neighbors.Prefetch(node); }) {
+      const uint32_t next = scratch.pool.PeekNext();
+      if (next != CandidatePool::kNone) neighbors.Prefetch(next);
+    }
+    packed_internal::ScoreEach(
+        scorer,
+        [&](size_t i) {
+          if (i + kPrefetchAhead < count) {
+            scorer.Prefetch(fresh[i + kPrefetchAhead]);
+          }
+          return fresh[i];
+        },
+        0, count, [&](size_t i, float score) {
+          scratch.pool.Insert(score, fresh[i]);
+        });
   }
 }
+
+// Layer 0 of neighbors(node, layer).
+template <typename NeighborFn>
+struct BaseLayer {
+  const NeighborFn& neighbors;
+  auto operator()(uint32_t node) const { return neighbors(node, uint16_t{0}); }
+  void Prefetch(uint32_t node) const
+    requires requires(const NeighborFn& fn) { fn.Prefetch(node); }
+  {
+    neighbors.Prefetch(node);
+  }
+};
 
 // Full search: greedy through the upper layers, then `ef` wide on layer 0.
 // neighbors(node, layer). Results are left in scratch.pool.
@@ -197,34 +255,50 @@ template <typename Scorer, typename NeighborFn>
 void SearchLayers(const Scorer& scorer, const NeighborFn& neighbors,
                   uint32_t node_count, uint32_t entry_point, uint16_t max_level,
                   uint32_t ef, SearchScratch& scratch) {
-  ScoredNode entry{Ordered(scorer(entry_point)), entry_point};
+  const ScoredNode top{Ordered(scorer(entry_point)), entry_point};
+  ScoredNode entry = top;
   for (uint16_t layer = max_level; layer > 0; --layer) {
     entry = GreedyDescent(
         scorer, [&](uint32_t node) { return neighbors(node, layer); }, entry);
   }
-  SearchLayer(
-      scorer, [&](uint32_t node) { return neighbors(node, uint16_t{0}); },
-      node_count, entry, ef, scratch);
+  // The builder makes sure that every node can be reached from the entry point,
+  // which is not so for the node that the descent ended at.
+  SearchLayer(scorer, BaseLayer<NeighborFn>{neighbors}, node_count, entry, top,
+              ef, scratch);
 }
 
 // Neighbor diversity heuristic (HNSW paper, algorithm 4): walks `candidates`
 // best first and keeps one only if it is closer to the base node than to every
 // node kept so far. Writes at most `max_keep` ids to `out`; returns how many.
+// `self` is the score of the base node with itself. Nodes that score the same
+// are most likely copies of it and get a quarter of the places: a group of
+// copies that only link to each other is a trap no search gets out of.
 template <typename PairScore>
 uint32_t SelectDiverse(const ScoredNode* candidates, size_t count,
                        uint32_t max_keep, const PairScore& pair_score,
-                       uint32_t* out) {
+                       float self, uint32_t* out) {
   uint32_t kept = 0;
+  uint32_t copies = 0;
+  const uint32_t max_copies = std::max(1u, max_keep / 4);
   for (size_t i = 0; i < count && kept < max_keep; ++i) {
     const ScoredNode& c = candidates[i];
+    if (c.score == self && copies == max_copies) continue;
     bool diverse = true;
-    for (uint32_t j = 0; j < kept; ++j) {
-      if (pair_score(c.id, out[j]) > c.score) {
-        diverse = false;
-        break;
+    uint32_t j = 0;
+    if constexpr (requires(float* f) { pair_score.Four(c.id, out, f); }) {
+      for (; diverse && j + 4 <= kept; j += 4) {
+        float scores[4];
+        pair_score.Four(c.id, out + j, scores);
+        diverse = !(scores[0] > c.score || scores[1] > c.score ||
+                    scores[2] > c.score || scores[3] > c.score);
       }
     }
-    if (diverse) out[kept++] = c.id;
+    for (; diverse && j < kept; ++j) {
+      diverse = !(pair_score(c.id, out[j]) > c.score);
+    }
+    if (!diverse) continue;
+    out[kept++] = c.id;
+    copies += c.score == self;
   }
   return kept;
 }

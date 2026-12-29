@@ -35,6 +35,14 @@ uint32_t EffectiveEf(const HnswGraph& graph, uint32_t top_k, uint32_t ef) {
       graph.node_count());
 }
 
+struct GraphLinks {
+  const HnswGraph& graph;
+  NeighborList operator()(uint32_t node, uint16_t layer) const {
+    return graph.Neighbors(node, layer);
+  }
+  void Prefetch(uint32_t node) const { graph.PrefetchNeighbors(node); }
+};
+
 // Best `keep` nodes by `scorer`, best first. Scans small graphs, walks others.
 template <typename Scorer>
 std::vector<ScoredNode> SearchGraph(const HnswGraph& graph,
@@ -51,10 +59,7 @@ std::vector<ScoredNode> SearchGraph(const HnswGraph& graph,
   }
   SearchScratch& scratch = ThreadScratch();
   SearchLayers(
-      scorer,
-      [&graph](uint32_t node, uint16_t layer) {
-        return graph.Neighbors(node, layer);
-      },
+      scorer, GraphLinks{graph},
       graph.node_count(), graph.entry_point(), graph.max_level(), ef, scratch);
   out.reserve(std::min<size_t>(keep, scratch.pool.size()));
   for (size_t i = 0; i < scratch.pool.size() && i < keep; ++i) {
@@ -73,6 +78,13 @@ struct NodeScorer {
     return slots == nullptr ? node : slots[node];
   }
   float operator()(uint32_t node) const { return scorer(SlotOf(node)); }
+  void Four(const uint32_t* nodes, float* out) const
+    requires requires { scorer.Four(nodes, out); }
+  {
+    const uint32_t at[4] = {SlotOf(nodes[0]), SlotOf(nodes[1]),
+                            SlotOf(nodes[2]), SlotOf(nodes[3])};
+    scorer.Four(at, out);
+  }
   void Prefetch(uint32_t node) const { scorer.Prefetch(SlotOf(node)); }
 };
 

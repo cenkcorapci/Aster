@@ -394,15 +394,19 @@ class IvfIndex final : public VectorIndex {
             const RowMask* hidden, TopKHeap& heap, size_t* found) const {
     constexpr size_t kAhead = 4;
     const std::vector<uint32_t>& slots = *live_slots_;
-    for (size_t i = 0; i < members.size(); ++i) {
-      if (i + kAhead < members.size()) {
-        scorer.Prefetch(slots[members[i + kAhead]]);
-      }
-      const uint32_t row = members[i];
-      if (hidden != nullptr && hidden->Contains(row)) continue;
-      ++*found;
-      heap.Push(scorer(slots[row]), row);
-    }
+    packed_internal::ScoreEach(
+        scorer,
+        [&](size_t i) {
+          if (i + kAhead < members.size()) {
+            scorer.Prefetch(slots[members[i + kAhead]]);
+          }
+          return slots[members[i]];
+        },
+        0, members.size(), [&](size_t i, float score) {
+          if (hidden != nullptr && hidden->Contains(members[i])) return;
+          ++*found;
+          heap.Push(score, members[i]);
+        });
   }
 
   Metric metric_;

@@ -99,6 +99,7 @@ class GraphBuild {
       InsertBatch(done, batch);
       done += batch;
     }
+    ConnectAll();
     return true;
   }
 
@@ -134,6 +135,7 @@ class GraphBuild {
     uint16_t layer;
   };
 
+  float Self(uint32_t node) const { return Ordered(pairs_(node, node)); }
   uint32_t Cap(uint16_t layer) const {
     return layer == 0 ? HnswLayer0MaxDegree(params_) : params_.m;
   }
@@ -192,7 +194,7 @@ class GraphBuild {
     }
     std::sort(candidates.begin(), candidates.end(), Better);
     record[0] = SelectDiverse(candidates.data(), candidates.size(), Cap(layer),
-                              pairs_, record + 1);
+                              pairs_, Self(node), record + 1);
   }
 
   void InsertBatch(uint32_t first, uint32_t count) {
@@ -222,10 +224,87 @@ class GraphBuild {
     });
   }
 
+  // Links nodes that no path from the entry point leads to on layer 0. That
+  // happens, rarely, when the lists that named them were full and chose others.
+  void ConnectAll() {
+    constexpr int kPasses = 3;  // a displaced link may cut off another node
+    const auto n = static_cast<uint32_t>(levels_.size());
+    std::vector<bool> reached;
+    std::vector<uint32_t> queue;
+    const auto reach = [&](uint32_t from) {
+      reached[from] = true;
+      queue.assign(1, from);
+      while (!queue.empty()) {
+        const uint32_t node = queue.back();
+        queue.pop_back();
+        for (uint32_t id : Neighbors(node, 0)) {
+          if (reached[id]) continue;
+          reached[id] = true;
+          queue.push_back(id);
+        }
+      }
+    };
+    for (int pass = 0; pass < kPasses; ++pass) {
+      reached.assign(n, false);
+      reach(entry_);
+      bool displaced = false;
+      std::vector<uint32_t> linked;
+      for (uint32_t node = 0; node < n; ++node) {
+        if (reached[node]) continue;
+        displaced |= LinkFromNearest(node, linked);
+        reach(node);
+      }
+      if (!displaced) return;
+    }
+  }
+
+  // Adds `node` to the list of a close node that can be reached. True when that
+  // took the place of another link, as every node in reach had a full list.
+  bool LinkFromNearest(uint32_t node, std::vector<uint32_t>& linked) {
+    const auto link = [&](uint32_t from) {
+      uint32_t* record = Record(from, 0);
+      if (record[0] == Cap(0)) return false;
+      record[++record[0]] = node;
+      return true;
+    };
+    // Copies of one vector are often cut off together: no need to search for
+    // each of them.
+    constexpr size_t kRecent = 16;
+    const FromNode scorer{pairs_, node};
+    const float self = Self(node);
+    const size_t recent = std::min(kRecent, linked.size());
+    linked.push_back(node);
+    for (size_t i = linked.size() - 1 - recent; i + 1 < linked.size(); ++i) {
+      if (Ordered(scorer(linked[i])) == self && link(linked[i])) return false;
+    }
+
+    SearchScratch& scratch = ThreadScratch();
+    const auto n = static_cast<uint32_t>(levels_.size());
+    const ScoredNode from{Ordered(scorer(entry_)), entry_};
+    for (uint32_t ef = std::min(params_.ef_construction, n);;
+         ef = ef > n / 4 ? n : ef * 4) {
+      SearchLayer(
+          scorer, [&](uint32_t v) { return Neighbors(v, 0); }, n, from, from,
+          ef, scratch);
+      for (size_t i = 0; i < scratch.pool.size(); ++i) {
+        if (link(scratch.pool[i].id)) return false;
+      }
+      if (scratch.pool.size() < ef || ef == n) break;
+    }
+    uint32_t* record = Record(scratch.pool[0].id, 0);
+    record[record[0]] = node;
+    return true;
+  }
+
   struct FromNode {
     const Pairs& pairs;
     uint32_t node;
     float operator()(uint32_t other) const { return pairs(node, other); }
+    void Four(const uint32_t* others, float* out) const
+      requires requires { pairs.Four(node, others, out); }
+    {
+      pairs.Four(node, others, out);
+    }
     void Prefetch(uint32_t other) const { pairs.Prefetch(other); }
   };
 
@@ -242,7 +321,7 @@ class GraphBuild {
       const auto layer = static_cast<uint16_t>(l);
       SearchLayer(
           scorer, [&](uint32_t v) { return Neighbors(v, layer); },
-          static_cast<uint32_t>(levels_.size()), entry,
+          static_cast<uint32_t>(levels_.size()), entry, entry,
           params_.ef_construction, scratch);
       found.clear();
       for (size_t i = 0; i < scratch.pool.size(); ++i) {
@@ -250,7 +329,7 @@ class GraphBuild {
       }
       uint32_t* record = Record(node, layer);
       record[0] = SelectDiverse(found.data(), found.size(), Cap(layer), pairs_,
-                                record + 1);
+                                Self(node), record + 1);
       entry = found[0];
     }
   }
@@ -268,15 +347,20 @@ class GraphBuild {
 
     // Full: choose again among the old and the new neighbors.
     thread_local std::vector<ScoredNode> candidates;
-    candidates.clear();
-    const auto add = [&](uint32_t id) {
-      candidates.push_back({Ordered(pairs_(target.node, id)), id});
-    };
-    for (uint32_t i = 1; i <= record[0]; ++i) add(record[i]);
-    for (; edge != kNone; edge = edges_[edge].next) add(edges_[edge].source);
+    thread_local std::vector<uint32_t> ids;
+    ids.assign(record + 1, record + 1 + record[0]);
+    for (; edge != kNone; edge = edges_[edge].next) {
+      ids.push_back(edges_[edge].source);
+    }
+    candidates.resize(ids.size());
+    packed_internal::ScoreEach(
+        FromNode{pairs_, target.node}, [&](size_t i) { return ids[i]; }, 0,
+        ids.size(), [&](size_t i, float score) {
+          candidates[i] = {Ordered(score), ids[i]};
+        });
     std::sort(candidates.begin(), candidates.end(), Better);
     record[0] = SelectDiverse(candidates.data(), candidates.size(), cap, pairs_,
-                              record + 1);
+                              Self(target.node), record + 1);
   }
 
   const Pairs& pairs_;
@@ -337,6 +421,13 @@ struct SlotPairs {
   float operator()(uint32_t a, uint32_t b) const {
     return pairs(slots[a], slots[b]);
   }
+  void Four(uint32_t a, const uint32_t* b, float* out) const
+    requires requires { pairs.Four(a, b, out); }
+  {
+    const uint32_t at[4] = {slots[b[0]], slots[b[1]], slots[b[2]],
+                            slots[b[3]]};
+    pairs.Four(slots[a], at, out);
+  }
   void Prefetch(uint32_t b) const { pairs.Prefetch(slots[b]); }
 };
 
@@ -384,7 +475,7 @@ std::vector<uint32_t> HnswBuilder::SelectNeighborsHeuristic(
       [&](uint32_t a, uint32_t b) {
         return Score(metric, candidates[a].second, candidates[b].second);
       },
-      selected.data()));
+      Ordered(Score(metric, base, base)), selected.data()));
   for (uint32_t& s : selected) s = candidates[s].first;
   return selected;
 }

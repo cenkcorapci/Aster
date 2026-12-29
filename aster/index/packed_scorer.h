@@ -38,10 +38,29 @@ inline void PrefetchBytes(const void* data, size_t bytes) {
   }
 }
 
+// Calls fn(i, score of slot_of(i)) for i in [begin, end), in order, with four
+// vectors at a time where `scorer` can do that (it then has a method Four).
+template <typename Scorer, typename SlotOf, typename Fn>
+void ScoreEach(const Scorer& scorer, const SlotOf& slot_of, size_t begin,
+               size_t end, Fn&& fn) {
+  size_t i = begin;
+  if constexpr (requires(const uint32_t* s, float* f) { scorer.Four(s, f); }) {
+    for (; i + 4 <= end; i += 4) {
+      const uint32_t slots[4] = {slot_of(i), slot_of(i + 1), slot_of(i + 2),
+                                 slot_of(i + 3)};
+      float scores[4];
+      scorer.Four(slots, scores);
+      for (size_t j = 0; j < 4; ++j) fn(i + j, scores[j]);
+    }
+  }
+  for (; i < end; ++i) fn(i, scorer(slot_of(i)));
+}
+
 // Query against float32 codes, aligned and little-endian.
 struct Float32Scorer {
   static constexpr bool kApproximate = false;
   FloatKernel kernel;
+  FloatKernel4 kernel4;
   const float* query;
   const uint8_t* base;
   size_t stride;
@@ -53,6 +72,16 @@ struct Float32Scorer {
     const float raw = kernel(
         query, reinterpret_cast<const float*>(base + slot * stride), dim);
     return inverse != nullptr ? raw * inverse[slot] : raw * sign;
+  }
+  void Four(const uint32_t* slots, float* out) const {
+    const float* vectors[4];
+    for (size_t j = 0; j < 4; ++j) {
+      vectors[j] = reinterpret_cast<const float*>(base + slots[j] * stride);
+    }
+    kernel4(query, vectors, dim, out);
+    for (size_t j = 0; j < 4; ++j) {
+      out[j] *= inverse != nullptr ? inverse[slots[j]] : sign;
+    }
   }
   void Prefetch(uint32_t slot) const {
     PrefetchBytes(base + slot * stride, stride);
@@ -309,7 +338,8 @@ class PackedQuery {
       case VectorEncoding::kFloat32:
         if (!direct_float32_) break;
         return fn(Float32Scorer{
-            KernelFor(metric_), query_.data(), store_->data(),
+            KernelFor(metric_), KernelFor4(metric_), query_.data(),
+            store_->data(),
             store_->stride(), store_->dimension(),
             IsDistance(metric_) ? -1.0f : 1.0f, inverse_});
       case VectorEncoding::kFloat16:
@@ -375,6 +405,7 @@ class PackedPairs {
 
   struct FloatPairs {
     FloatKernel kernel;
+    FloatKernel4 kernel4;
     const float* rows;
     size_t stride;  // in floats
     size_t dim;
@@ -383,6 +414,16 @@ class PackedPairs {
     float operator()(uint32_t a, uint32_t b) const {
       const float raw = kernel(rows + a * stride, rows + b * stride, dim);
       return inverse != nullptr ? raw * inverse[a] * inverse[b] : raw * sign;
+    }
+    // Scores of `a` with each of b[0..3].
+    void Four(uint32_t a, const uint32_t* b, float* out) const {
+      const float* vectors[4];
+      for (size_t j = 0; j < 4; ++j) vectors[j] = rows + b[j] * stride;
+      kernel4(rows + a * stride, vectors, dim, out);
+      for (size_t j = 0; j < 4; ++j) {
+        out[j] = inverse != nullptr ? out[j] * inverse[a] * inverse[b[j]]
+                                    : out[j] * sign;
+      }
     }
     void Prefetch(uint32_t b) const {
       packed_internal::PrefetchBytes(rows + b * stride,
@@ -444,7 +485,7 @@ class PackedPairs {
   decltype(auto) Visit(Fn&& fn) const {
     if (rows_ != nullptr) {
       return fn(FloatPairs{
-          KernelFor(metric_), rows_, row_stride_, dim_,
+          KernelFor(metric_), KernelFor4(metric_), rows_, row_stride_, dim_,
           IsDistance(metric_) ? -1.0f : 1.0f,
           metric_ == Metric::kCosine ? weight_.data() : nullptr});
     }

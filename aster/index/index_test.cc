@@ -513,6 +513,35 @@ TEST(HnswSearch, RecallVsExactAtHighEf) {
   EXPECT_GE(mean_recall, 0.9f) << "mean recall@10 @ ef=" << ef_high;
 }
 
+// Many rows with the same few vectors, as bit vectors have: a search that asks
+// for all of them must not end within one group of copies.
+TEST(HnswSearch, FindsEveryRowAmongManyCopies) {
+  HnswParams params;
+  params.m = 8;
+  params.ef_construction = 64;
+  params.ef_search_default = 32;
+  params.max_layers = 8;
+  constexpr uint32_t kRows = 2000;
+  for (uint32_t distinct : {1u, 2u, 4u}) {
+    std::vector<std::vector<float>> data;
+    std::vector<IndexEntry> entries;
+    for (uint32_t i = 0; i < kRows; ++i) {
+      const uint32_t v = i * 7 % distinct;
+      data.push_back({static_cast<float>(v & 1), static_cast<float>(v >> 1)});
+    }
+    for (uint32_t i = 0; i < kRows; ++i) {
+      entries.push_back({"row-" + std::to_string(i), data[i]});
+    }
+    const auto index =
+        BuildHnswIndex(Metric::kL2, params, std::move(entries), /*rng_seed=*/3);
+    for (const std::vector<float>& query :
+         {std::vector<float>{0, 0}, std::vector<float>{1, 1}}) {
+      EXPECT_EQ(index->Search(query, kRows, kRows).size(), kRows)
+          << distinct << " distinct vectors";
+    }
+  }
+}
+
 TEST(HnswSearch, EfSearchDefaultWhenZero) {
   HnswParams params;
   params.m = 4;

@@ -46,20 +46,20 @@ void ScanRange(const PackedQuery& query, SlotOf slot_of, Skip skip,
                size_t begin, size_t end, float cut, TopKHeap& heap) {
   query.Visit([&](const auto& scorer) {
     using Scorer = std::decay_t<decltype(scorer)>;
-    for (size_t i = begin; i < end; ++i) {
-      const uint32_t slot = slot_of(i);
-      float score;
-      if constexpr (Scorer::kApproximate) {
-        float slack;
-        const float fast = scorer.WithSlack(slot, &slack);
-        if (fast + slack < cut) continue;
-        score = query.Precise(slot);
-      } else {
-        score = scorer(slot);
-      }
-      if (score < cut || skip(i)) continue;
+    const auto add = [&](size_t i, float score) {
+      if (score < cut || skip(i)) return;
       heap.Push(score, static_cast<uint32_t>(i));
       if (heap.full()) cut = std::max(cut, heap.threshold());
+    };
+    if constexpr (Scorer::kApproximate) {
+      for (size_t i = begin; i < end; ++i) {
+        const uint32_t slot = slot_of(i);
+        float slack;
+        const float fast = scorer.WithSlack(slot, &slack);
+        if (!(fast + slack < cut)) add(i, query.Precise(slot));
+      }
+    } else {
+      packed_internal::ScoreEach(scorer, slot_of, begin, end, add);
     }
   });
 }

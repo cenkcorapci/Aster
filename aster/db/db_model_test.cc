@@ -169,7 +169,7 @@ class DbModel : public ::testing::TestWithParam<Config> {
   std::unique_ptr<Db> db_;
   std::map<std::string, Row> model_;
   Timestamp clock_ = 0;
-  int unreachable_ = 0;  // rows that searches missed, of about 16,000 hits
+  int unreachable_ = 0;  // rows that searches missed
 };
 
 TEST_P(DbModel, RandomOperationsMatchAMap) {
@@ -217,7 +217,7 @@ TEST_P(DbModel, RandomOperationsMatchAMap) {
     OpenDb();
     CheckGets();
   }
-  EXPECT_LE(unreachable_, 10);
+  EXPECT_EQ(unreachable_, 0);
 }
 
 INSTANTIATE_TEST_SUITE_P(

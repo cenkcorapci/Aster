@@ -93,6 +93,25 @@ TEST_P(DistanceSimdMatch, L2AndDotMatchScalar) {
   }
 }
 
+TEST_P(DistanceSimdMatch, FourAtOnceGiveTheSameBits) {
+  const size_t dim = GetParam();
+  std::mt19937 rng(static_cast<uint32_t>(7000 + dim));
+  for (const Metric metric :
+       {Metric::kCosine, Metric::kDot, Metric::kL2, Metric::kL1}) {
+    const auto query = RandomVector(dim, rng);
+    std::vector<std::vector<float>> stored;
+    for (int i = 0; i < 4; ++i) stored.push_back(RandomVector(dim, rng));
+    const float* const vectors[4] = {stored[0].data(), stored[1].data(),
+                                     stored[2].data(), stored[3].data()};
+    float scores[4];
+    KernelFor4(metric)(query.data(), vectors, dim, scores);
+    for (int i = 0; i < 4; ++i) {
+      EXPECT_EQ(scores[i], KernelFor(metric)(query.data(), vectors[i], dim))
+          << "dim=" << dim << " metric=" << static_cast<int>(metric);
+    }
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(
     Dims, DistanceSimdMatch,
     ::testing::Values(

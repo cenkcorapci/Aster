@@ -300,6 +300,179 @@ FloatKernel SelectDot() {
   return &DotPortable;
 }
 
+// --- One query against four vectors ----------------------------------------
+//
+// Each vector goes through the same operations in the same order as in the
+// single kernel, so the results are the same to the last bit.
+
+template <FloatKernel (*kSelect)()>
+void FourSingles(const float* q, const float* const* v, size_t n, float* out) {
+  static const FloatKernel kernel = kSelect();
+  for (size_t j = 0; j < 4; ++j) out[j] = kernel(q, v[j], n);
+}
+
+// Additions left over when n is not a multiple of the SIMD width.
+template <bool kL2>
+inline float Tail(const float* q, const float* v, size_t i, size_t n,
+                  float sum) {
+  for (; i < n; ++i) {
+    const float d = q[i] - v[i];
+    sum += kL2 ? d * d : q[i] * v[i];
+  }
+  return sum;
+}
+
+#if defined(ASTER_HAVE_X86)
+
+template <bool kL2>
+__attribute__((target("avx512f,fma"))) inline __m512 Step512(__m512 acc,
+                                                             __m512 q,
+                                                             const float* v) {
+  const __m512 x = _mm512_loadu_ps(v);
+  if constexpr (!kL2) return _mm512_fmadd_ps(q, x, acc);
+  const __m512 d = _mm512_sub_ps(q, x);
+  return _mm512_fmadd_ps(d, d, acc);
+}
+
+template <bool kL2>
+__attribute__((target("avx512f,fma"))) void FourAvx512(const float* q,
+                                                       const float* const* v,
+                                                       size_t n, float* out) {
+  __m512 acc[4][4];
+  for (auto& vector : acc) {
+    for (__m512& a : vector) a = _mm512_setzero_ps();
+  }
+  size_t i = 0;
+  for (; i + 64 <= n; i += 64) {
+#pragma GCC unroll 4
+    for (size_t k = 0; k < 4; ++k) {
+      const __m512 x = _mm512_loadu_ps(q + i + 16 * k);
+#pragma GCC unroll 4
+      for (size_t j = 0; j < 4; ++j) {
+        acc[j][k] = Step512<kL2>(acc[j][k], x, v[j] + i + 16 * k);
+      }
+    }
+  }
+  for (auto& a : acc) {
+    a[0] = _mm512_add_ps(_mm512_add_ps(a[0], a[1]), _mm512_add_ps(a[2], a[3]));
+  }
+  for (; i + 16 <= n; i += 16) {
+    const __m512 x = _mm512_loadu_ps(q + i);
+    for (size_t j = 0; j < 4; ++j) {
+      acc[j][0] = Step512<kL2>(acc[j][0], x, v[j] + i);
+    }
+  }
+  for (size_t j = 0; j < 4; ++j) {
+    out[j] = Tail<kL2>(q, v[j], i, n, HSum512(acc[j][0]));
+  }
+  _mm256_zeroupper();
+}
+
+template <bool kL2>
+__attribute__((target("avx2,fma"))) inline __m256 Step256(__m256 acc, __m256 q,
+                                                          const float* v) {
+  const __m256 x = _mm256_loadu_ps(v);
+  if constexpr (!kL2) return _mm256_fmadd_ps(q, x, acc);
+  const __m256 d = _mm256_sub_ps(q, x);
+  return _mm256_fmadd_ps(d, d, acc);
+}
+
+// Two at a time: AVX2 has 16 registers, which four would exceed.
+template <bool kL2>
+__attribute__((target("avx2,fma"))) inline void TwoAvx2(const float* q,
+                                                        const float* const* v,
+                                                        size_t n, float* out) {
+  __m256 acc[2][4];
+  for (auto& vector : acc) {
+    for (__m256& a : vector) a = _mm256_setzero_ps();
+  }
+  size_t i = 0;
+  for (; i + 32 <= n; i += 32) {
+#pragma GCC unroll 4
+    for (size_t k = 0; k < 4; ++k) {
+      const __m256 x = _mm256_loadu_ps(q + i + 8 * k);
+      acc[0][k] = Step256<kL2>(acc[0][k], x, v[0] + i + 8 * k);
+      acc[1][k] = Step256<kL2>(acc[1][k], x, v[1] + i + 8 * k);
+    }
+  }
+  for (auto& a : acc) {
+    a[0] = _mm256_add_ps(_mm256_add_ps(a[0], a[1]), _mm256_add_ps(a[2], a[3]));
+  }
+  for (; i + 8 <= n; i += 8) {
+    const __m256 x = _mm256_loadu_ps(q + i);
+    acc[0][0] = Step256<kL2>(acc[0][0], x, v[0] + i);
+    acc[1][0] = Step256<kL2>(acc[1][0], x, v[1] + i);
+  }
+  out[0] = Tail<kL2>(q, v[0], i, n, HSum256(acc[0][0]));
+  out[1] = Tail<kL2>(q, v[1], i, n, HSum256(acc[1][0]));
+}
+
+template <bool kL2>
+__attribute__((target("avx2,fma"))) void FourAvx2(const float* q,
+                                                  const float* const* v,
+                                                  size_t n, float* out) {
+  TwoAvx2<kL2>(q, v, n, out);
+  TwoAvx2<kL2>(q, v + 2, n, out + 2);
+  _mm256_zeroupper();
+}
+
+#endif  // ASTER_HAVE_X86
+
+#if defined(ASTER_HAVE_NEON)
+
+template <bool kL2>
+inline float32x4_t StepNeon(float32x4_t acc, float32x4_t q, const float* v) {
+  const float32x4_t x = vld1q_f32(v);
+  if constexpr (!kL2) return vfmaq_f32(acc, q, x);
+  const float32x4_t d = vsubq_f32(q, x);
+  return vfmaq_f32(acc, d, d);
+}
+
+template <bool kL2>
+void FourNeon(const float* q, const float* const* v, size_t n, float* out) {
+  float32x4_t acc[4][4];
+  for (auto& vector : acc) {
+    for (float32x4_t& a : vector) a = vdupq_n_f32(0.0f);
+  }
+  size_t i = 0;
+  for (; i + 16 <= n; i += 16) {
+#pragma GCC unroll 4
+    for (size_t k = 0; k < 4; ++k) {
+      const float32x4_t x = vld1q_f32(q + i + 4 * k);
+#pragma GCC unroll 4
+      for (size_t j = 0; j < 4; ++j) {
+        acc[j][k] = StepNeon<kL2>(acc[j][k], x, v[j] + i + 4 * k);
+      }
+    }
+  }
+  for (auto& a : acc) {
+    a[0] = vaddq_f32(vaddq_f32(a[0], a[1]), vaddq_f32(a[2], a[3]));
+  }
+  for (; i + 4 <= n; i += 4) {
+    const float32x4_t x = vld1q_f32(q + i);
+    for (size_t j = 0; j < 4; ++j) {
+      acc[j][0] = StepNeon<kL2>(acc[j][0], x, v[j] + i);
+    }
+  }
+  for (size_t j = 0; j < 4; ++j) {
+    out[j] = Tail<kL2>(q, v[j], i, n, HSum128(acc[j][0]));
+  }
+}
+
+#endif  // ASTER_HAVE_NEON
+
+template <bool kL2>
+FloatKernel4 SelectFour() {
+#if defined(ASTER_HAVE_X86)
+  if (CpuSupportsAvx512()) return &FourAvx512<kL2>;
+  if (CpuSupportsAvx2()) return &FourAvx2<kL2>;
+#endif
+#if defined(ASTER_HAVE_NEON)
+  if (CpuSupportsNeon()) return &FourNeon<kL2>;
+#endif
+  return kL2 ? &FourSingles<SelectL2> : &FourSingles<SelectDot>;
+}
+
 }  // namespace
 
 bool CpuSupportsAvx512() {
@@ -368,6 +541,20 @@ FloatKernel DotKernel() {
 FloatKernel L1Kernel() {
   static const FloatKernel kernel = SelectL1();
   return kernel;
+}
+
+FloatKernel4 KernelFor4(Metric metric) {
+  static const FloatKernel4 l2 = SelectFour<true>();
+  static const FloatKernel4 dot = SelectFour<false>();
+  switch (metric) {
+    case Metric::kL2:
+    case Metric::kHamming:
+      return l2;
+    case Metric::kL1:
+      return &FourSingles<SelectL1>;
+    default:
+      return dot;
+  }
 }
 
 float L1Scalar(VectorView a, VectorView b) {
