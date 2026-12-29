@@ -124,7 +124,7 @@ does honor the level ([design](design.md#c)):
   behind.
 - It covers reading and writing by id, not search.
 
-[Indexing](indexing.md#8-distributed-indexing) describes the design of search across nodes.
+[Indexing](indexing.md#8-distributed-indexing-and-search) describes the design of search across nodes.
 
 ## In the C++ library
 
