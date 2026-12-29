@@ -43,19 +43,24 @@ class ColumnStore {
   // All values of a row, as in Row::fields.
   std::string Fields(uint32_t row) const;
 
-  // Reads rows one after the other without unpacking a chunk again for each.
+  // Reads many rows, best in ascending order: then no chunk is unpacked twice.
   // For one thread.
   class Reader {
    public:
     explicit Reader(const ColumnStore& store)
         : store_(&store), chunks_(store.streams_.size()) {}
     std::string Fields(uint32_t row);
+    // As ColumnStore::Get().
+    bool Get(size_t column, uint32_t row, std::string* value);
 
    private:
     friend class ColumnStore;
     struct Chunk {
       const char* of = nullptr;
       std::string image;
+      // Per row where its value begins in `image`; kAbsent if it has none. Then
+      // an entry for the end.
+      std::vector<uint32_t> begins;
     };
     const ColumnStore* store_;
     std::vector<Chunk> chunks_;
@@ -78,6 +83,7 @@ class ColumnStore {
   const Stream* Find(size_t column) const;
   bool GetFrom(const Stream& stream, uint32_t row, std::string* value,
                Reader::Chunk* kept = nullptr) const;
+  static bool Unfold(std::string_view chunk, uint32_t rows, Reader::Chunk* out);
   bool CheckStream(const Stream& stream) const;
 
   std::string_view payload_;

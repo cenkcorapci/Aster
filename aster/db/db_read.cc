@@ -5,6 +5,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -496,18 +497,34 @@ Status Db::Impl::AddColumns(const Reading& reading,
   if (wanted.empty()) return Status::Ok();
   std::sort(wanted.begin(), wanted.end());
   wanted.erase(std::unique(wanted.begin(), wanted.end()), wanted.end());
-  std::string value;
+  // Segment by segment and in the order of the rows, so that no part of a
+  // column is unpacked twice.
+  std::vector<std::pair<Located, SearchHit*>> rows;
+  rows.reserve(hits->size());
   for (SearchHit& hit : *hits) {
-    const Located row = FindNewest(reading, hit.id);
+    rows.push_back({FindNewest(reading, hit.id), &hit});
+  }
+  std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+    return a.first.segment != b.first.segment
+               ? std::less<>()(a.first.segment, b.first.segment)
+               : a.first.position < b.first.position;
+  });
+  const Segment* open = nullptr;
+  std::optional<ColumnStore::Reader> reader;
+  std::string value;
+  for (const auto& [row, hit] : rows) {
+    if (row.segment != nullptr && row.segment != open) {
+      reader.emplace(row.segment->rows().columns());
+      open = row.segment;
+    }
     for (size_t column : wanted) {
       if (row.memtable != nullptr) {
         const auto field =
             FindField(row.memtable->row(row.position).fields, column);
-        if (field) AppendField(column, *field, &hit.fields);
+        if (field) AppendField(column, *field, &hit->fields);
       } else if (row.segment != nullptr &&
-                 row.segment->rows().columns().Get(column, row.position,
-                                                   &value)) {
-        AppendField(column, value, &hit.fields);
+                 reader->Get(column, row.position, &value)) {
+        AppendField(column, value, &hit->fields);
       }
     }
   }

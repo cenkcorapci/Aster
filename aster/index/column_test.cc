@@ -175,6 +175,16 @@ TEST(ColumnStore, ReadsBackEveryRow) {
         ASSERT_EQ(store.value().Get(3, i, &value), expected.has_value());
         if (expected) { ASSERT_EQ(value, *expected); }
       }
+      // A reader keeps chunks: every column, in any order of the rows.
+      ColumnStore::Reader reader(store.value());
+      for (uint32_t k = 0; k < rows * 3; ++k) {
+        const auto i = static_cast<uint32_t>(rng() % rows);
+        const size_t column = rng() % kAll.size();
+        std::string value;
+        const auto expected = FindField(fields[i], column);
+        ASSERT_EQ(reader.Get(column, i, &value), expected.has_value());
+        if (expected) { ASSERT_EQ(value, *expected); }
+      }
     }
   }
 }

@@ -48,6 +48,7 @@ constexpr size_t kMaxExponent = 14;
 // the number of rows and the end, then the chunks: [u8 codec], then lengths
 // (varint, 0: no value, else + 1) and bytes.
 constexpr size_t kChunkBytes = 8 << 10;
+constexpr uint32_t kAbsent = 1u << 31;  // Reader::Chunk::begins
 constexpr uint32_t kChunkRows = 1024;
 constexpr size_t kMaxChunkImage = size_t{16} << 20;
 constexpr int kZstdLevel = 3;
@@ -320,15 +321,20 @@ bool ColumnStore::GetFrom(const Stream& stream, uint32_t row,
       const auto from = LoadLe<uint32_t>(p + 8 + 8 * low);
       const auto to = LoadLe<uint32_t>(p + 16 + 8 * low);
       const std::string_view chunk = s.substr(from, to - from);
-      thread_local std::string scratch;
-      std::string& image = kept != nullptr ? kept->image : scratch;
-      if (kept == nullptr || kept->of != chunk.data()) {
-        if (kept != nullptr) kept->of = nullptr;
-        if (!Unpack(chunk, &image)) return false;
-        if (kept != nullptr) kept->of = chunk.data();
-      }
-      std::string_view rest = image;
       const uint32_t rows = first(low + 1) - first(low);
+      if (kept != nullptr) {
+        if (kept->of != chunk.data() && !Unfold(chunk, rows, kept)) return false;
+        const uint32_t i = row - first(low);
+        if (i + 1 >= kept->begins.size()) return false;
+        const uint32_t begin = kept->begins[i] & ~kAbsent;
+        if ((kept->begins[i] & kAbsent) != 0) return false;
+        const uint32_t end = kept->begins[i + 1] & ~kAbsent;
+        value->assign(kept->image, begin, end - begin);
+        return true;
+      }
+      thread_local std::string image;
+      if (!Unpack(chunk, &image)) return false;
+      std::string_view rest = image;
       uint64_t skip = 0, length = 0;
       for (uint32_t i = 0; i < rows; ++i) {
         uint64_t size = 0;
@@ -355,6 +361,37 @@ std::string ColumnStore::Fields(uint32_t row) const {
     if (GetFrom(stream, row, &value)) AppendField(stream.column, value, &fields);
   }
   return fields;
+}
+
+bool ColumnStore::Unfold(std::string_view chunk, uint32_t rows,
+                         Reader::Chunk* out) {
+  out->of = nullptr;
+  if (!Unpack(chunk, &out->image)) return false;
+  std::string_view rest = out->image;
+  out->begins.clear();
+  uint64_t begin = 0;
+  for (uint32_t i = 0; i < rows; ++i) {
+    uint64_t size = 0;
+    if (!ReadVarint(&rest, &size) || size > out->image.size() + 1) return false;
+    out->begins.push_back(static_cast<uint32_t>(begin) |
+                          (size == 0 ? kAbsent : 0));
+    begin += size == 0 ? 0 : size - 1;
+    if (begin > out->image.size()) return false;
+  }
+  if (begin > rest.size()) return false;
+  out->begins.push_back(static_cast<uint32_t>(begin));
+  const auto head = static_cast<uint32_t>(out->image.size() - rest.size());
+  for (uint32_t& b : out->begins) b += head;
+  out->of = chunk.data();
+  return true;
+}
+
+bool ColumnStore::Reader::Get(size_t column, uint32_t row, std::string* value) {
+  const Stream* stream = store_->Find(column);
+  return stream != nullptr && row < store_->rows_ &&
+         store_->GetFrom(*stream, row, value,
+                         &chunks_[static_cast<size_t>(
+                             stream - store_->streams_.data())]);
 }
 
 std::string ColumnStore::Reader::Fields(uint32_t row) {

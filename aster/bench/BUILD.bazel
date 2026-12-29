@@ -116,3 +116,9 @@ cc_binary(
         "//aster/index",
     ],
 )
+
+cc_binary(
+    name = "columns_bench",
+    srcs = ["columns_bench.cc"],
+    deps = ["//aster/server"],
+)
