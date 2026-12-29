@@ -57,8 +57,8 @@ their own words.
   letters, digits, `_` and `-`, and differ from those of its vectors.
 - Every value is optional. A missing one is `null` in filters and comes last in sorted hits.
 - A document is replaced as a whole: columns that a write leaves out are gone.
-- Vectors are optional. A collection with columns and without `dimension` is searched by `match`
-  only.
+- A collection with columns and without `dimension` has no vectors and is searched by `match`
+  only. With them, every document needs one, or at least one of several named ones.
 
 ## Full-text search
 
@@ -151,7 +151,7 @@ match, or count somewhere else.
 Looking further takes another search, which counts towards `max_qps`. Give `candidates` for searches
 whose filter leaves little, and they need only one.
 
-`json` columns can only be compared with `null`, and `json`, `text` and `sparse` ones cannot be
+`json` and `sparse` columns can only be compared with `null`, and `json`, `text` and `sparse` ones cannot be
 grouped by.
 
 ## Expiry

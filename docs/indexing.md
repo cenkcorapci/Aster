@@ -338,6 +338,37 @@ A search in several vectors has two steps:
 A row without one of the vectors gets nothing for it. The mapping for `kScore` is
 `NormalizedScore()` in `aster/index/distance.h`.
 
+### 4.5 Inverted indexes: words and sparse vectors
+
+A searchable [column](columns.md) has an inverted index in each segment instead of a graph: for
+every term, the rows that have it, in ascending order. Built when the segment is written, it
+needs no background step, so unlike a graph it is there from the start. Rows in the memtable
+are scored directly.
+
+1. **Terms.** A tokenizer cuts a text into words, and each is kept as a 64-bit hash. The terms of
+   a sparse vector are its indices.
+2. **Blocks.** Rows are in blocks of 128, as bit-packed distances to the one before. Next to each
+   block is its last row and the highest score that any row in it can get.
+3. **Search.** The lists of the query's terms are walked together. Where the highest scores of
+   the current blocks add up to less than the worst of the best hits so far, the search jumps
+   behind the shortest of them without unpacking anything. This is Block-Max WAND.
+
+The result is exact: only blocks that cannot matter are skipped. How well that works depends on
+the data. Few rare words skip nearly everything; a sparse vector of 60 similar weights skips little.
+
+BM25 needs to know how rare a word is. That is counted over all segments and the memtable before
+the search, so scores from different segments can be compared.
+
+A search in vectors and columns together is fused as in section 4.4: each part finds its
+candidates, every candidate gets its score in all of them, and the scores are combined.
+
+### 4.6 Refining
+
+Filters, sorting and groups by columns work on the best candidates of a search, not inside the
+graph. If too few remain, the search is repeated for more, up to 10,000 candidates. Values are
+read column by column for the candidates only, so the cost follows their number and not the size
+of the collection.
+
 ## 5. Deletes, updates, and visibility rules
 
 HNSW cannot delete; Aster never asks it to. Deletion is a data-plane
@@ -350,6 +381,10 @@ concept:
 - **Visibility** = LWW reconciliation at read time. For any id, the newest
   version across memtable + segments wins; if that version is a tombstone,
   the id is invisible everywhere (point reads *and* vector search).
+
+- **Expiry** is a time in the row, next to its columns. A row whose time has come counts as
+  deleted: reads and searches skip it, and it still hides older versions of itself. A merge turns
+  it into a tombstone.
 
 Space amplification from shadowed vectors is bounded by compaction (a
 shadowed or deleted vector still occupies graph nodes and gets visited by

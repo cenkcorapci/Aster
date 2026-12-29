@@ -24,11 +24,15 @@ cluster, and running searches can be seen and stopped.
 - **`GET` and `DELETE /v1/queries`** list and stop running searches, by id or by the name that a
   client gives in `X-Aster-Client`.
 - Collections without vectors, for text or sparse search only.
+- `column_bytes` in the statistics of a collection.
+- **[Tutorials](tutorials)** with tested code: local setup, search in C++, FastEmbed, LangChain, and
+  RAG with vLLM and Llama 3.1.
 - **All clients** have all of this.
 
 ### Changed
 - `replication_factor`, `write_consistency` and `read_consistency` are fixed when a collection is
-  created. `PATCH` refuses them, and the clients no longer offer them in `configure`.
+  created. `PATCH` refuses them, and the clients no longer offer them in `configure`. In Go, `Configure` takes a `LiveSetting`.
+- Rust: `Document` and `Hit` have new public fields. Scala: recompile against the new version.
 
 ### Fixed
 - A search over several named vectors that ran while a document was replaced could score its old

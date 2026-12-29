@@ -67,6 +67,8 @@ readers drop their segment ref).
 | Distance hot path | Direct int8 / binary kernels (L2/Dot) | mmap fixes residency; decode-to-float would burn CPU instead |
 | Cosine on packed | Score int8 and binary codes directly | No decoding on the hot path |
 | PQ / OPQ | Deferred | Encoding already compresses; PQ helps when the *traversal* working set itself must be tiny — after mmap |
+| Columns and inverted indexes | Read in place from the mapped file, one stream per column | A filter touches the values of the candidates only; nothing is on the heap but a few bytes per stream |
+| Words and sparse vectors | Bit-packed blocks with their highest score, instead of a map in RAM | 1.94 bytes per word and 3.25 per sparse value on disk, and most blocks are never read |
 | Whole-segment compression | Not for vector/graph pages | Random ANN access; Zstd/LZ4 belong on metadata / cold blobs |
 | Row ids, versions, metadata | Read in place from the mapped file | One heap object per row outweighed everything else once vectors were mapped |
 | Graph layer-0 mmap | Default since 1.7.0; `graph_base = kPinned` keeps it on the heap | With enough memory it is as fast as the heap; short of memory the system can drop its pages instead of killing the process |

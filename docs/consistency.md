@@ -15,11 +15,12 @@ writes are settled by timestamp.
 | --- | --- |
 | Do I read my own writes? | Yes, at once, from any connection |
 | Do writes wait for the index? | No. New documents are compared directly until they are in an index |
-| Can I read half a document? | No. Vectors, tags and metadata change together |
+| Can I read half a document? | No. Vectors, columns, tags and metadata change together |
 | Can a search see half a batch? | Yes, while the batch is being written |
 | Does an acknowledged write survive a crash of the server? | Yes |
 | Does it survive a power failure? | With `wal_sync = "always"`. By default, the last few milliseconds can be lost |
 | Which of two conflicting writes wins? | The one with the higher timestamp |
+| Can an expired document still be found? | No, not from the moment it expires |
 
 ## Reads
 
@@ -84,6 +85,19 @@ A deleted document is gone from reads and searches at once. The server remembers
 to keep older writes out, and forgets it when a merge covers all segments. From then on, a
 write with a timestamp *older* than the delete brings the document back. This only matters
 if you send timestamps yourself and replay old writes.
+
+### Expiry
+
+`ttl_seconds` is turned into a point in time when the server takes the write, and stored in the
+document. From then on, reads and searches skip it. No background job has to run first; merges
+only free the space.
+
+- An expired document counts as a delete at the time of its write: an older version does not come
+  back.
+- Writing the document again starts a new time. Changing the `ttl_seconds` of a collection
+  changes new writes only.
+- In a cluster, all copies store the same point in time, and each node compares it with its own
+  clock. Nodes whose clocks differ by a second disagree for that second.
 
 ### Retrying
 
@@ -410,8 +424,10 @@ Each request carries the record that it was made for. A node with a later one re
 coordinator starts over with that. So the answers of two different sets are never mixed.
 
 **Why whole collections:** a search has to ask every part of a collection, so splitting it
-would make each search as slow as its slowest part. The cost is that a collection must fit on
-one node.
+makes each search as slow as its slowest part. The cost is that a collection must fit on
+one node. [Virtual nodes](cluster.md#virtual-nodes) are the choice against that: a collection is
+divided by the hash of its ids into parts that are placed, copied and repaired like collections of
+their own. All the guarantees above hold for each part, and so for each document.
 
 ## What was chosen, and what it costs
 

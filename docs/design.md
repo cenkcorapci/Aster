@@ -98,6 +98,8 @@ Ack when durability + replication requirements are met.
 
 Each SSTable-style segment holds: sorted ID index, vector blob, metadata, tag
 bitmaps, bloom filter and timestamps. Its HNSW graph is a separate file.
+[Columns](columns.md) and their inverted indexes are a block of the segment, one compressed
+stream per column.
 
 Immutability enables lock-free reads, sequential writes, concurrent indexing,
 and safe compaction. This is the core alternative to one mutable global graph.
@@ -111,13 +113,13 @@ Usually O(log n) over 1–2 segments after compaction.
 ### Metadata
 
 Opaque bytes; CBOR is the recommended encoding. The segment format supports Zstd and
-LZ4 blocks, but the engine writes them uncompressed today. Optional tree/trie
-columns for hierarchical attributes are a later idea.
+LZ4 blocks, but the engine writes them uncompressed today. Values that searches should
+filter, sort or return belong in [columns](columns.md), which are typed and compressed.
 
 ## Data model
 
-Logical row: `id`, float32 vector, optional metadata, optional tags,
-timestamps / version for LWW.
+Logical row: `id`, one or several vectors, optional [columns](columns.md), metadata and tags,
+an optional time to expire, timestamps / version for LWW.
 
 Product API is **collection-centric** (dimension, metric, index settings).
 Wire surface: `aster/rpc/aster.thrift`. HTTP JSON: [tutorials/http-api.md](tutorials/http-api.md).
@@ -146,8 +148,8 @@ merges graphs by rebuilding the result segment.
 ### Tag filter
 
 Each segment maps every tag to a bitmap of rows. A search with tags intersects the
-bitmaps and scores the matching rows exactly; it does not use the graph. ANN with
-filters and metadata predicates are possible later.
+bitmaps and scores the matching rows exactly; it does not use the graph. Conditions on
+columns are checked among the best candidates of a search instead ([indexing](indexing.md#46-refining)).
 
 ### CPU
 
@@ -222,7 +224,7 @@ Worth exploring after the baseline works:
 | --- | --- |
 | Language / build | C++20 / Bazel |
 | RPC | Apache Thrift |
-| Compression | Zstd + LZ4, supported by the format but not used yet |
+| Compression | Zstd for strings, texts and JSON in columns; bit packing for numbers and inverted indexes |
 | Hash | FNV-1a variant; XXH3 is the target |
 | Metrics | Own Prometheus text exporter |
 | I/O | mmap |
