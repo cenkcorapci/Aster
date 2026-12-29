@@ -152,8 +152,8 @@ filters and metadata predicates are possible later.
 ### CPU
 
 SIMD distance kernels (AVX2/512, NEON, scalar). Metrics: L2, dot, cosine.
-Aligned contiguous vectors; compact encodings (`float16` / `int8_sq` /
-`binary_rabitq`) via `VectorEncoding` — see [`vector-encoding.md`](vector-encoding.md).
+Aligned contiguous vectors, one or several per row; compact encodings (`float16` /
+`int8_sq` / `binary_rabitq`) via `VectorEncoding` — see [`vector-encoding.md`](vector-encoding.md).
 
 Detail and lifecycle states: [indexing.md](indexing.md).
 

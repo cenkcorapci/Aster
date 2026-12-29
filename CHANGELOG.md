@@ -5,32 +5,93 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 
 ## [1.7.0] - 2026-12-29
 
-Much less memory. 100,000 documents of 100 dimensions need about 7 MiB besides page
-cache, down from about 63 MiB. The HTTP API and the clients are unchanged.
+Several vectors per document, six distance metrics, three kinds of index, search by a
+stored document, and much less memory: 100,000 documents of 100 dimensions need about
+7 MiB besides page cache, down from about 63 MiB. A review of the whole code fixed a
+number of bugs and security problems. All eight clients support the new features.
+
+### Added
+- **Several named vectors per document**, each with its own dimension, metric, index and
+  encoding. A search can use one of them or several together, combined by rank or by
+  score, with weights. Hits then carry the score of each vector.
+- **Metrics** `l1`, `hamming` and `jaccard`, besides `cosine`, `dot` and `l2`. The last
+  two of the new ones store vectors of zeros and ones as bits.
+- **Indexes** `ivf` and `flat`, besides `hnsw`. `ivf` needs 4 bytes per vector instead of
+  about 128, and is much quicker to build.
+- HTTP and clients can choose the **encoding**: `float32`, `float16`, `int8`, `binary`.
+- **Search by document**: `like` finds the documents nearest to a stored one.
+- Searches take `offset` for the next page, `min_score`, and `probes` for `ivf`.
+- C++: `Db::Options::vectors`, `index` and `ivf_params`; `Db::JoinVectors`,
+  `SplitVectors` and `SetSearchDefaults`; `like`, `fields`, `fusion`, `offset`,
+  `min_score` and `probes` in `SearchRequest`.
+- `serve` and `serve-rpc` stop cleanly on `SIGTERM` and `SIGINT`, so `docker stop` no
+  longer waits ten seconds and then kills the server.
+- [Benchmark against Apache Cassandra](docs/benchmarks/cassandra.md).
 
 ### Changed
 - Ids, versions and metadata of sealed segments are read from the mapped file
-  instead of being copied to the heap.
-- The base layer of search graphs is read from its mapped file. In C++,
-  `storage_policy.graph_base = Residency::kPinned` keeps it on the heap.
+  instead of being copied to the heap, and so is the base layer of search graphs. In C++,
+  `storage_policy.graph_base = Residency::kPinned` keeps the latter on the heap.
 - Flushes, merges and graph builds make fewer copies, and give memory back to the
   system when they are done.
+- HTTP: requests are read strictly. Text after the JSON body, unknown words, numbers like
+  `.5` or `01`, settings of the wrong type and text that is not UTF-8 get 400, where they
+  used to be ignored or misread.
+- HTTP: vector values must be finite, and not so large that their squared length exceeds a
+  32-bit float; with `float16` at most 65,504.
+- HTTP: malformed requests get 400 and bodies over 16 MiB get 413, instead of a closed
+  connection. A request must arrive within 30 seconds, plus a second per 64 KiB of body.
+- `serve-rpc --tls-ca` now checks client certificates and refuses unencrypted clients. It
+  used to be ignored. `--tls-insecure` restores that.
+- A data directory can be open in one server at a time.
+- Rust: `Metric` has new values and is `#[non_exhaustive]`; `Document` and `Hit` have a new
+  field. A `match` over `Metric` needs a `_` arm, and struct literals of the other two
+  `..Default::default()`.
+- Java, Kotlin and TypeScript: a `switch` or `when` over every `Metric` needs a default.
+  Scala: recompile, the new version is not binary compatible.
 - C++: `Segment::rows()` returns a `RowTable`, and `SegmentMerge::Rows` replaces
-  `CopyRows`.
+  `CopyRows`. A durable `Db` without a `dimension` takes that of its first row.
 
 ### Fixed
-- The write buffer kept every vector twice.
+- Two requests creating the same collection at once could delete it after reporting
+  success.
+- Documents of a dropped collection could come back if the server crashed during the drop
+  and the name was used again.
+- On file systems that ignore case, collections such as `Foo` and `foo` shared a directory,
+  and dropping one deleted the other.
+- Documents were returned with six digits per value instead of all of them.
+- A write-ahead log sync that failed was forgotten when the next one succeeded, though
+  data may have been lost. The server now moves on to a new log and flushes.
 - Many rare tags, such as one per user, no longer make files and memory grow with the
   square of the number of documents. 30,000 small documents with a tag each took
   117 MiB on disk and now take 10 MiB.
-- C++: ids and tags longer than 65,535 bytes are refused when written. They used to
-  damage the segment.
+- The write buffer kept every vector twice.
+- A damaged catalog or manifest is reported instead of crashing the server or losing
+  segments, and damaged segment files are no longer read out of bounds.
+- `HEAD` requests got a body, which broke the connection's next answer.
+- `float16` turned values above 65,504 into infinity.
+- C++: a durable `Db` could delete data when segments with vectors of different sizes were
+  merged. Ids and tags longer than 65,535 bytes damaged the segment and are now refused.
+- S3 storage: truncated answers were taken as complete, and replaced segments were never
+  deleted from the bucket.
+
+### Security
+- Slow or silent clients could occupy every connection of the HTTP server, and one silent
+  client could block `serve-rpc --tls`, all without a key.
+- Large request bodies were read into memory before the API key was checked.
+- `Content-Length :` with a space was ignored, which can smuggle a request past a proxy.
+- Dropping a collection followed symbolic links out of its directory.
+- The container no longer passes the API key as an argument, where `ps` shows it.
+- The server warns when it listens beyond the local host without a key.
 
 ### Upgrading
 - Data of earlier releases opens as it is.
-- Going back to 1.6.0 works, with graphs built again, unless a collection has many
-  rare tags: segments whose tag bitmaps would exceed 1 MiB use a new format that
-  earlier releases refuse. Take a backup first if you may need to go back.
+- Going back to 1.6.0 works, with graphs built again, except when a collection uses
+  something new: named vectors, a new metric, another index or encoding. Then 1.6.0
+  refuses to start. The same goes for collections with many rare tags, whose segments use
+  a new format once their tag bitmaps would exceed 1 MiB. Take a backup first if you may
+  need to go back.
+- `serve-rpc` and the embedded `aster::embedded::Db` work with one vector per document.
 
 ## [1.6.0] - 2026-12-28
 

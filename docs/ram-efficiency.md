@@ -98,7 +98,8 @@ readers drop their segment ref).
 2. Approximate traversal + exact batch rerank over-fetch
 3. PQ64/PQ96 (then OPQ if recall warrants)
 4. Async NVMe / record cache when page faults dominate
-5. Optional clustered disk index
+5. Clustered disk index with centroids chosen across segments; the IVF index of 1.7.0
+   clusters each segment on its own
 
 ## Operational knobs
 
@@ -349,6 +350,27 @@ with the square of the number of documents.
 
 Buffered writes also take less: until 1.6.0 the write buffer kept every vector
 twice.
+
+### Index kinds, encodings and several vectors
+
+The 1.7.0 image as above, 100,000 GloVe vectors of 100 dimensions with cosine and one tag
+each, compacted into one segment. Memory is anonymous memory after thousands of searches.
+Recall@10 and searches per second are from 8 clients over HTTP on the same laptop. One run
+each, so read the speeds as an order of magnitude.
+
+| Index, encoding | Memory (MiB) | Index file (MiB) | Data on disk (MiB) | Ready after (s) | Recall@10 at searches/s |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `hnsw`, `float32` | 11.2 | 11.5 | 54.5 | 7.2 | 0.90 at 9,093, 0.95 at 7,264 |
+| `hnsw`, `int8` | 10.9 | 11.5 | 26.3 | 4.8 | 0.89 at 10,236, 0.94 at 9,045 |
+| `ivf`, `float32` | 3.0 | 0.5 | 43.6 | 2.5 | 0.89 at 5,773, 0.95 at 3,829, 0.99 at 2,178 |
+| `ivf`, `int8` | 6.7 | 0.5 | 15.3 | 1.5 | 0.89 at 8,505, 0.94 at 7,080, 0.98 at 4,452 |
+| `flat`, `int8` | 8.7 | 0 | 14.8 | 1.4 | 0.99 at 4,256 |
+
+Memory varies by several MiB with when the allocator gives pages back; what differs
+reliably is the size of the files. Ready means loaded, merged and indexed.
+
+Two vectors of 100 dimensions per document took 13.4 MiB of memory and 104.5 MiB on disk.
+The same vectors in two collections took 13.5 and 109.1 MiB.
 
 ## Longer-term scale targets
 

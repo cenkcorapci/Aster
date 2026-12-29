@@ -54,10 +54,13 @@ Other ways to run it: [install from source](#install), [embed it in C++](#embed-
   memory-mapped, not copied to the heap: 100,000 documents of 100 dimensions need
   about [7 MiB](docs/ram-efficiency.md#170-versus-160) besides page cache, which the
   system can take back. Vectors can be stored as float32, float16, int8 or binary.
+- **Several vectors per document.** Text, picture and more in one document, searched
+  alone or [together](docs/tutorials/http-api.md#several-vectors-per-document), at no
+  more memory than separate collections.
 - **Durable.** With a data directory, writes go to a write-ahead log, then to immutable
   segments with compaction and crash recovery.
-- **Searchable while indexing.** New segments answer exact scans until their HNSW
-  graph is built.
+- **Searchable while indexing.** New segments answer exact scans until their index is
+  built.
 - **One engine, two shapes.** The same C++ core runs as an HTTP service or inside
   your process, on Linux and macOS, x86-64 and arm64.
 
@@ -139,7 +142,7 @@ flowchart LR
   db --> mem["Memtable, exact scan"]
   mem -- flush --> seg["Immutable segments, memory-mapped"]
   seg -- compaction --> seg
-  seg --> hnsw["HNSW graph per segment, built in background"]
+  seg --> hnsw["HNSW or IVF index per segment, built in background"]
   db -. "library code, not in the server" .-> dist["Gossip, hash ring, replication"]
 ```
 
@@ -161,7 +164,11 @@ search or rich metadata filtering. Aster filters by tags only.
 | Feature | Status |
 | --- | --- |
 | Write-ahead log, segments, compaction, recovery | Available |
-| Exact and HNSW search; cosine, L2, dot | Available |
+| HNSW, IVF and exact search | Available |
+| Metrics: cosine, dot, L2, L1, Hamming, Jaccard | Available |
+| Several vectors per document, searched together | Available |
+| Search by stored document, paging, score limit | Available |
+| Sparse vectors, keyword search (BM25) | Not available |
 | float32, float16, int8, binary encodings | Available |
 | Tag filters | Available |
 | HTTP API: concurrent, keep-alive, batch writes, Prometheus metrics | Available |
@@ -241,9 +248,11 @@ Useful operational endpoints and commands:
 
 ### Security
 
-Require authentication with `--api-key` or `ASTER_API_KEY`; clients then send
-the corresponding API key with requests. Keep Aster behind TLS termination and
-limit network access to trusted clients. The server does not make an insecure
+Require authentication with `ASTER_API_KEY` or `--api-key`; clients then send
+the corresponding API key with requests. Without a key everyone who can reach the server
+can change its data. Keep Aster behind TLS termination and
+limit network access to trusted clients. Details, and `serve-rpc` with client
+certificates, are in the [server configuration](docs/server-config.md#security). The server does not make an insecure
 deployment safe by itself.
 
 ## Embed Aster in C++

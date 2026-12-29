@@ -39,7 +39,8 @@ Header when `--api-key` is set: `X-Api-Key: secret` or `Authorization: Bearer se
 
 Default bind is `127.0.0.1` (not public). Request bodies are capped (16 MiB);
 dimension ≤ 8192; `top_k` ≤ 1000. Document ids have at most 512 bytes and
-cannot contain `/` or `\`.
+cannot contain `/` or `\`. Vector values must be finite, and a vector's squared length must
+fit a 32-bit float; `float16` ends at ±65,504.
 
 ## Collection options
 
@@ -255,6 +256,10 @@ connection per request can cost more than the search. Idle connections close aft
 60 seconds. Up to 256 connections are served at the same time, and further ones
 wait. Send a `Content-Length`; chunked request bodies get 411.
 
+A request must arrive within 30 seconds, plus a second per 64 KiB of body, and within 3
+plus the same when all connections are taken. Requests that cannot be read get 400, and
+bodies over 16 MiB get 413; the connection then closes. Bodies must be valid JSON in UTF-8.
+
 There is no TLS. Put a proxy in front of the server outside a trusted network.
 
 ## On-disk layout
@@ -262,10 +267,12 @@ There is no TLS. Put a proxy in front of the server outside a trusted network.
 ```
 data_dir/
   CATALOG                 # collections and their settings
+  CATALOG.lock            # held by the server that uses this directory
   products/
     MANIFEST
     WAL
     seg_000001.ast
+    index/seg_000001.hnsw
   …
 ```
 

@@ -35,6 +35,25 @@ TOML is parsed as a strict subset:
 Unknown tables/keys or malformed TOML produce a line-numbered error like:
 `path/to/config.toml:12: unknown key '...' in section [server]`.
 
+One server uses a data directory at a time: it holds a lock on `CATALOG.lock`, and a
+second `serve` or `serve-rpc` on the same directory stops with an error.
+
+## Stopping
+
+`SIGTERM` and `SIGINT` stop the server after the requests in progress. Acknowledged writes
+are in the write-ahead log, so nothing has to be flushed first. A second signal ends the
+process at once.
+
+## Security
+
+- `serve` checks the key in `ASTER_API_KEY` or `--api-key`. Prefer the variable: arguments
+  show in process lists. Without a key, anyone who can reach the address can read and
+  change everything; the server warns when it then listens on more than the local host.
+- `serve` has no TLS. Use a proxy.
+- `serve-rpc` has no key. `--tls --tls-cert CERT --tls-key KEY` encrypts, but still takes
+  unencrypted clients. With `--tls-ca CA` as well, clients need a certificate signed by
+  that CA, and unencrypted ones are refused. `--tls-insecure` turns that check off again.
+
 ## Precedence rules
 
 For each knob, precedence is:

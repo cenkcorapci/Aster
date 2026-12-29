@@ -1,9 +1,9 @@
 # Aster indexing reference
 
-Normative reference for vector indexing: HNSW, immutable per-segment
-graphs inside the LSM engine, and distributed search behavior.
+Normative reference for vector indexing: HNSW and IVF, immutable per-segment
+indexes inside the LSM engine, and distributed search behavior.
 
-**Implementation status:** segmented HNSW is implemented (PENDING exact →
+**Implementation status:** segmented HNSW and IVF are implemented (PENDING exact →
 READY graph search; see [`development-plan.md`](development-plan.md)).
 Sealed vector payloads default to **mmap / cold residency**
 ([`vector-encoding.md`](vector-encoding.md);
@@ -28,7 +28,7 @@ Contents:
 11. [Parameter reference](#11-parameter-reference)
 12. [References](#12-references)
 
-On-disk graph layout (M2): [`hnsw-format.md`](hnsw-format.md).
+On-disk layouts: [`hnsw-format.md`](hnsw-format.md), [`ivf-format.md`](ivf-format.md).
 
 ---
 
@@ -48,10 +48,10 @@ nearest neighbors that the index returns:
 recall@k = |returned ∩ true_top_k| / k
 ```
 
-Aster uses HNSW graphs as its ANN index and always measures them against
+Aster measures its indexes against
 the exact scan (`BuildExactIndex` in `aster/index/vector_index.h`).
 
-### C++
+### 1.1 In C++
 
 Choose build-time graph parameters on `Db::Options`, then choose the
 per-query work budget with `ef_search`. This requires an HNSW-enabled build;
@@ -78,11 +78,33 @@ auto hits = db->TrySearch(request);
 ```
 
 Uniform scoring rule: Aster converts every metric to a "higher is better"
-score (`Score()` in `aster/index/distance.h`), i.e. `-L2²`, `dot`, or
-`cosine`. This means merge logic across segments and replicas never
+score (`Score()` in `aster/index/distance.h`), i.e. `-L2²`, `-L1`, `dot`,
+`cosine`, minus the differing bits (`kHamming`) or the Jaccard similarity. This means merge logic across segments and replicas never
 branches on metric direction. It matters because merging happens in three
 places (segment → node → coordinator) and a single inverted comparison
 would silently return the *worst* neighbors.
+
+### 1.2 Index kinds
+
+`Options::index` (HTTP: `index`) says how sealed segments are searched. All kinds follow
+the same life cycle (section 4), work with every metric and encoding, and are read from
+mapped files.
+
+| Kind | How it searches | Index size | Build |
+| --- | --- | --- | --- |
+| `kHnsw` | Walks a graph towards the query (section 2) | about 8 × M bytes per vector | Slowest |
+| `kIvf` | Compares the query with the centroids of lists of near vectors, then scans the `probes` nearest lists | 4 bytes per vector, plus the centroids | Fast |
+| `kFlat` | Scans every vector. Always exact | none | none |
+
+IVF details:
+
+- Each segment has `ivf_params.lists` lists, by default the square root of its vectors.
+  Centroids come from ten rounds of k-means on a sample of at most 64 vectors per list and
+  32 MiB. They are stored as `float32`, whatever the encoding of the vectors.
+- `L1` groups by L1 distance, `cosine` and `Jaccard` by direction, the others by L2.
+- A search reads `probes` lists: those of the request, or of the collection, or a tenth of
+  the lists and at least 8. More probes find more; reading all lists is exact.
+- Compactions build the lists again.
 
 ## 2. HNSW: the algorithm
 
@@ -286,6 +308,28 @@ The graph file is derived data: it can always be rebuilt from the segment's
 vector block. A crash during build loses only CPU work. The manifest never
 points to a partially written graph (write-temp-then-atomic-swap). Binary
 layout: [`hnsw-format.md`](hnsw-format.md).
+
+### 4.4 Several vectors per row
+
+Rows of a collection with named vectors have one stamp, one tag set and one entry in the
+bloom filter, however many vectors they carry. Each segment has one vector block, whose
+records hold all vectors of a row, and one index per vector over that block. Rows without
+the vector are not in its index.
+
+A search in several vectors has two steps:
+
+1. Each vector's index finds the best `max(100, 2 × (offset + top_k))` rows for it.
+2. Every row found by any of them is scored exactly in all searched vectors, and the scores
+   are combined. This is why a row that is second in both beats one that is first in one and
+   far away in the other, though only one index may have found it.
+
+| Fusion | Combined score |
+| --- | --- |
+| `kRank` | Sum of weight ÷ (60 + rank) over the vectors, where the best row has rank 1 and equal scores share a rank |
+| `kScore` | Mean of the scores mapped to 0–1, weighted by weight ÷ sum of weights |
+
+A row without one of the vectors gets nothing for it. The mapping for `kScore` is
+`NormalizedScore()` in `aster/index/distance.h`.
 
 ## 5. Deletes, updates, and visibility rules
 
@@ -602,6 +646,8 @@ memtable at a fixed snapshot, so it never waits for writers.
 | Faster writes | batch upserts, bigger memtable, async indexing (default) |
 | Fewer per-query graph searches | more aggressive compaction (T ↓) |
 | Queries with tags | already exact; `ef` has no effect |
+| Lowest memory, quick loading | `index = kIvf`; raise `probes` for recall |
+| Exact results | `index = kFlat` |
 
 ## 11. Parameter reference
 
@@ -611,6 +657,9 @@ memtable at a fixed snapshot, so it never waits for writers.
 | `ef_construction` | 128 | 32–1024 | Beam width at build. Quality of the graph |
 | `ef_search_default` | 64 | ≥ k | Beam width at query; per-request override |
 | `max_layers` | 16 | — | Hierarchy cap; `mL = 1/ln(M)` governs actual height |
+| `index` | `kHnsw` | — | Kind of index (section 1.2) |
+| `ivf_params.lists` | 0 (√vectors) | 1–65,536 | Lists per segment |
+| `ivf_params.probes` | 0 (a tenth, ≥ 8) | — | Lists read per search; per-request override |
 | `max_segment_bytes` | 0 (4 GiB) | — | Largest segment file a compaction writes |
 | `memtable_flush_bytes` | 64 MB | — | Freshness-scan vs flush-rate trade |
 | `compaction_tier_threshold` | 4 | 2–8 | Segments per tier before merge |

@@ -2,7 +2,7 @@
 
 Manage a single-node Aster database with the C++ `aster::Db` API (and the
 demo CLI / BusyBox image). This is the in-process path: one collection per `Db`,
-one HNSW index per segment, and durable SSTables + WAL when `data_dir` is set.
+one index per segment and vector, and durable SSTables + WAL when `data_dir` is set.
 
 The public contract is [`aster/db/db.h`](../../aster/db/db.h). Link with
 Bazel dep [`//aster:embedded_lib`](../../aster/BUILD.bazel). Breaking
@@ -111,11 +111,67 @@ req.tags = {"electronics"};           // must have *all* listed tags
 auto hits = db->Search(req);          // higher score is always better
 ```
 
-Metrics: `kL2` (score = −distance²), `kDot`, `kCosine`.
+Metrics: `kCosine`, `kDot`, `kL2` (score = −distance²), `kL1` (−distance), and for
+vectors of zeros and ones `kHamming` (−differing bits) and `kJaccard`.
+
+Other things a request can ask for:
+
+```cpp
+req.like = "doc-1";                   // near a stored row, instead of req.vector
+req.offset = 10;                      // the next page
+req.min_score = 0.7f;                 // only good matches
+req.probes = 32;                      // effort of an IVF index
+auto result = db->TrySearch(req);     // tells why, where Search() returns no hits
+```
 
 ```cpp
 db->Delete("doc-1", /*timestamp=*/2); // tombstone; needs newer timestamp
 ```
+
+## Index and encoding
+
+```cpp
+opt.index = aster::IndexKind::kIvf;                          // or kHnsw (default), kFlat
+opt.ivf_params.lists = 256;                                  // 0 = square root of the rows
+opt.vector_encoding = aster::VectorEncoding::kInt8Sq;        // a quarter of the size
+```
+
+Which one to choose: [index kinds](../indexing.md#12-index-kinds),
+[encodings](../vector-encoding.md).
+
+## Several vectors per row
+
+```cpp
+aster::Db::Options opt;
+opt.data_dir = "/var/lib/aster/shop";
+opt.vectors = {
+    {.name = "title", .dimension = 384},
+    {.name = "image", .dimension = 512, .metric = aster::Metric::kL2,
+     .encoding = aster::VectorEncoding::kInt8Sq, .index = aster::IndexKind::kIvf}};
+auto db = std::move(aster::Db::Open(opt).value());
+
+aster::Row row;
+row.id = "sku-1";
+row.timestamp = 1;
+if (auto st = db->JoinVectors({{"title", title}, {"image", image}}, &row); !st.ok()) {
+  /* unknown name, wrong size … */
+}
+db->Upsert(row);
+
+aster::SearchRequest req;
+req.fields = {{.field = "title", .vector = title, .weight = 2.0f},
+              {.field = "image", .vector = image}};
+req.fusion = aster::Fusion::kRank;    // or kScore
+for (const auto& hit : db->Search(req)) {
+  for (const auto& [field, score] : hit.field_scores) { /* … */ }
+}
+
+auto vectors = db->SplitVectors(*db->Get("sku-1"));   // back to a map by name
+```
+
+A row needs at least one of the vectors. `Db::Options::vectors` replaces `dimension`,
+`metric`, `index` and `vector_encoding`, and is fixed for the life of the `data_dir`. How
+ranks and scores are combined: [indexing reference](../indexing.md#44-several-vectors-per-row).
 
 ## Flush and compact
 
@@ -181,7 +237,8 @@ Details: [deploy/sim-arduino/README.md](../../deploy/sim-arduino/README.md).
 
 ## Ops checklist
 
-1. Pick `dimension` and `metric` once; they are fixed for that DB directory.
+1. Pick the vectors, metric, index and encoding once; they are fixed for that DB directory.
+   Without a `dimension`, a durable database takes that of its first row.
 2. Use durable mode. `kAlways` syncs before every acknowledgement; `kEveryMs` groups
    syncs and can lose the last few milliseconds on power loss.
 3. Flush regularly; keep compaction thresholds modest (defaults are fine).
@@ -192,6 +249,9 @@ Details: [deploy/sim-arduino/README.md](../../deploy/sim-arduino/README.md).
 ## Limits
 
 - One collection per `Db`. For more, open several directories or run `aster serve`.
+- Vector values must be finite, and small enough that a vector's squared length fits a
+  `float`; with `kFloat16` at most 65,504.
+- One process at a time. `aster serve` locks its data directory, `Db::Open` does not.
 - A search with tags scans the matching rows exactly instead of using the graph.
 - Object storage (`storage_mode` WARM and COLD) needs an `object_store` that you
   supply. Its requests are not signed with SigV4, so AWS S3 rejects them.

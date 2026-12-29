@@ -9,7 +9,7 @@ platform backends plug in storage and clocks.
 aster/
 ├── core/           types, Status/Result, hashing, feature profiles
 ├── storage/        WAL, memtable, SSTable, manifest, segment, storage_policy / page_cache
-├── index/          distance kernels, bloom, exact index, packed encodings, HNSW (+ S3 upper-layer pin)
+├── index/          distance kernels, bloom, exact index, packed encodings, HNSW (+ S3 upper-layer pin), IVF
 ├── query/          top-k merge across segments / replicas
 ├── distributed/    hash ring, gossip, replication, rebalancing (library code)
 ├── db/             hosted single-node Db (POSIX durable path)

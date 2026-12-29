@@ -14,7 +14,7 @@ live in [`indexing.md`](indexing.md).
 
 **Goals**
 
-- One immutable file per READY segment graph (`index/seg_<id>.hnsw`).
+- One immutable file per READY segment graph.
 - Byte-identical layout on every host: **little-endian throughout**.
 - Detect torn / corrupt files via magic, version, length, and CRC-32.
 - Round-trip equality with the in-memory `HnswGraph` structure.
@@ -32,7 +32,7 @@ live in [`indexing.md`](indexing.md).
 | Item | Value |
 | --- | --- |
 | Extension | `.hnsw` |
-| Path | `<data_dir>/index/seg_<id:06llu>.hnsw` |
+| Path | `<data_dir>/index/seg_<id:06llu>.hnsw`, or `seg_<id>.<field>.hnsw` for a named vector |
 | Header magic (`u32`) | `0x41535448` ASCII `"ASTH"` |
 | Footer magic (`u32`) | `0x41535447` ASCII `"ASTG"` |
 | Format version (`u16`) | `2`; readers also accept `1` |

@@ -8,10 +8,10 @@ the same:
 | Operation | What it does |
 | --- | --- |
 | create a collection | Returns the existing one if the name is taken |
-| upsert | Inserts or replaces a document: id, vector, tags, free-text metadata |
+| upsert | Inserts or replaces a document: id, vector or several named ones, tags, free-text metadata |
 | batch upsert | One request for up to 10,000 documents or 16 MiB (server 1.2.0 or newer) |
 | get, delete | By id |
-| search | The nearest documents, best first |
+| search | The nearest documents to a vector, to several at once, or to a stored document; best first |
 | info, stats, list | Configuration and live numbers of one collection or all |
 | configure | Change limits and the search default while the collection is in use |
 | flush, compact, drop | Seal recent writes; merge segments; delete the collection |
@@ -20,7 +20,12 @@ the same:
 [Configuration and management](#configuration-and-management) explains the settings.
 
 - Scores are always **higher is better**, for every metric.
-- `ef search` trades speed for recall; omitted, the collection's default applies.
+- `ef search` trades speed for recall; omitted, the collection's default applies. For
+  collections with an `ivf` index that is `probes`.
+- `offset` skips the best hits, for the next page. `min score` leaves out weak ones.
+- Several named vectors per document, search by document, `offset`, `min score`, indexes
+  and encodings need client and server 1.7.0 or newer. What they mean is in the
+  [HTTP API tutorial](http-api.md#several-vectors-per-document).
 - Tags on a search keep only documents that carry all of them.
 - Writes carry a timestamp in microseconds, now by default. The newest wins.
 - Batches are much faster than single writes. A batch is written as a whole or
@@ -85,6 +90,35 @@ aster.usage()
 aster.flush_all()
 ```
 
+### Python: more ways to search
+
+```python
+products.like("sku-1").top_k(5)          # near a stored document
+products.query(vector).offset(10)        # next page
+products.query(vector).min_score(0.7)    # only good matches
+```
+
+### Python: several vectors per document
+
+```python
+shop = (
+    aster.new_collection("shop")
+    .vector("title", dimension=384)
+    .vector("image", dimension=512, metric="l2", index="ivf", encoding="int8")
+    .create()
+)
+
+shop.upsert(
+    Document.builder("sku-1").vector("title", title).vector("image", image).build()
+)
+
+for hit in shop.query({"title": title, "image": image}).weights({"title": 2}):
+    print(hit.id, hit.score, hit.scores)  # {'title': 0.93, 'image': -0.2}
+
+shop.query({"title": title})              # only one of them
+shop.like("sku-1").fields("image")
+```
+
 ## JavaScript / TypeScript
 
 ```bash
@@ -132,6 +166,39 @@ await aster.listCollections();
 await aster.usage();
 await aster.flushAll();
 ```
+
+### JavaScript / TypeScript: more ways to search
+
+```ts
+import { like, minScore, offset } from "@asterdb/client";
+
+await products.search(like("sku-1"), topK(5));   // near a stored document
+await products.search(vector, offset(10));       // next page
+await products.search(vector, minScore(0.7));    // only good matches
+```
+
+### JavaScript / TypeScript: several vectors per document
+
+```ts
+import { fields, fusion, weights } from "@asterdb/client";
+
+const shop = await aster.createCollection("shop", {
+  title: { dimension: 384 },
+  image: { dimension: 512, metric: "l2", index: "ivf", encoding: "int8" },
+});
+
+await shop.upsert(document("sku-1", { title, image }, tagged("sale")));
+
+const both = await shop.search({ title, image }, weights({ title: 2 }));
+both.forEach(({ id, score, scores }) => console.log(id, score, scores)); // { title: 0.93, image: -0.2 }
+
+await shop.search({ title });                    // only one of them
+await shop.search({ title, image }, fusion("score"));
+await shop.search(like("sku-1"), fields("image"));
+```
+
+`scores` is there when several vectors were searched. The types refuse options that
+do not fit, such as `weights` in a search near a single unnamed vector.
 
 ## Rust
 
@@ -188,6 +255,38 @@ let usage = aster.usage().send()?;
 aster.flush_all().send()?;
 ```
 
+### Rust: more ways to search
+
+```rust
+products.like("sku-1").top_k(5).send()?; // near a stored document
+products.search(vector.clone()).offset(10).send()?; // next page
+products.search(vector).min_score(0.7).send()?; // only good matches
+```
+
+### Rust: several vectors per document
+
+```rust
+use aster_client::{Encoding, Index, VectorConfig};
+
+let pictures = VectorConfig::new(512).metric(Metric::L2).index(Index::Ivf).encoding(Encoding::Int8);
+let shop = aster
+    .create_collection_with_vectors("shop")
+    .vector("title", VectorConfig::new(384))
+    .vector("image", pictures)
+    .send()?;
+
+let lamp = Document::with_vectors("sku-1").vector("title", title.clone());
+shop.upsert(&lamp.vector("image", image.clone())).send()?;
+
+let near = shop.search_in("title", title.clone()).vector("image", image);
+for hit in near.weight("title", 2.0).send()? {
+    println!("{} {} {:?}", hit.id, hit.score, hit.scores); // {"image": -0.2, "title": 0.93}
+}
+
+shop.search_in("title", title).send()?; // only one of them
+shop.like("sku-1").field("image").send()?;
+```
+
 ## Go
 
 ```bash
@@ -230,6 +329,37 @@ all, err := client.ListCollections(ctx)
 usage, err := client.Usage(ctx)
 flushed, err := client.FlushAll(ctx)
 ```
+
+### Go: more ways to search
+
+```go
+hits, err = products.Like("sku-1").TopK(5).Do(ctx)            // near a stored document
+hits, err = products.Query(vector...).Offset(10).Do(ctx)      // next page
+hits, err = products.Query(vector...).MinScore(0.7).Do(ctx)   // only good matches
+```
+
+### Go: several vectors per document
+
+```go
+shop, err := client.CreateCollectionWithVectors(ctx, "shop", map[string]aster.VectorConfig{
+	"title": {Dimension: 384},
+	"image": {Dimension: 512, Metric: aster.L2, Index: aster.IVF, Encoding: aster.Int8},
+})
+
+err = shop.Upsert(ctx, aster.Doc("sku-1").WithVector("title", title...).WithVector("image", image...))
+
+hits, err := shop.QueryVectors(aster.Vectors{"title": title, "image": image}).Weight("title", 2).Do(ctx)
+for _, hit := range hits {
+	fmt.Println(hit.ID, hit.Score, hit.Scores.All()) // map[image:-0.2 title:0.93]
+}
+
+hits, err = shop.QueryVectors(aster.Vectors{"title": title}).Do(ctx) // only one of them
+hits, err = shop.Like("sku-1").Fields("image").Do(ctx)
+```
+
+`hit.Scores.Get("title")` returns one of the scores and whether there is one. There
+are none when a single vector was searched. `Fusion(aster.FusionScore)` combines the
+scores by their mean instead of by rank.
 
 ## Java
 
@@ -282,6 +412,34 @@ List<CollectionInfo> all = aster.listCollections();
 Usage usage = aster.usage();
 aster.flushAll();
 ```
+
+### Java: more ways to search
+
+```java
+products.like("sku-1").topK(5).run();         // near a stored document
+products.query(vector).offset(10).run();      // next page
+products.query(vector).minScore(0.7).run();   // only good matches
+```
+
+### Java: several vectors per document
+
+```java
+Collection shop =
+    aster.newCollection("shop")
+        .vector("title", 384)
+        .vector("image", 512, v -> v.metric(Metric.L2).index(Index.IVF).encoding(Encoding.INT8))
+        .create();
+
+shop.upsert(Document.builder("sku-1").vector("title", title).vector("image", image).build());
+
+List<Hit> both = shop.query("title", title).vector("image", image).weight("title", 2).run();
+both.get(0).scores();                         // {title=0.93, image=-0.2}
+
+shop.query("title", title).run();             // only one of them
+shop.like("sku-1").fields("image").run();
+```
+
+`fusion(Fusion.SCORE)` combines the scores themselves instead of the positions.
 
 ## Kotlin
 
@@ -342,6 +500,36 @@ val usage = aster.usage()
 aster.flushAll()
 ```
 
+### Kotlin: more ways to search
+
+```kotlin
+products.searchLike("sku-1") { topK = 5 }   // near a stored document
+products.search(vector) { offset = 10 }     // next page
+products.search(vector) { minScore = 0.7 }  // only good matches
+```
+
+### Kotlin: several vectors per document
+
+```kotlin
+val shop = aster.createCollection("shop") {
+    vector("title", dimension = 384)
+    vector("image", dimension = 512, metric = Metric.L2) {
+        index = Index.IVF
+        encoding = Encoding.INT8
+    }
+}
+
+shop.upsert("sku-1", mapOf("title" to title, "image" to image)) { tag("sale") }
+
+val both = shop.search(mapOf("title" to title, "image" to image)) { weight("title", 2.0) }
+both.forEach { println("${it.id} ${it.scores}") } // {title=0.93, image=-0.2}
+
+shop.search(mapOf("title" to title))              // only one of them
+shop.searchLike("sku-1") { fields("image") }
+```
+
+`fusion = Fusion.SCORE` combines the scores themselves instead of the positions.
+
 ## Scala
 
 For Scala 2.13 and 3. Pick the module for your effect:
@@ -392,6 +580,34 @@ for {
   _     <- aster.flushAll
 } yield (info, stats, all, usage)
 ```
+
+### Scala: more ways to search
+
+```scala
+products.search(Query.like("sku-1").top(5))           // near a stored document
+products.search(Query(vector).skipping(10))           // next page
+products.search(Query(vector).scoringAtLeast(0.7))    // only good matches
+```
+
+### Scala: several vectors per document
+
+```scala
+val vectors = Map(
+  "title" -> VectorSettings(384),
+  "image" -> VectorSettings(512, Metric.L2).withIndex(Index.Ivf).withEncoding(Encoding.Int8)
+)
+val near = Query.named("title" -> title, "image" -> image).weighted("title" -> 2.0)
+
+for {
+  shop  <- aster.createCollection("shop", vectors)
+  _     <- shop.upsert(Document.named("sku-1", "title" -> title, "image" -> image).tagged("sale"))
+  both  <- shop.search(near) // both.head.scores: Map(title -> 0.93, image -> -0.2)
+  one   <- shop.search(Query.named("title" -> title))
+  alike <- shop.search(Query.like("sku-1").comparing("image"))
+} yield (both, one, alike)
+```
+
+`fusedBy(Fusion.Score)` combines the scores themselves instead of the positions.
 
 ## C++
 
@@ -449,6 +665,35 @@ ServerUsage usage = aster.Usage();
 aster.FlushAll();
 ```
 
+### C++: more ways to search
+
+```cpp
+products.Like("sku-1").TopK(5).Run();        // near a stored document
+products.Query(vector).Offset(10).Run();     // next page
+products.Query(vector).MinScore(0.7).Run();  // only good matches
+```
+
+### C++: several vectors per document
+
+```cpp
+Collection shop =
+    aster.NewCollection("shop")
+        .Vector("title", {.dimension = 384})
+        .Vector("image", {.dimension = 512, .metric = "l2", .index = "ivf", .encoding = "int8"})
+        .Create();
+
+shop.Upsert(Document::Builder("sku-1").Vector("title", title).Vector("image", image).Build());
+
+for (const Hit& hit : shop.Query("title", title).Vector("image", image).Weight("title", 2).Run()) {
+  std::cout << hit.id << ' ' << hit.score << '\n';
+  for (const auto& [name, score] : hit.scores)  // image -0.2, title 0.93
+    std::cout << "  " << name << ' ' << score << '\n';
+}
+
+shop.Query("title", title).Run();  // only one of them
+shop.Like("sku-1").Field("image").Run();
+```
+
 C++ has no TLS, so `https://` URLs need OpenSSL: set `ASTER_CLIENT_TLS=ON` in
 CMake, or define `ASTER_CLIENT_TLS` and link `-lssl -lcrypto`. In Bazel the
 target is `//clients/cpp:aster_client`.
@@ -463,9 +708,14 @@ each language's style.
 
 | Setting | Default | Meaning | Change later |
 | --- | --- | --- | --- |
+| `metric` | `cosine` | `cosine`, `dot`, `l2`, `l1`, `hamming` or `jaccard` ([compared](http-api.md#metrics)) | no |
+| `index` | `hnsw` | `hnsw`, `ivf` or `flat` ([compared](http-api.md#indexes)) | no |
+| `encoding` | `float32` | `float32`, `float16`, `int8` or `binary` ([compared](http-api.md#encodings)) | no |
 | `hnsw_m` | 16 | Links per node of the search graph: more finds more and takes more memory | no |
 | `hnsw_ef_construction` | 128 | Effort of building the graph | no |
 | `hnsw_ef_search` | 64 | `ef search` of searches that give none | yes |
+| `ivf_lists` | √vectors | Lists per segment of an `ivf` index | no |
+| `ivf_probes` | a tenth, at least 8 | Lists read by searches that give no `probes` | yes |
 | `max_vectors` | 0 | Most documents | yes |
 | `memory_budget_bytes` | 0 | Most memory for writes that are not on disk yet | yes |
 | `max_qps` | 0 | Most searches per second | yes |
@@ -475,7 +725,8 @@ each language's style.
 - `configure` needs server 1.6.0 or newer. It takes effect at once, survives a
   restart, and leaves the settings you do not name as they are.
 - Creating a collection that exists changes nothing, whatever settings you give. Use
-  `configure`. For another dimension, metric or graph, create a new collection.
+  `configure`. For another dimension, metric, index or encoding, create a new
+  collection.
 - `compact` reclaims the space of deleted documents. Flush first to include recent
   deletes, and raise the client's timeout for large collections. The server also
   merges segments on its own, so this is rarely needed.

@@ -41,7 +41,7 @@ rebuilt from the vector block at any time.
 | Extension | `.ast` |
 | Path | `<data_dir>/seg_<id:06llu>.ast` |
 | Magic (`u32`) | `0x41535453` ASCII `"ASTS"` (distinct from WAL `"ASTR"` = `0x41535452`) |
-| Format version (`u16`) | `1` |
+| Format version (`u16`) | `1`, `2` or `3`: the lowest that can hold the content (§12) |
 | Endianness | Little-endian for every multi-byte integer and IEEE-754 float |
 | CRC | CRC-32, IEEE 802.3 / ISO 3309 polynomial (`0xEDB88320` reflected), same algorithm as `aster::Crc32` in `aster/core/crc32.cc` |
 
@@ -126,12 +126,12 @@ All fields little-endian.
 | Offset | Type | Name | Notes |
 | --- | --- | --- | --- |
 | 0 | `u32` | `magic` | `0x41535453` |
-| 4 | `u16` | `format_version` | `1`, or `2` when §7.6 uses row lists |
+| 4 | `u16` | `format_version` | `1`; `2` when §7.6 uses row lists; `3` for named vectors |
 | 6 | `u16` | `header_bytes` | `128` (size of this header only; directory follows) |
 | 8 | `u32` | `flags` | bitfield, see below |
-| 12 | `u32` | `dimension` | vector length; `0` if `live_row_count == 0` |
-| 16 | `u8` | `metric` | `0=L2`, `1=Dot`, `2=Cosine` (`aster::Metric`) |
-| 17 | `u8` | `vector_encoding` | `0=float32`, `1=float16`, `2=int8_sq`, `3=binary_rabitq` (see [`vector-encoding.md`](vector-encoding.md)); unknown → reject |
+| 12 | `u32` | `dimension` | vector length, of all named vectors together; `0` if `live_row_count == 0` |
+| 16 | `u8` | `metric` | `0=L2`, `1=Dot`, `2=Cosine`, `3=L1`, `4=Hamming`, `5=Jaccard` (`aster::Metric`); of the first named vector |
+| 17 | `u8` | `vector_encoding` | `0=float32`, `1=float16`, `2=int8_sq`, `3=binary_rabitq`, `4=bits`, `255=named vectors, each with its own` (see [`vector-encoding.md`](vector-encoding.md)); unknown → reject |
 | 18 | `u16` | `reserved0` | MUST be `0` |
 | 20 | `u64` | `segment_id` | matches `Segment::id()` / filename id |
 | 28 | `u64` | `row_count` | ID-index cardinality (incl. tombstones) |
@@ -313,6 +313,8 @@ is selected by header `vector_encoding` ([`vector-encoding.md`](vector-encoding.
 | `1` float16 | `float16[live × D]` (IEEE binary16) |
 | `2` int8_sq | per live slot: `float32 scale` then `int8[D]` |
 | `3` binary_rabitq | per live slot: `float32 scale` then `u8[⌈D/8⌉]` sign bits |
+| `4` bits | per live slot: `u8[⌈D/8⌉]`, bit `i % 8` of byte `i / 8` set where the value is 1 |
+| `255` named vectors (version 3) | per live slot: one record with the codes of each vector, see below |
 
 Uncompressed image layout:
 
@@ -335,6 +337,20 @@ When `compression == None`, writers MUST also choose directory `offset` so
 `offset % 32 == 0` (so mmap’d payloads stay aligned in the file).
 
 If `live_row_count == 0`, the vector block MUST be empty (`on_disk_len = 0`).
+
+**Named vectors (version 3).** `align_pad` then starts with a description of the vectors,
+and is as long as that and the alignment need:
+
+```text
+u32 count;                       // 1 .. 16
+count × { u32 dimension; u32 vector_encoding; }
+```
+
+Names are not stored; the order is that of the collection's configuration. A record is a
+`u32`, whose bit `i` is set if the row has vector `i`, followed by the codes of every vector
+in that order, each padded to a multiple of 4 bytes. The codes of a missing vector are zero.
+Releases before 1.7.0 refuse version 3 files.
+
 ### 7.5 Metadata block (CBOR)
 
 Opaque per-row blobs. `Row.metadata` remains an opaque byte string at the
@@ -506,6 +522,9 @@ tests may parse with a test-only decoder).
 - Bump `format_version` on any incompatible change to header, directory,
   block order, or CRC scope.
 - Version 2 (1.7.0) allows row lists in the tag block (§7.6); nothing else differs.
+- Version 3 (1.7.0) has named vectors (§7.4), and may have row lists.
+- Metrics 3 to 5 and encoding 4 came with 1.7.0 without a new version: earlier releases
+  refuse encodings they do not know, and catalogs with the new metrics.
 - Additive reserved fields stay zero until a version bump claims them.
 - Parallel [`.hnsw` format](hnsw-format.md) is versioned separately (M2).
 

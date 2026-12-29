@@ -20,10 +20,15 @@ RSS so corpus size does not force heap size.
 | `kFloat16` | 1 | `2D` | 204.8 MiB |
 | `kInt8Sq` | 2 | `D + 4` | ≈ 103.2 MiB |
 | `kBinaryRabitq` | 3 | `⌈D/8⌉ + 4` | ≈ 13.6 MiB |
+| `kBits` | 4 | `⌈D/8⌉` | ≈ 12.2 MiB |
+
+Over HTTP and in the clients they are called `float32`, `float16`, `int8` and `binary`;
+`kBits` comes with the metrics that need it.
 
 ### float16
 
-IEEE-754 binary16, little-endian. Near-lossless for typical embedding ranges.
+IEEE-754 binary16, little-endian. Near-lossless for typical embedding ranges. It ends
+at ±65,504; larger values are refused when written.
 
 ### int8_sq (recommended default for the 200k×512 target)
 
@@ -48,6 +53,19 @@ RaBitQ-inspired **1 bit/dim** (Gao & Long, SIGMOD 2024) without vendoring Faiss:
 Best extreme compression; recall is lower — prefer for cold tiers or when disk
 footprint is the hard constraint. Multi-bit RaBitQ / PQ are reserved for future
 header values.
+
+### bits
+
+One bit per dimension, set where the value is 1, for the metrics `kHamming` and
+`kJaccard`. Lossless, since those take only zeros and ones. Collections with these metrics
+always use it, and no others can.
+
+### Several vectors per row
+
+Each [named vector](tutorials/database-management.md#several-vectors-per-row) has its own
+encoding. The codes of a row's vectors are stored next to each other in one record of fixed
+size, so a segment still has one vector block to map. Four more bytes per row say which
+vectors it has. The space of a missing one is not saved.
 
 ## API
 
