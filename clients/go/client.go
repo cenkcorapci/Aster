@@ -39,11 +39,40 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &e) && e.Status == http.StatusNotFound
 }
 
-// Metrics for CreateCollection. A higher score is better for all of them.
+// Metrics for CreateCollection. A higher score is better for all of them. Hamming
+// and Jaccard take vectors of only 0 and 1.
 const (
-	Cosine = "cosine"
-	L2     = "l2"
-	Dot    = "dot"
+	Cosine  = "cosine"
+	L2      = "l2"
+	Dot     = "dot"
+	L1      = "l1"
+	Hamming = "hamming"
+	Jaccard = "jaccard"
+)
+
+// Indexes: HNSW is the fastest, IVF needs less memory, and Flat is exact because
+// it reads every vector.
+const (
+	HNSW = "hnsw"
+	IVF  = "ivf"
+	Flat = "flat"
+)
+
+// Encodings: Float32 is exact, the next three are each smaller and less precise.
+// Hamming and Jaccard always use Bits.
+const (
+	Float32 = "float32"
+	Float16 = "float16"
+	Int8    = "int8"
+	Binary  = "binary"
+	Bits    = "bits"
+)
+
+// Ways to make one score from those of several vectors: FusionRank by the position
+// in each, FusionScore by the mean of the scores.
+const (
+	FusionRank  = "rank"
+	FusionScore = "score"
 )
 
 // Client is safe for concurrent use and reuses its connections.
@@ -127,19 +156,35 @@ func (c *Client) Health(ctx context.Context) error {
 // default to 0, which means unlimited; requests over a limit fail with status 429.
 type Setting struct {
 	name  string
-	value int64
+	value any
 }
+
+// Index sets how vectors are searched: HNSW (the default), IVF or Flat. It is
+// fixed once the collection exists.
+func Index(kind string) Setting { return Setting{"index", kind} }
+
+// Encoding sets how vectors are stored: Float32 (the default), Float16, Int8 or
+// Binary. It is fixed once the collection exists.
+func Encoding(kind string) Setting { return Setting{"encoding", kind} }
 
 // HNSWM sets the links per node of the search graph. The default is 16. It is
 // fixed once the collection exists.
-func HNSWM(n int) Setting { return Setting{"hnsw_m", int64(n)} }
+func HNSWM(n int) Setting { return Setting{"hnsw_m", n} }
 
 // HNSWEfConstruction sets the effort of building the search graph. The default is
 // 128. It is fixed once the collection exists.
-func HNSWEfConstruction(n int) Setting { return Setting{"hnsw_ef_construction", int64(n)} }
+func HNSWEfConstruction(n int) Setting { return Setting{"hnsw_ef_construction", n} }
 
 // HNSWEfSearch sets EfSearch for queries that give none. The default is 64.
-func HNSWEfSearch(n int) Setting { return Setting{"hnsw_ef_search", int64(n)} }
+func HNSWEfSearch(n int) Setting { return Setting{"hnsw_ef_search", n} }
+
+// IVFLists sets the lists per segment of an IVF index. The default is the square
+// root of the number of vectors. It is fixed once the collection exists.
+func IVFLists(n int) Setting { return Setting{"ivf_lists", n} }
+
+// IVFProbes sets Probes for queries that give none. The default is a tenth of the
+// lists, at least 8.
+func IVFProbes(n int) Setting { return Setting{"ivf_probes", n} }
 
 // MaxVectors limits how many documents the collection may hold.
 func MaxVectors(n int64) Setting { return Setting{"max_vectors", n} }
@@ -153,9 +198,42 @@ func MaxQPS(n int64) Setting { return Setting{"max_qps", n} }
 // StorageQuotaBytes limits the size of the vectors: count x dimension x 4 bytes.
 func StorageQuotaBytes(n int64) Setting { return Setting{"storage_quota_bytes", n} }
 
+// VectorConfig is a named vector of a collection. Only Dimension is needed: the
+// metric is Cosine, the index HNSW and the encoding Float32 unless set, and the
+// other settings default to the collection's.
+type VectorConfig struct {
+	Dimension          int    `json:"dimension"`
+	Metric             string `json:"metric,omitempty"`
+	Index              string `json:"index,omitempty"`
+	Encoding           string `json:"encoding,omitempty"`
+	HNSWM              int    `json:"hnsw_m,omitempty"`
+	HNSWEfConstruction int    `json:"hnsw_ef_construction,omitempty"`
+	HNSWEfSearch       int    `json:"hnsw_ef_search,omitempty"`
+	IVFLists           int    `json:"ivf_lists,omitempty"`
+	IVFProbes          int    `json:"ivf_probes,omitempty"`
+}
+
+// PerVector has a value for each named vector. A nil *PerVector is empty and safe
+// to use. It is used by pointer so that Hit and CollectionInfo work with ==.
+type PerVector[T any] map[string]T
+
+// Get returns the value for a named vector, and whether there is one.
+func (p *PerVector[T]) Get(vector string) (T, bool) {
+	value, ok := p.All()[vector]
+	return value, ok
+}
+
+// All returns the values by the name of the vector.
+func (p *PerVector[T]) All() map[string]T {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
 // CollectionInfo is the configuration of a collection. A limit of 0 means
-// unlimited. Aster Cloud and servers before 1.6.0 do not report the settings,
-// which are then 0.
+// unlimited. Settings that the server does not report are 0 or empty: all of them
+// on Aster Cloud and before 1.6.0, and IVFLists and IVFProbes unless they were set.
 type CollectionInfo struct {
 	Name               string `json:"name"`
 	Dimension          int    `json:"dimension"`
@@ -167,6 +245,13 @@ type CollectionInfo struct {
 	MemoryBudgetBytes  int64  `json:"memory_budget_bytes"`
 	MaxQPS             int64  `json:"max_qps"`
 	StorageQuotaBytes  int64  `json:"storage_quota_bytes"`
+	Index              string `json:"index,omitempty"`
+	Encoding           string `json:"encoding,omitempty"`
+	IVFLists           int    `json:"ivf_lists,omitempty"`
+	IVFProbes          int    `json:"ivf_probes,omitempty"`
+	// Vectors has the named vectors, if there are any. Metric, Index and Encoding
+	// are then empty, and Dimension is the total.
+	Vectors *PerVector[VectorConfig] `json:"vectors,omitempty"`
 }
 
 // CollectionStats are live numbers of a collection. Aster Cloud reports only
@@ -219,12 +304,26 @@ func (c *Client) FlushAll(ctx context.Context) (int, error) {
 }
 
 // CreateCollection creates a collection, or returns the existing one of that
-// name unchanged. metric is Cosine, L2 or Dot.
+// name unchanged. metric is one of the constants, such as Cosine.
 //
 //	client.CreateCollection(ctx, "products", 384, aster.Cosine, aster.MaxVectors(1_000_000))
 func (c *Client) CreateCollection(ctx context.Context, name string, dimension int, metric string, settings ...Setting) (*Collection, error) {
+	return c.create(ctx, name, map[string]any{"dimension": dimension, "metric": metric}, settings)
+}
+
+// CreateCollectionWithVectors is CreateCollection for documents with several
+// vectors (server 1.7.0 or newer). Each has its own metric, index and encoding.
+//
+//	client.CreateCollectionWithVectors(ctx, "shop", map[string]aster.VectorConfig{
+//		"title": {Dimension: 384},
+//		"image": {Dimension: 512, Metric: aster.L2, Index: aster.IVF},
+//	})
+func (c *Client) CreateCollectionWithVectors(ctx context.Context, name string, vectors map[string]VectorConfig, settings ...Setting) (*Collection, error) {
+	return c.create(ctx, name, map[string]any{"vectors": vectors}, settings)
+}
+
+func (c *Client) create(ctx context.Context, name string, in map[string]any, settings []Setting) (*Collection, error) {
 	col := c.Collection(name)
-	in := map[string]any{"dimension": dimension, "metric": metric}
 	for _, s := range settings {
 		in[s.name] = s.value
 	}
@@ -245,18 +344,35 @@ type Collection struct {
 	path   string
 }
 
-// Document is a stored vector. A zero Timestamp means "now" when writing; the
+// Vectors are named vectors: Vectors{"title": {0.1, 0.2}, "image": {0.3, 0.4}}.
+type Vectors map[string][]float32
+
+// Document is a stored vector, or several named ones in Vectors. A zero Timestamp means "now" when writing; the
 // newest timestamp wins.
 type Document struct {
 	ID        string    `json:"id"`
-	Vector    []float32 `json:"vector"`
+	Vector    []float32 `json:"vector,omitempty"`
 	Tags      []string  `json:"tags,omitempty"`
 	Timestamp int64     `json:"timestamp,omitempty"`
 	Metadata  string    `json:"metadata,omitempty"`
+	Vectors   Vectors   `json:"vectors,omitempty"`
 }
 
 // Doc returns a document for Upsert: Doc("sku-1", vector...).Tagged("sale").
 func Doc(id string, vector ...float32) Document { return Document{ID: id, Vector: vector} }
+
+// WithVector returns a copy with one more named vector:
+// Doc("sku-1").WithVector("title", title...).WithVector("image", image...).
+func (d Document) WithVector(name string, vector ...float32) Document {
+	vectors := Vectors{name: vector}
+	for n, v := range d.Vectors {
+		if n != name {
+			vectors[n] = v
+		}
+	}
+	d.Vectors = vectors
+	return d
+}
 
 // Tagged returns a copy with more tags.
 func (d Document) Tagged(tags ...string) Document {
@@ -274,6 +390,9 @@ func (d Document) WithMetadata(text string) Document {
 type Hit struct {
 	ID    string  `json:"id"`
 	Score float64 `json:"score"`
+	// Scores has the score in each searched vector that the document has. It is
+	// nil unless several vectors were searched.
+	Scores *PerVector[float64] `json:"scores,omitempty"`
 }
 
 // SearchOptions tunes a search. Zero values use the server's defaults.
@@ -281,6 +400,9 @@ type SearchOptions struct {
 	TopK     int      `json:"top_k,omitempty"`
 	EfSearch int      `json:"ef_search,omitempty"`
 	Tags     []string `json:"tags,omitempty"`
+	Offset   int      `json:"offset,omitempty"`
+	MinScore *float64 `json:"min_score,omitempty"`
+	Probes   int      `json:"probes,omitempty"`
 }
 
 func (c *Collection) doc(id string) string { return c.path + "/docs/" + url.PathEscape(id) }
@@ -317,8 +439,17 @@ func (c *Collection) Delete(ctx context.Context, id string) error {
 // query can be kept, refined and used from several goroutines.
 type Query struct {
 	collection *Collection
-	vector     []float32
-	options    SearchOptions
+	in         searchRequest
+}
+
+type searchRequest struct {
+	Vector  []float32          `json:"vector,omitempty"`
+	Vectors Vectors            `json:"vectors,omitempty"`
+	Like    string             `json:"like,omitempty"`
+	Weights map[string]float64 `json:"weights,omitempty"`
+	Fusion  string             `json:"fusion,omitempty"`
+	Fields  []string           `json:"fields,omitempty"`
+	SearchOptions
 }
 
 // Result is the outcome of an asynchronous search.
@@ -328,30 +459,92 @@ type Result struct {
 }
 
 // Query starts a search: Query(vector...).TopK(5).Do(ctx).
-func (c *Collection) Query(vector ...float32) Query { return Query{collection: c, vector: vector} }
+func (c *Collection) Query(vector ...float32) Query {
+	return Query{c, searchRequest{Vector: vector}}
+}
+
+// QueryVectors starts a search near one or more named vectors. With several, it
+// finds what is near in all of them together (server 1.7.0 or newer).
+//
+//	shop.QueryVectors(aster.Vectors{"title": title, "image": image}).Weight("title", 2).Do(ctx)
+func (c *Collection) QueryVectors(vectors Vectors) Query {
+	return Query{c, searchRequest{Vectors: vectors}}
+}
+
+// Like starts a search near a stored document, which is not among the hits (server
+// 1.7.0 or newer). IsNotFound(err) tells when there is no such document.
+func (c *Collection) Like(id string) Query { return Query{c, searchRequest{Like: id}} }
 
 // TopK sets how many documents to return. The default is 10.
 func (q Query) TopK(k int) Query {
-	q.options.TopK = k
+	q.in.TopK = k
 	return q
 }
 
 // EfSearch trades speed for recall: higher finds more of the true neighbours.
 func (q Query) EfSearch(ef int) Query {
-	q.options.EfSearch = ef
+	q.in.EfSearch = ef
 	return q
 }
 
 // Tagged keeps only documents that carry all of these tags.
 func (q Query) Tagged(tags ...string) Query {
-	t := q.options.Tags
-	q.options.Tags = append(t[:len(t):len(t)], tags...)
+	t := q.in.Tags
+	q.in.Tags = append(t[:len(t):len(t)], tags...)
+	return q
+}
+
+// Offset leaves out this many of the best, to get the next page.
+func (q Query) Offset(n int) Query {
+	q.in.Offset = n
+	return q
+}
+
+// MinScore keeps only documents that score at least this much.
+func (q Query) MinScore(score float64) Query {
+	q.in.MinScore = &score
+	return q
+}
+
+// Probes is EfSearch for IVF indexes: how many lists to read.
+func (q Query) Probes(n int) Query {
+	q.in.Probes = n
+	return q
+}
+
+// Weight sets how much a named vector counts. The default is 1.
+func (q Query) Weight(vector string, weight float64) Query {
+	weights := map[string]float64{vector: weight}
+	for v, w := range q.in.Weights {
+		if v != vector {
+			weights[v] = w
+		}
+	}
+	q.in.Weights = weights
+	return q
+}
+
+// Fusion sets how the scores of several named vectors become one: FusionRank (the
+// default) or FusionScore.
+func (q Query) Fusion(method string) Query {
+	q.in.Fusion = method
+	return q
+}
+
+// Fields sets the named vectors that a Like query compares. The default is all
+// that the document has.
+func (q Query) Fields(vectors ...string) Query {
+	q.in.Fields = vectors
 	return q
 }
 
 // Do returns the nearest documents, best first.
 func (q Query) Do(ctx context.Context) ([]Hit, error) {
-	return q.collection.Search(ctx, q.vector, q.options)
+	var out struct {
+		Hits []Hit `json:"hits"`
+	}
+	err := q.collection.client.do(ctx, http.MethodPost, q.collection.path+"/search", q.in, &out)
+	return out.Hits, err
 }
 
 // Async runs the search in a goroutine. The channel delivers one result and is
@@ -395,15 +588,7 @@ func SearchAll(ctx context.Context, queries ...Query) ([][]Hit, error) {
 
 // Search is Query in one call.
 func (c *Collection) Search(ctx context.Context, vector []float32, opts SearchOptions) ([]Hit, error) {
-	in := struct {
-		Vector []float32 `json:"vector"`
-		SearchOptions
-	}{vector, opts}
-	var out struct {
-		Hits []Hit `json:"hits"`
-	}
-	err := c.client.do(ctx, http.MethodPost, c.path+"/search", in, &out)
-	return out.Hits, err
+	return Query{c, searchRequest{Vector: vector, SearchOptions: opts}}.Do(ctx)
 }
 
 // Info returns the configuration.
@@ -418,7 +603,7 @@ func (c *Collection) Info(ctx context.Context) (CollectionInfo, error) {
 //
 //	products.Configure(ctx, aster.MaxVectors(2_000_000), aster.HNSWEfSearch(128))
 func (c *Collection) Configure(ctx context.Context, settings ...Setting) (CollectionInfo, error) {
-	in := map[string]int64{}
+	in := map[string]any{}
 	for _, s := range settings {
 		in[s.name] = s.value
 	}

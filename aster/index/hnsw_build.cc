@@ -423,9 +423,10 @@ Result<HnswGraph> HnswBuilder::Build(
 Result<HnswGraph> HnswBuilder::Build(const CompactVectorStore& vectors,
                                      std::vector<uint32_t> row_ordinals,
                                      std::span<const uint32_t> slots) {
+  if (auto st = CheckParams(params_); !st.ok()) return st;
+  if (row_ordinals.empty()) return HnswGraph(params_);
   const size_t n = slots.empty() ? vectors.size() : slots.size();
   if (auto st = CheckInput(params_, n, row_ordinals.size()); !st.ok()) return st;
-  if (n == 0) return HnswGraph(params_);
 
   std::mt19937_64 rng(seed_);
   std::vector<uint8_t> levels(n);

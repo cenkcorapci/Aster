@@ -29,6 +29,7 @@ mod json;
 mod task;
 
 use json::Json;
+use std::collections::BTreeMap;
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -78,28 +79,135 @@ impl From<std::io::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// How vectors are compared.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Metric {
     #[default]
     Cosine,
+    /// Euclidean distance.
     L2,
     Dot,
+    /// Sum of absolute differences.
+    L1,
+    /// Differing bits, for vectors of only 0 and 1.
+    Hamming,
+    /// Shared bits, for vectors of only 0 and 1.
+    Jaccard,
+    /// Only reported: a metric this version does not know, or a collection with
+    /// named vectors, which have their own.
+    Unknown,
 }
 
-/// A stored vector.
+/// How vectors are searched.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Index {
+    /// A graph: the fastest.
+    #[default]
+    Hnsw,
+    /// Groups of vectors: takes the least memory and is quick to build.
+    Ivf,
+    /// Reads every vector: exact.
+    Flat,
+    /// Only reported, as [`Metric::Unknown`].
+    Unknown,
+}
+
+/// How vectors are stored. Smaller ones are less precise.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Encoding {
+    /// Exact.
+    #[default]
+    Float32,
+    Float16,
+    Int8,
+    /// One bit per value.
+    Binary,
+    /// Only reported: what [`Metric::Hamming`] and [`Metric::Jaccard`] use.
+    Bits,
+    /// Only reported, as [`Metric::Unknown`].
+    Unknown,
+}
+
+/// How the scores in several named vectors become one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Fusion {
+    /// By the position a document has in each vector.
+    #[default]
+    Rank,
+    /// By the weighted mean of its scores.
+    Score,
+}
+
+/// The names that the server has for the variants of an enum.
+macro_rules! names {
+    ($type:ident { $($variant:ident = $name:literal),* }) => {
+        impl $type {
+            fn name(self) -> &'static str {
+                match self {
+                    $($type::$variant => $name,)*
+                    $type::Unknown => "unknown",
+                }
+            }
+
+            fn read(json: Option<&Json>) -> Self {
+                match json.and_then(Json::str) {
+                    $(Some($name) => $type::$variant,)*
+                    _ => $type::Unknown,
+                }
+            }
+        }
+    };
+}
+
+names!(Metric {
+    Cosine = "cosine",
+    L2 = "l2",
+    Dot = "dot",
+    L1 = "l1",
+    Hamming = "hamming",
+    Jaccard = "jaccard"
+});
+names!(Index { Hnsw = "hnsw", Ivf = "ivf", Flat = "flat" });
+names!(Encoding {
+    Float32 = "float32",
+    Float16 = "float16",
+    Int8 = "int8",
+    Binary = "binary",
+    Bits = "bits"
+});
+
+/// A stored vector, or several named ones in `vectors`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Document {
     pub id: String,
+    /// Empty if the document has named vectors.
     pub vector: Vec<f32>,
     pub tags: Vec<String>,
     pub metadata: String,
     /// Microseconds; the newest write wins. `None` means now.
     pub timestamp: Option<i64>,
+    pub vectors: BTreeMap<String, Vec<f32>>,
 }
 
 impl Document {
     pub fn new(id: impl Into<String>, vector: impl Into<Vec<f32>>) -> Self {
         Self { id: id.into(), vector: vector.into(), ..Default::default() }
+    }
+
+    /// For a collection with named vectors:
+    /// `Document::with_vectors("sku-1").vector("title", title).vector("image", image)`
+    pub fn with_vectors(id: impl Into<String>) -> Self {
+        Self { id: id.into(), ..Default::default() }
+    }
+
+    /// Adds a named vector.
+    pub fn vector(mut self, name: impl Into<String>, values: impl Into<Vec<f32>>) -> Self {
+        self.vectors.insert(name.into(), values.into());
+        self
     }
 
     /// Adds a tag.
@@ -122,8 +230,15 @@ impl Document {
     fn write(&self, out: &mut String) -> Result<()> {
         out.push_str("{\"id\":");
         json::string(out, &self.id);
-        out.push_str(",\"vector\":");
-        json::floats(out, &self.vector)?;
+        // The server refuses a document with both.
+        if !self.vector.is_empty() || self.vectors.is_empty() {
+            out.push_str(",\"vector\":");
+            json::floats(out, &self.vector)?;
+        }
+        if !self.vectors.is_empty() {
+            out.push_str(",\"vectors\":");
+            json::object(out, &self.vectors, |out, v| json::floats(out, v))?;
+        }
         out.push_str(",\"tags\":");
         json::strings(out, &self.tags);
         if let Some(t) = self.timestamp {
@@ -138,7 +253,7 @@ impl Document {
     fn read(json: &Json) -> Option<Self> {
         Some(Self {
             id: json.get("id")?.str()?.to_string(),
-            vector: json.get("vector")?.items()?.iter().map(Json::number).collect::<Option<_>>()?,
+            vector: json.get("vector").map_or(Some(Vec::new()), Json::numbers)?,
             tags: match json.get("tags") {
                 Some(tags) => {
                     tags.items()?.iter().map(|t| t.str().map(str::to_string)).collect::<Option<_>>()?
@@ -147,15 +262,18 @@ impl Document {
             },
             metadata: json.get("metadata").and_then(Json::str).unwrap_or_default().to_string(),
             timestamp: json.get("timestamp").and_then(Json::number),
+            vectors: json.map("vectors", Json::numbers)?,
         })
     }
 }
 
 /// A search result. A higher score is better for every metric.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Hit {
     pub id: String,
     pub score: f64,
+    /// The score in each searched named vector that the document has.
+    pub scores: BTreeMap<String, f64>,
 }
 
 /// Settings of a collection, for [`CreateCollection::settings`] and
@@ -195,6 +313,18 @@ impl Settings {
         self.set("hnsw_ef_search", ef.into())
     }
 
+    /// Groups that an [`Index::Ivf`] has per segment. Default the square root of
+    /// the number of vectors. Fixed once the collection exists.
+    pub fn ivf_lists(self, lists: u32) -> Self {
+        self.set("ivf_lists", lists.into())
+    }
+
+    /// [`Search::probes`] of searches that give none. Default a tenth of the
+    /// lists, at least 8.
+    pub fn ivf_probes(self, lists: u32) -> Self {
+        self.set("ivf_probes", lists.into())
+    }
+
     /// Most documents the collection may hold.
     pub fn max_vectors(self, count: u64) -> Self {
         self.set("max_vectors", count)
@@ -221,14 +351,144 @@ impl Settings {
     }
 }
 
+/// A named vector of a new collection, for [`CreateCollection::vector`]. Without
+/// HNSW and IVF settings of its own it has those of the collection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub struct VectorConfig {
+    dimension: Option<u32>,
+    metric: Option<Metric>,
+    index: Option<Index>,
+    encoding: Option<Encoding>,
+    settings: Settings,
+}
+
+impl VectorConfig {
+    pub fn new(dimension: u32) -> Self {
+        Self {
+            dimension: Some(dimension),
+            metric: None,
+            index: None,
+            encoding: None,
+            settings: Settings::new(),
+        }
+    }
+
+    /// Default [`Metric::Cosine`].
+    pub fn metric(mut self, metric: Metric) -> Self {
+        self.metric = Some(metric);
+        self
+    }
+
+    /// Default [`Index::Hnsw`].
+    pub fn index(mut self, index: Index) -> Self {
+        self.index = Some(index);
+        self
+    }
+
+    /// Default [`Encoding::Float32`].
+    pub fn encoding(mut self, encoding: Encoding) -> Self {
+        self.encoding = Some(encoding);
+        self
+    }
+
+    /// See [`Settings::hnsw_m`].
+    pub fn hnsw_m(mut self, links: u32) -> Self {
+        self.settings = self.settings.hnsw_m(links);
+        self
+    }
+
+    /// See [`Settings::hnsw_ef_construction`].
+    pub fn hnsw_ef_construction(mut self, ef: u32) -> Self {
+        self.settings = self.settings.hnsw_ef_construction(ef);
+        self
+    }
+
+    /// See [`Settings::hnsw_ef_search`].
+    pub fn hnsw_ef_search(mut self, ef: u32) -> Self {
+        self.settings = self.settings.hnsw_ef_search(ef);
+        self
+    }
+
+    /// See [`Settings::ivf_lists`].
+    pub fn ivf_lists(mut self, lists: u32) -> Self {
+        self.settings = self.settings.ivf_lists(lists);
+        self
+    }
+
+    /// See [`Settings::ivf_probes`].
+    pub fn ivf_probes(mut self, lists: u32) -> Self {
+        self.settings = self.settings.ivf_probes(lists);
+        self
+    }
+
+    fn fields(&self) -> String {
+        let mut fields = Vec::new();
+        if let Some(dimension) = self.dimension {
+            fields.push(format!("\"dimension\":{dimension}"));
+        }
+        let names = [
+            ("metric", self.metric.map(Metric::name)),
+            ("index", self.index.map(Index::name)),
+            ("encoding", self.encoding.map(Encoding::name)),
+        ];
+        for (key, name) in names {
+            if let Some(name) = name {
+                fields.push(format!("\"{key}\":\"{name}\""));
+            }
+        }
+        if !self.settings.0.is_empty() {
+            fields.push(self.settings.fields());
+        }
+        fields.join(",")
+    }
+}
+
+/// The configuration of a named vector. Settings of an index it does not have,
+/// and IVF settings left to the server, are 0.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VectorInfo {
+    pub dimension: u32,
+    pub metric: Metric,
+    pub index: Index,
+    pub encoding: Encoding,
+    pub hnsw_m: u32,
+    pub hnsw_ef_construction: u32,
+    pub hnsw_ef_search: u32,
+    pub ivf_lists: u32,
+    pub ivf_probes: u32,
+}
+
+impl VectorInfo {
+    fn read(json: &Json) -> Self {
+        Self {
+            dimension: number(json, "dimension"),
+            metric: Metric::read(json.get("metric")),
+            index: Index::read(json.get("index")),
+            encoding: Encoding::read(json.get("encoding")),
+            hnsw_m: number(json, "hnsw_m"),
+            hnsw_ef_construction: number(json, "hnsw_ef_construction"),
+            hnsw_ef_search: number(json, "hnsw_ef_search"),
+            ivf_lists: number(json, "ivf_lists"),
+            ivf_probes: number(json, "ivf_probes"),
+        }
+    }
+}
+
 /// The configuration of a collection. A limit of 0 means unlimited. Aster Cloud
 /// and servers before 1.6.0 do not report the settings, which are then 0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CollectionInfo {
     pub name: String,
+    /// The sum of all if the collection has named vectors.
     pub dimension: u32,
+    /// [`Metric::Unknown`] if the collection has named vectors. The index and the
+    /// encoding are unknown then too, and their settings 0: see `vectors`.
     pub metric: Metric,
+    pub index: Index,
+    pub encoding: Encoding,
     pub hnsw_m: u32,
     pub hnsw_ef_construction: u32,
     pub hnsw_ef_search: u32,
@@ -236,19 +496,25 @@ pub struct CollectionInfo {
     pub memory_budget_bytes: u64,
     pub max_qps: u32,
     pub storage_quota_bytes: u64,
+    /// 0 if left to the server.
+    pub ivf_lists: u32,
+    /// 0 if left to the server.
+    pub ivf_probes: u32,
+    /// The named vectors, if the collection has them.
+    pub vectors: BTreeMap<String, VectorInfo>,
 }
 
 impl CollectionInfo {
     fn read(json: &Json) -> Option<Self> {
+        let vectors = json.map("vectors", |v| Some(VectorInfo::read(v)))?;
+        // Servers before 1.7.0 have one index and one encoding, and do not tell.
+        let old = vectors.is_empty() && json.get("index").is_none();
         Some(Self {
             name: json.get("name")?.str()?.to_string(),
-            dimension: json.get("dimension")?.number()?,
-            metric: match json.get("metric")?.str()? {
-                "cosine" => Metric::Cosine,
-                "l2" => Metric::L2,
-                "dot" => Metric::Dot,
-                _ => return None,
-            },
+            dimension: number(json, "dimension"),
+            metric: Metric::read(json.get("metric")),
+            index: if old { Index::Hnsw } else { Index::read(json.get("index")) },
+            encoding: if old { Encoding::Float32 } else { Encoding::read(json.get("encoding")) },
             hnsw_m: number(json, "hnsw_m"),
             hnsw_ef_construction: number(json, "hnsw_ef_construction"),
             hnsw_ef_search: number(json, "hnsw_ef_search"),
@@ -256,6 +522,9 @@ impl CollectionInfo {
             memory_budget_bytes: number(json, "memory_budget_bytes"),
             max_qps: number(json, "max_qps"),
             storage_quota_bytes: number(json, "storage_quota_bytes"),
+            ivf_lists: number(json, "ivf_lists"),
+            ivf_probes: number(json, "ivf_probes"),
+            vectors,
         })
     }
 }
@@ -352,9 +621,31 @@ impl Client {
     pub fn create_collection(&self, name: &str, dimension: u32) -> CreateCollection {
         CreateCollection {
             collection: self.collection(name),
-            dimension,
-            metric: Metric::Cosine,
-            settings: Settings::new(),
+            config: VectorConfig::new(dimension).metric(Metric::Cosine),
+            vectors: BTreeMap::new(),
+        }
+    }
+
+    /// Creates a collection whose documents have several named vectors (server
+    /// 1.7.0 or newer), or returns the existing one of that name unchanged.
+    ///
+    /// ```no_run
+    /// # use aster_client::{Client, Encoding, Index, Metric, VectorConfig};
+    /// # fn f(aster: Client) -> aster_client::Result<()> {
+    /// let image = VectorConfig::new(512).metric(Metric::L2).index(Index::Ivf);
+    /// let shop = aster
+    ///     .create_collection_with_vectors("shop")
+    ///     .vector("title", VectorConfig::new(384))
+    ///     .vector("image", image.encoding(Encoding::Int8))
+    ///     .send()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn create_collection_with_vectors(&self, name: &str) -> CreateCollection {
+        CreateCollection {
+            collection: self.collection(name),
+            config: VectorConfig { dimension: None, ..VectorConfig::new(0) },
+            vectors: BTreeMap::new(),
         }
     }
 
@@ -443,41 +734,68 @@ impl<T: Send + 'static> IntoFuture for Request<T> {
     }
 }
 
-/// From [`Client::create_collection`].
+/// From [`Client::create_collection`] or
+/// [`Client::create_collection_with_vectors`].
 #[must_use = "a request does nothing until it is sent or awaited"]
 pub struct CreateCollection {
     collection: Collection,
-    dimension: u32,
-    metric: Metric,
-    settings: Settings,
+    /// Without a dimension if there are named vectors.
+    config: VectorConfig,
+    vectors: BTreeMap<String, VectorConfig>,
 }
 
 impl CreateCollection {
     /// Default [`Metric::Cosine`].
     pub fn metric(mut self, metric: Metric) -> Self {
-        self.metric = metric;
+        self.config = self.config.metric(metric);
+        self
+    }
+
+    /// Default [`Index::Hnsw`].
+    pub fn index(mut self, index: Index) -> Self {
+        self.config = self.config.index(index);
+        self
+    }
+
+    /// Default [`Encoding::Float32`].
+    pub fn encoding(mut self, encoding: Encoding) -> Self {
+        self.config = self.config.encoding(encoding);
+        self
+    }
+
+    /// Adds a named vector, which has its own metric, index and encoding. Only
+    /// after [`Client::create_collection_with_vectors`].
+    pub fn vector(mut self, name: impl Into<String>, config: VectorConfig) -> Self {
+        self.vectors.insert(name.into(), config);
         self
     }
 
     /// `.settings(Settings::new().hnsw_m(32).max_vectors(1_000_000))`
     pub fn settings(mut self, settings: Settings) -> Self {
-        self.settings = settings;
+        self.config.settings = settings;
         self
     }
 
-    pub fn send(self) -> Result<Collection> {
-        let metric = match self.metric {
-            Metric::Cosine => "cosine",
-            Metric::L2 => "l2",
-            Metric::Dot => "dot",
-        };
-        let mut body = format!("{{\"dimension\":{},\"metric\":\"{metric}\"", self.dimension);
-        if !self.settings.0.is_empty() {
-            body.push(',');
-            body.push_str(&self.settings.fields());
+    fn body(&self) -> Result<String> {
+        let mut body = String::from("{");
+        if !self.vectors.is_empty() {
+            body.push_str("\"vectors\":");
+            json::object(&mut body, &self.vectors, |out, vector| {
+                out.push_str(&format!("{{{}}}", vector.fields()));
+                Ok(())
+            })?;
         }
+        let fields = self.config.fields();
+        if !self.vectors.is_empty() && !fields.is_empty() {
+            body.push(',');
+        }
+        body.push_str(&fields);
         body.push('}');
-        self.collection.request("PUT", "", Ok(body), |_| Some(())).send()?;
+        Ok(body)
+    }
+
+    pub fn send(self) -> Result<Collection> {
+        self.collection.request("PUT", "", self.body(), |_| Some(())).send()?;
         Ok(self.collection)
     }
 }
@@ -548,12 +866,38 @@ impl Collection {
 
     /// Starts a search for the nearest documents.
     pub fn search(&self, vector: impl Into<Vec<f32>>) -> Search {
+        Search { vector: Some(vector.into()), ..self.new_search() }
+    }
+
+    /// Starts a search in a named vector (server 1.7.0 or newer). Add others with
+    /// [`Search::vector`] to find what is near in all of them:
+    /// `shop.search_in("title", title).vector("image", image)`
+    pub fn search_in(&self, name: impl Into<String>, vector: impl Into<Vec<f32>>) -> Search {
+        self.new_search().vector(name, vector)
+    }
+
+    /// Starts a search for documents near a stored one, which is not among the
+    /// hits (server 1.7.0 or newer). It fails with status 404 if there is no such
+    /// document.
+    pub fn like(&self, id: impl Into<String>) -> Search {
+        Search { like: Some(id.into()), ..self.new_search() }
+    }
+
+    fn new_search(&self) -> Search {
         Search {
             collection: self.clone(),
-            vector: vector.into(),
+            vector: None,
+            vectors: BTreeMap::new(),
+            like: None,
+            fields: Vec::new(),
             top_k: 10,
+            offset: None,
+            min_score: None,
             ef_search: None,
+            probes: None,
             tags: Vec::new(),
+            weights: BTreeMap::new(),
+            fusion: None,
         }
     }
 
@@ -609,22 +953,43 @@ impl Collection {
     }
 }
 
-/// A search that has not been sent yet, from [`Collection::search`]. Clone it
-/// to send it more than once.
+/// A search that has not been sent yet, from [`Collection::search`],
+/// [`Collection::search_in`] or [`Collection::like`]. Clone it to send it more
+/// than once.
 #[derive(Debug, Clone)]
 #[must_use = "a search does nothing until it is sent or awaited"]
 pub struct Search {
     collection: Collection,
-    vector: Vec<f32>,
+    vector: Option<Vec<f32>>,
+    vectors: BTreeMap<String, Vec<f32>>,
+    like: Option<String>,
+    fields: Vec<String>,
     top_k: u32,
+    offset: Option<u32>,
+    min_score: Option<f64>,
     ef_search: Option<u32>,
+    probes: Option<u32>,
     tags: Vec<String>,
+    weights: BTreeMap<String, f64>,
+    fusion: Option<Fusion>,
 }
 
 impl Search {
     /// How many documents to return. Default 10.
     pub fn top_k(mut self, count: u32) -> Self {
         self.top_k = count;
+        self
+    }
+
+    /// Leaves out this many of the best, to get the next page.
+    pub fn offset(mut self, count: u32) -> Self {
+        self.offset = Some(count);
+        self
+    }
+
+    /// Only documents that score at least this much.
+    pub fn min_score(mut self, score: f64) -> Self {
+        self.min_score = Some(score);
         self
     }
 
@@ -640,16 +1005,79 @@ impl Search {
         self
     }
 
+    /// Same as [`Search::ef_search`] for an [`Index::Ivf`]: how many lists to read.
+    pub fn probes(mut self, lists: u32) -> Self {
+        self.probes = Some(lists);
+        self
+    }
+
+    /// Adds a named vector to search for, see [`Collection::search_in`].
+    pub fn vector(mut self, name: impl Into<String>, values: impl Into<Vec<f32>>) -> Self {
+        self.vectors.insert(name.into(), values.into());
+        self
+    }
+
+    /// With [`Collection::like`]: compares only this named vector, and all others
+    /// given. Default all that the document has.
+    pub fn field(mut self, name: impl Into<String>) -> Self {
+        self.fields.push(name.into());
+        self
+    }
+
+    /// How much a named vector counts. Default 1.
+    pub fn weight(mut self, name: impl Into<String>, weight: f64) -> Self {
+        self.weights.insert(name.into(), weight);
+        self
+    }
+
+    /// How the scores in several named vectors become one. Default
+    /// [`Fusion::Rank`].
+    pub fn fusion(mut self, fusion: Fusion) -> Self {
+        self.fusion = Some(fusion);
+        self
+    }
+
     fn body(&self) -> Result<String> {
-        let mut body = String::from("{\"vector\":");
-        json::floats(&mut body, &self.vector)?;
-        body.push_str(&format!(",\"top_k\":{}", self.top_k));
-        if let Some(ef) = self.ef_search {
-            body.push_str(&format!(",\"ef_search\":{ef}"));
+        let mut body = format!("{{\"top_k\":{}", self.top_k);
+        if let Some(vector) = &self.vector {
+            body.push_str(",\"vector\":");
+            json::floats(&mut body, vector)?;
         }
-        if !self.tags.is_empty() {
-            body.push_str(",\"tags\":");
-            json::strings(&mut body, &self.tags);
+        if !self.vectors.is_empty() {
+            body.push_str(",\"vectors\":");
+            json::object(&mut body, &self.vectors, |out, v| json::floats(out, v))?;
+        }
+        if let Some(id) = &self.like {
+            body.push_str(",\"like\":");
+            json::string(&mut body, id);
+        }
+        let counts =
+            [("offset", self.offset), ("ef_search", self.ef_search), ("probes", self.probes)];
+        for (key, count) in counts {
+            if let Some(count) = count {
+                body.push_str(&format!(",\"{key}\":{count}"));
+            }
+        }
+        if let Some(score) = self.min_score {
+            body.push_str(",\"min_score\":");
+            json::float(&mut body, score)?;
+        }
+        for (key, names) in [("tags", &self.tags), ("fields", &self.fields)] {
+            if !names.is_empty() {
+                body.push_str(&format!(",\"{key}\":"));
+                json::strings(&mut body, names);
+            }
+        }
+        if !self.weights.is_empty() {
+            body.push_str(",\"weights\":");
+            json::object(&mut body, &self.weights, |out, weight| json::float(out, *weight))?;
+        }
+        if let Some(fusion) = self.fusion {
+            let name = match fusion {
+                Fusion::Rank => "rank",
+                Fusion::Score => "score",
+            };
+            body.push_str(&format!(",\"fusion\":\"{name}\""));
         }
         body.push('}');
         Ok(body)
@@ -659,7 +1087,11 @@ impl Search {
     pub fn send(self) -> Result<Vec<Hit>> {
         let request = self.collection.request("POST", "/search", self.body(), |json| {
             let hit = |h: &Json| {
-                Some(Hit { id: h.get("id")?.str()?.to_string(), score: h.get("score")?.number()? })
+                Some(Hit {
+                    id: h.get("id")?.str()?.to_string(),
+                    score: h.get("score")?.number()?,
+                    scores: h.map("scores", Json::number)?,
+                })
             };
             json.get("hits")?.items()?.iter().map(hit).collect::<Option<Vec<_>>>()
         });
@@ -691,8 +1123,39 @@ fn escape(segment: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_what_other_servers_report() {
+        let read = |text| CollectionInfo::read(&json::parse(text).unwrap()).unwrap();
+        let old = read(r#"{"name":"a","dimension":2,"metric":"l2"}"#);
+        assert_eq!((old.metric, old.index), (Metric::L2, Index::Hnsw));
+        assert_eq!((old.encoding, old.hnsw_m), (Encoding::Float32, 0));
+        let new = read(r#"{"name":"b","metric":"x","index":"y","encoding":"z"}"#);
+        assert_eq!((new.metric, new.index), (Metric::Unknown, Index::Unknown));
+        assert_eq!((new.encoding, new.dimension), (Encoding::Unknown, 0));
+        let named = read(r#"{"name":"c","vectors":{"t":{"metric":"x"}}}"#);
+        assert_eq!((named.index, named.vectors["t"].metric), (Index::Unknown, Metric::Unknown));
+    }
+
+    #[test]
+    fn sends_only_what_is_set() {
+        let client = Client::new("http://x").unwrap();
+        let col = client.collection("c");
+        assert_eq!(col.search([1.0]).body().unwrap(), r#"{"top_k":10,"vector":[1]}"#);
+        assert_eq!(
+            client.create_collection("c", 2).body().unwrap(),
+            r#"{"dimension":2,"metric":"cosine"}"#
+        );
+        let named = client.create_collection_with_vectors("c");
+        assert_eq!(
+            named.vector("t", VectorConfig::new(2).hnsw_m(8)).body().unwrap(),
+            r#"{"vectors":{"t":{"dimension":2,"hnsw_m":8}}}"#
+        );
+    }
+
     #[test]
     fn escapes_path_segments() {
-        assert_eq!(super::escape("a b/ü-1"), "a%20b%2F%C3%BC-1");
+        assert_eq!(escape("a b/ü-1"), "a%20b%2F%C3%BC-1");
     }
 }

@@ -6,20 +6,92 @@ object Metric {
   case object Cosine extends Metric
   case object L2 extends Metric
   case object Dot extends Metric
+  case object L1 extends Metric
+
+  /** For vectors of only 0 and 1: counts the values that differ. */
+  case object Hamming extends Metric
+
+  /** For vectors of only 0 and 1: shared ones / ones in either. */
+  case object Jaccard extends Metric
+
+  /** Only in a [[CollectionInfo]]: each named vector has its own metric, or this
+    * client does not know the metric.
+    */
+  case object Unknown extends Metric
 }
 
-/** A stored vector. The newest timestamp (microseconds) wins; None means now.
+/** How vectors are searched. */
+sealed trait Index extends Product with Serializable
+object Index {
+
+  /** A graph. The fastest, and the default. */
+  case object Hnsw extends Index
+
+  /** Groups of near vectors. Takes the least memory and is quick to build. */
+  case object Ivf extends Index
+
+  /** No index: exact, but reads every vector. */
+  case object Flat extends Index
+
+  /** Only in a [[CollectionInfo]]: each named vector has its own index, or this
+    * client does not know the index.
+    */
+  case object Unknown extends Index
+}
+
+/** How vectors are stored: the smaller, the less precise. */
+sealed trait Encoding extends Product with Serializable
+object Encoding {
+
+  /** 4 bytes per value, exact. The default. */
+  case object Float32 extends Encoding
+
+  /** 2 bytes per value, practically exact. */
+  case object Float16 extends Encoding
+
+  /** 1 byte per value, with a small loss. */
+  case object Int8 extends Encoding
+
+  /** 1 bit per value, with a large loss. */
+  case object Binary extends Encoding
+
+  /** 1 bit per value, exact. Always used for `Hamming` and `Jaccard`. */
+  case object Bits extends Encoding
+
+  /** Only in a [[CollectionInfo]]: each named vector has its own encoding, or
+    * this client does not know the encoding.
+    */
+  case object Unknown extends Encoding
+}
+
+/** How a search over several named vectors combines their scores. */
+sealed trait Fusion extends Product with Serializable
+object Fusion {
+
+  /** By the position a document has in each vector. The default. */
+  case object Rank extends Fusion
+
+  /** By the weighted mean of the scores, each mapped to 0 to 1. */
+  case object Score extends Fusion
+}
+
+/** A stored vector, or several named ones. The newest timestamp (microseconds)
+  * wins; None means now.
   *
   * {{{
   * Document("sku-1", Seq(0.1f, 0.2f, 0.3f)).tagged("sale").describedAs("Lamp")
+  * Document.named("sku-1", "title" -> title, "image" -> image)
   * }}}
+  *
+  * @param vector empty if the vectors are named
   */
 final case class Document(
     id: String,
     vector: Seq[Float],
     tags: Seq[String] = Nil,
     metadata: String = "",
-    timestamp: Option[Long] = None
+    timestamp: Option[Long] = None,
+    vectors: Map[String, Seq[Float]] = Map.empty
 ) {
 
   /** A copy with more tags. */
@@ -32,17 +104,38 @@ final case class Document(
   def writtenAt(microseconds: Long): Document = copy(timestamp = Some(microseconds))
 }
 
+object Document {
+
+  /** A document with named vectors (server 1.7.0 or newer). */
+  def named(id: String, vectors: (String, Seq[Float])*): Document =
+    Document(id, Nil, vectors = vectors.toMap)
+
+  /** Matches documents by all but their named vectors. */
+  def unapply(d: Document): Some[(String, Seq[Float], Seq[String], String, Option[Long])] =
+    Some((d.id, d.vector, d.tags, d.metadata, d.timestamp))
+}
+
 /** A search. A plain value: keep it, refine it, run it on any collection.
   *
   * {{{
   * Query(Seq(0.1f, 0.2f, 0.3f)).top(5).tagged("sale")
+  * Query.named("title" -> title, "image" -> image).weighted("title" -> 2.0)
+  * Query.like("sku-1").skipping(10)
   * }}}
   */
 final case class Query(
     vector: Seq[Float],
     topK: Int = 10,
     efSearch: Option[Int] = None,
-    tags: Seq[String] = Nil
+    tags: Seq[String] = Nil,
+    vectors: Map[String, Seq[Float]] = Map.empty,
+    like: Option[String] = None,
+    offset: Option[Int] = None,
+    minScore: Option[Double] = None,
+    probes: Option[Int] = None,
+    weights: Map[String, Double] = Map.empty,
+    fusion: Option[Fusion] = None,
+    fields: Seq[String] = Nil
 ) {
 
   /** How many documents to return. */
@@ -53,10 +146,97 @@ final case class Query(
 
   /** Only documents that carry all of these tags. */
   def tagged(more: String*): Query = copy(tags = tags ++ more)
+
+  /** Leaves out this many of the best, to get the next page (server 1.7.0 or
+    * newer).
+    */
+  def skipping(count: Int): Query = copy(offset = Some(count))
+
+  /** Only documents that score at least this much (server 1.7.0 or newer). */
+  def scoringAtLeast(score: Double): Query = copy(minScore = Some(score))
+
+  /** Same as `exploring` for an `Ivf` index: how many lists to read. */
+  def probing(lists: Int): Query = copy(probes = Some(lists))
+
+  /** How much each named vector counts when several are searched. Default 1. */
+  def weighted(more: (String, Double)*): Query = copy(weights = weights ++ more)
+
+  /** How the scores of several named vectors become one. Default `Rank`. */
+  def fusedBy(method: Fusion): Query = copy(fusion = Some(method))
+
+  /** With `Query.like`: the named vectors to compare. Default: all. */
+  def comparing(names: String*): Query = copy(fields = fields ++ names)
 }
 
-/** A search result. A higher score is better for every metric. */
-final case class Hit(id: String, score: Double)
+object Query {
+
+  /** Near all of these named vectors (server 1.7.0 or newer). */
+  def named(vectors: (String, Seq[Float])*): Query = Query(Nil, vectors = vectors.toMap)
+
+  /** Near a stored document, which is not among the hits (server 1.7.0 or
+    * newer). The search fails with status 404 if there is no such document.
+    */
+  def like(id: String): Query = Query(Nil, like = Some(id))
+
+  /** Matches the parts that every search has. */
+  def unapply(q: Query): Some[(Seq[Float], Int, Option[Int], Seq[String])] =
+    Some((q.vector, q.topK, q.efSearch, q.tags))
+}
+
+/** A search result. A higher score is better for every metric.
+  *
+  * @param scores after a search over several named vectors, the score in each
+  *   one the document has; otherwise empty
+  */
+final case class Hit(id: String, score: Double, scores: Map[String, Double] = Map.empty)
+
+object Hit {
+
+  /** Matches `Hit(id, score)`. */
+  def unapply(h: Hit): Some[(String, Double)] = Some((h.id, h.score))
+}
+
+/** A named vector of a collection. None keeps the default, for numbers that of
+  * the collection. In a [[CollectionInfo]], None means that the setting does
+  * not apply or that the server chooses.
+  *
+  * {{{
+  * VectorSettings(512, Metric.L2).withIndex(Index.Ivf).withEncoding(Encoding.Int8)
+  * }}}
+  */
+final case class VectorSettings(
+    dimension: Int,
+    metric: Metric = Metric.Cosine,
+    index: Option[Index] = None,
+    encoding: Option[Encoding] = None,
+    hnswM: Option[Int] = None,
+    hnswEfConstruction: Option[Int] = None,
+    hnswEfSearch: Option[Int] = None,
+    ivfLists: Option[Int] = None,
+    ivfProbes: Option[Int] = None
+) {
+
+  /** Default `Hnsw`. */
+  def withIndex(kind: Index): VectorSettings = copy(index = Some(kind))
+
+  /** Default `Float32`. */
+  def withEncoding(kind: Encoding): VectorSettings = copy(encoding = Some(kind))
+
+  /** Links per node of the search graph. */
+  def withHnswM(links: Int): VectorSettings = copy(hnswM = Some(links))
+
+  /** Effort of building the search graph. */
+  def withHnswEfConstruction(ef: Int): VectorSettings = copy(hnswEfConstruction = Some(ef))
+
+  /** `efSearch` of queries that give none. */
+  def withHnswEfSearch(ef: Int): VectorSettings = copy(hnswEfSearch = Some(ef))
+
+  /** Groups per segment of an `Ivf` index. */
+  def withIvfLists(lists: Int): VectorSettings = copy(ivfLists = Some(lists))
+
+  /** `probes` of queries that give none. */
+  def withIvfProbes(lists: Int): VectorSettings = copy(ivfProbes = Some(lists))
+}
 
 /** Settings of a collection. None keeps the default or, in `configure`, the
   * current value. Limits default to 0, which means unlimited; requests over a
@@ -65,6 +245,9 @@ final case class Hit(id: String, score: Double)
   * {{{
   * Settings().withHnswM(32).withMaxVectors(1000000)
   * }}}
+  *
+  * @param index None in a [[CollectionInfo]], which has its own `index`
+  * @param encoding None in a [[CollectionInfo]], which has its own `encoding`
   */
 final case class Settings(
     hnswM: Option[Int] = None,
@@ -73,8 +256,32 @@ final case class Settings(
     maxVectors: Option[Long] = None,
     memoryBudgetBytes: Option[Long] = None,
     maxQps: Option[Long] = None,
-    storageQuotaBytes: Option[Long] = None
+    storageQuotaBytes: Option[Long] = None,
+    index: Option[Index] = None,
+    encoding: Option[Encoding] = None,
+    ivfLists: Option[Int] = None,
+    ivfProbes: Option[Int] = None
 ) {
+
+  /** Default `Hnsw`. Fixed once the collection exists. Named vectors have their
+    * own. Server 1.7.0 or newer.
+    */
+  def withIndex(kind: Index): Settings = copy(index = Some(kind))
+
+  /** Default `Float32`. Fixed once the collection exists. Named vectors have
+    * their own. Server 1.7.0 or newer.
+    */
+  def withEncoding(kind: Encoding): Settings = copy(encoding = Some(kind))
+
+  /** Groups per segment of an `Ivf` index. Default: the square root of the
+    * number of vectors. Fixed once the collection exists.
+    */
+  def withIvfLists(lists: Int): Settings = copy(ivfLists = Some(lists))
+
+  /** `probes` of queries that give none, for an `Ivf` index (server 1.7.0 or
+    * newer). Default: a tenth of the lists, at least 8.
+    */
+  def withIvfProbes(lists: Int): Settings = copy(ivfProbes = Some(lists))
 
   /** Links per node of the search graph. Default 16. Fixed once the collection
     * exists.
@@ -102,15 +309,57 @@ final case class Settings(
   def withStorageQuotaBytes(bytes: Long): Settings = copy(storageQuotaBytes = Some(bytes))
 }
 
+object Settings {
+
+  /** Matches the settings that every collection has. */
+  def unapply(s: Settings): Some[
+    (
+        Option[Int],
+        Option[Int],
+        Option[Int],
+        Option[Long],
+        Option[Long],
+        Option[Long],
+        Option[Long]
+    )
+  ] = Some(
+    (
+      s.hnswM,
+      s.hnswEfConstruction,
+      s.hnswEfSearch,
+      s.maxVectors,
+      s.memoryBudgetBytes,
+      s.maxQps,
+      s.storageQuotaBytes
+    )
+  )
+}
+
 /** The configuration of a collection. Aster Cloud and servers before 1.6.0 do
   * not report the settings, which are then None.
+  *
+  * With named `vectors`, those have the metric, index, encoding and the `hnsw`
+  * and `ivf` settings. Here they are then `Unknown` and None.
+  *
+  * @param dimension with named vectors, the total
+  * @param vectors the named vectors; empty if documents have a single vector
   */
 final case class CollectionInfo(
     name: String,
     dimension: Int,
     metric: Metric,
-    settings: Settings
+    settings: Settings,
+    index: Index = Index.Hnsw,
+    encoding: Encoding = Encoding.Float32,
+    vectors: Map[String, VectorSettings] = Map.empty
 )
+
+object CollectionInfo {
+
+  /** Matches the parts that every collection has. */
+  def unapply(i: CollectionInfo): Some[(String, Int, Metric, Settings)] =
+    Some((i.name, i.dimension, i.metric, i.settings))
+}
 
 /** Live numbers of a collection. Aster Cloud reports only `vectors` and
   * `segments`.

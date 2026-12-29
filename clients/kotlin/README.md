@@ -37,10 +37,43 @@ val results = vectors.map { async { products.search(it) } }.awaitAll()
 Write many documents at once with `products.upsertAll(listOf(document("sku-1", vector), ...))`.
 Embeddings that come as a `List<Float>` need `.toFloatArray()`.
 
+## More ways to search
+
+```kotlin
+products.searchLike("sku-1") { topK = 5 }   // near a stored document
+products.search(vector) { offset = 10 }     // next page
+products.search(vector) { minScore = 0.7 }  // only good matches
+```
+
+## Several vectors per document
+
+```kotlin
+val shop = aster.createCollection("shop") {
+    vector("title", dimension = 384)
+    vector("image", dimension = 512, metric = Metric.L2) {
+        index = Index.IVF
+        encoding = Encoding.INT8
+    }
+}
+
+shop.upsert("sku-1", mapOf("title" to title, "image" to image)) { tag("sale") }
+
+val both = shop.search(mapOf("title" to title, "image" to image)) { weight("title", 2.0) }
+both.forEach { println("${it.id} ${it.scores}") } // {title=0.93, image=-0.2}
+
+shop.search(mapOf("title" to title))              // only one of them
+shop.searchLike("sku-1") { fields("image") }
+```
+
+`fusion = Fusion.SCORE` combines the scores themselves instead of the positions.
+
 ## Configure and manage
 
 ```kotlin
-val products = aster.createCollection("products", dimension = 384) {
+// Metrics: COSINE, L2, DOT, L1, HAMMING, JACCARD
+val products = aster.createCollection("products", dimension = 384, metric = Metric.COSINE) {
+    index = Index.HNSW            // IVF, FLAT
+    encoding = Encoding.FLOAT32   // FLOAT16, INT8, BINARY
     hnswM = 32
     hnswEfConstruction = 200
     maxVectors = 1_000_000
@@ -62,7 +95,11 @@ aster.flushAll()
 
 The settings and their limits are in the
 [client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
-Changing a collection needs server 1.6.0 or newer.
+Changing a collection needs server 1.6.0 or newer; indexes, encodings, several vectors,
+`searchLike`, `offset` and `minScore` need 1.7.0.
+
+In a `CollectionInfo`, a metric, index or encoding is `UNKNOWN` if each named vector has its own
+(see `vectors`), or if this client does not know it.
 
 ## API key and errors
 

@@ -11,12 +11,12 @@ import java.util.Map;
  */
 public abstract sealed class SettingsBuilder<T extends SettingsBuilder<T>>
     permits CollectionBuilder, Configuration {
-  final Map<String, Long> settings = new LinkedHashMap<>();
+  final Map<String, Object> settings = new LinkedHashMap<>();
 
   SettingsBuilder() {}
 
   @SuppressWarnings("unchecked")
-  final T set(String name, long value) {
+  final T set(String name, Object value) {
     settings.put(name, value);
     return (T) this;
   }
@@ -24,6 +24,14 @@ public abstract sealed class SettingsBuilder<T extends SettingsBuilder<T>>
   /** {@link Query#efSearch} of searches that give none. Default 64. */
   public T hnswEfSearch(int ef) {
     return set("hnsw_ef_search", ef);
+  }
+
+  /**
+   * {@link Query#probes} of searches that give none, for an {@link Index#IVF} index (server 1.7.0
+   * or newer). Default: a tenth of the lists, at least 8.
+   */
+  public T ivfProbes(int lists) {
+    return set("ivf_probes", lists);
   }
 
   /** Most documents the collection may hold. */

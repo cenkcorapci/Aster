@@ -2,6 +2,7 @@
 
 use crate::{Error, Result};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::str::FromStr;
 
@@ -29,6 +30,24 @@ impl Json<'_> {
             Json::Array(items) => Some(items),
             _ => None,
         }
+    }
+
+    /// The members of the object `key`, or nothing if there is none.
+    pub fn map<T>(
+        &self,
+        key: &str,
+        read: impl Fn(&Self) -> Option<T>,
+    ) -> Option<BTreeMap<String, T>> {
+        match self.get(key) {
+            Some(Json::Object(fields)) => {
+                fields.iter().map(|(k, v)| Some((k.to_string(), read(v)?))).collect()
+            }
+            _ => Some(BTreeMap::new()),
+        }
+    }
+
+    pub fn numbers<T: FromStr>(&self) -> Option<Vec<T>> {
+        self.items()?.iter().map(Json::number).collect()
     }
 
     pub fn str(&self) -> Option<&str> {
@@ -90,6 +109,32 @@ pub fn floats(out: &mut String, items: &[f32]) -> Result<()> {
         write!(out, "{item}").unwrap();
     }
     out.push(']');
+    Ok(())
+}
+
+pub fn float(out: &mut String, value: f64) -> Result<()> {
+    if !value.is_finite() {
+        return Err(Error::Invalid(format!("{value} is not a valid number")));
+    }
+    write!(out, "{value}").unwrap();
+    Ok(())
+}
+
+pub fn object<T>(
+    out: &mut String,
+    members: &BTreeMap<String, T>,
+    write: impl Fn(&mut String, &T) -> Result<()>,
+) -> Result<()> {
+    out.push('{');
+    for (i, (key, value)) in members.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        string(out, key);
+        out.push(':');
+        write(out, value)?;
+    }
+    out.push('}');
     Ok(())
 }
 

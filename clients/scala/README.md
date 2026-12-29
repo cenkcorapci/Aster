@@ -32,10 +32,44 @@ val aster = AsterZio("http://127.0.0.1:8080")      // errors are typed as AsterE
 
 For ZIO there is also `AsterZio.layer(url)`.
 
+## More ways to search
+
+```scala
+products.search(Query.like("sku-1").top(5))           // near a stored document
+products.search(Query(vector).skipping(10))           // next page
+products.search(Query(vector).scoringAtLeast(0.7))    // only good matches
+```
+
+## Several vectors per document
+
+```scala
+val vectors = Map(
+  "title" -> VectorSettings(384),
+  "image" -> VectorSettings(512, Metric.L2).withIndex(Index.Ivf).withEncoding(Encoding.Int8)
+)
+val near = Query.named("title" -> title, "image" -> image).weighted("title" -> 2.0)
+
+for {
+  shop  <- aster.createCollection("shop", vectors)
+  _     <- shop.upsert(Document.named("sku-1", "title" -> title, "image" -> image).tagged("sale"))
+  both  <- shop.search(near) // both.head.scores: Map(title -> 0.93, image -> -0.2)
+  one   <- shop.search(Query.named("title" -> title))
+  alike <- shop.search(Query.like("sku-1").comparing("image"))
+} yield (both, one, alike)
+```
+
+`fusedBy(Fusion.Score)` combines the scores themselves instead of the positions.
+
 ## Configure and manage
 
 ```scala
-val settings = Settings().withHnswM(32).withHnswEfConstruction(200).withMaxVectors(1000000)
+// Metrics: Cosine, L2, Dot, L1, Hamming, Jaccard
+val settings = Settings()
+  .withIndex(Index.Hnsw)          // Ivf, Flat
+  .withEncoding(Encoding.Float32) // Float16, Int8, Binary
+  .withHnswM(32)
+  .withHnswEfConstruction(200)
+  .withMaxVectors(1000000)
 
 for {
   products <- aster.createCollection("products", 384, Metric.Cosine, settings)
@@ -53,7 +87,11 @@ for {
 
 The settings and their limits are in the
 [client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
-Changing a collection needs server 1.6.0 or newer.
+Changing a collection needs server 1.6.0 or newer; indexes, encodings, several vectors,
+`Query.like`, `skipping` and `scoringAtLeast` need 1.7.0.
+
+In a `CollectionInfo`, a metric, index or encoding is `Unknown` if each named vector has its own
+(see `vectors`), or if this client does not know it.
 
 ## API key and errors
 

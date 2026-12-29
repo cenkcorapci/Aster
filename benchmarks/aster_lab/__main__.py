@@ -4,6 +4,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import os
 import platform
 import re
 import subprocess
@@ -45,7 +46,7 @@ def environment():
 
 def cmd_run(a):
     raw = Path(a.manifest).read_bytes()
-    m = json.loads(raw)
+    m = json.loads(os.path.expandvars(raw.decode()))
     errors = validate_manifest(m)
     if errors:
         sys.exit("\n".join(errors))

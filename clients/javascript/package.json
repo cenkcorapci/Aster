@@ -13,7 +13,7 @@
   "files": ["dist"],
   "scripts": {
     "build": "tsc",
-    "test": "node --test test/integration.test.mjs"
+    "test": "tsc -p test && node --test test/integration.test.mjs"
   },
   "repository": {
     "type": "git",

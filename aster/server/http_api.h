@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -83,6 +84,8 @@ class HttpServer {
   void Work();
   void HandleClient(int fd);
   bool WaitForRequest(int fd) const;
+  bool Receive(int fd, std::chrono::steady_clock::time_point begin,
+               size_t bytes, std::string* in) const;
   bool Crowded() const;
 
   Options options_;

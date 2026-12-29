@@ -260,5 +260,52 @@ TEST(CompactVectorStore, FromPayloadRoundTrip) {
   EXPECT_EQ(d0.value(), d1.value());
 }
 
+TEST(VectorEncoding, BitsHoldZerosAndOnes) {
+  const std::vector<float> v = {1, 0, 0, 1, 1, 0, 1, 0, 1, 1, 0};
+  std::vector<uint8_t> codes(BytesPerVector(VectorEncoding::kBits, 11));
+  ASSERT_TRUE(EncodeVector(VectorEncoding::kBits, v, codes).ok());
+  std::vector<float> back(11);
+  ASSERT_TRUE(DecodeVector(VectorEncoding::kBits, 11, codes, back).ok());
+  EXPECT_EQ(back, v);
+}
+
+TEST(VectorLayout, PacksPartsAndRemembersMissingOnes) {
+  const float nan = std::nanf("");
+  const VectorLayout layout({{3, VectorEncoding::kFloat32},
+                             {5, VectorEncoding::kInt8Sq},
+                             {9, VectorEncoding::kBits}});
+  EXPECT_EQ(layout.dimension(), 17u);
+  EXPECT_EQ(layout.stride() % 4, 0u);
+  for (const auto& part : layout.parts()) EXPECT_EQ(part.offset % 4, 0u);
+
+  std::vector<float> full = {1, 2, 3, 4, 5, 6, 7, 8, 1, 0, 1, 0, 1, 0, 1, 0, 1};
+  std::vector<float> partial = full;
+  for (int i = 3; i < 8; ++i) partial[i] = nan;
+  std::vector<uint8_t> payload(layout.stride() * 2);
+  ASSERT_TRUE(layout.Encode(full, payload.data()).ok());
+  ASSERT_TRUE(layout.Encode(partial, payload.data() + layout.stride()).ok());
+  EXPECT_FALSE(layout.Encode(std::vector<float>(16), payload.data()).ok());
+
+  auto store = CompactVectorStore::FromPayload(layout, 2, payload);
+  ASSERT_TRUE(store.ok());
+  const auto whole =
+      std::make_shared<const CompactVectorStore>(std::move(store).value());
+  EXPECT_TRUE(whole->Has(0, 1));
+  EXPECT_FALSE(whole->Has(1, 1));
+  EXPECT_TRUE(whole->Has(1, 2));
+  const auto back = whole->Decode(1).value();
+  EXPECT_TRUE(std::isnan(back[3]));
+  EXPECT_EQ(back[0], 1.0f);
+  EXPECT_EQ(back[16], 1.0f);
+
+  const auto image = CompactVectorStore::PartOf(whole, 1);
+  EXPECT_EQ(image->dimension(), 5u);
+  EXPECT_EQ(image->encoding(), VectorEncoding::kInt8Sq);
+  EXPECT_NEAR(image->Decode(0).value()[4], 8.0f, 0.05f);
+  const auto bits = CompactVectorStore::PartOf(whole, 2);
+  EXPECT_EQ(bits->Decode(1).value(), std::vector<float>(full.begin() + 8, full.end()));
+  EXPECT_FALSE(CompactVectorStore::FromPayload(layout, 3, payload).ok());
+}
+
 }  // namespace
 }  // namespace aster

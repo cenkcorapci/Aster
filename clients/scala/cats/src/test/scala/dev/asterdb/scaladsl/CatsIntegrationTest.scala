@@ -42,6 +42,39 @@ class CatsIntegrationTest {
     }
   }
 
+  @Test def namedVectors(): Unit = {
+    val title = "title" -> Seq(1f, 0f)
+    val image = "image" -> Seq(1f, 0f, 0f)
+    val vectors = Map(
+      "title" -> VectorSettings(2),
+      "image" -> VectorSettings(3, Metric.L2).withIndex(Index.Ivf)
+    )
+    aster
+      .createCollection("cats-named", vectors)
+      .bracket { col =>
+        for {
+          _ <- col.upsertAll(
+            Seq(
+              Document.named("both", title, image),
+              Document.named("title", title),
+              Document.named("far", "title" -> Seq(-1f, 0f), "image" -> Seq(-1f, 0f, 0f))
+            )
+          )
+          stored <- col.get("title")
+          hits <- col.search(Query.named(title, image).weighted("image" -> 2).top(1))
+          like <- col.search(Query.like("both").comparing("image"))
+          changed <- col.configure(Settings().withIvfProbes(5))
+        } yield {
+          assertEquals(Some(Map(title)), stored.map(_.vectors))
+          assertEquals(Seq("both"), hits.map(_.id))
+          assertEquals(Set("title", "image"), hits.head.scores.keySet)
+          assertEquals(Seq("far"), like.map(_.id))
+          assertEquals(Some(5), changed.vectors("image").ivfProbes)
+        }
+      }(_.drop)
+      .unsafeRunSync()
+  }
+
   @Test def isLazyAndReportsErrors(): Unit = withCollection("cats-errors") { col =>
     val write = col.upsert(Document("a", Seq(1f, 1f)))
     for {

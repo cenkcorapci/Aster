@@ -3,6 +3,7 @@ package dev.asterdb;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -19,7 +20,42 @@ final class Json {
 
   // ---- Writing
 
-  static void write(StringBuilder out, String s) {
+  /**
+   * Writes a string, number, enum constant (as in the HTTP API: in lower case), vector, list or
+   * map.
+   */
+  static void write(StringBuilder out, Object value) {
+    if (value instanceof String s) {
+      string(out, s);
+    } else if (value instanceof Enum<?> constant) {
+      string(out, constant.name().toLowerCase(Locale.ROOT));
+    } else if (value instanceof float[] vector) {
+      vector(out, vector);
+    } else if (value instanceof List<?> items) {
+      out.append('[');
+      String separator = "";
+      for (Object item : items) {
+        write(out.append(separator), item);
+        separator = ",";
+      }
+      out.append(']');
+    } else if (value instanceof Map<?, ?> object) {
+      out.append('{');
+      String separator = "";
+      for (Map.Entry<?, ?> member : object.entrySet()) {
+        write(out.append(separator), member.getKey());
+        write(out.append(':'), member.getValue());
+        separator = ",";
+      }
+      out.append('}');
+    } else if (value instanceof Double number && !Double.isFinite(number)) {
+      throw new IllegalArgumentException("not a finite number: " + number);
+    } else {
+      out.append(value);
+    }
+  }
+
+  private static void string(StringBuilder out, String s) {
     out.append('"');
     for (int i = 0; i < s.length(); i++) {
       char c = s.charAt(i);
@@ -34,18 +70,7 @@ final class Json {
     out.append('"');
   }
 
-  static void write(StringBuilder out, List<String> items) {
-    out.append('[');
-    for (int i = 0; i < items.size(); i++) {
-      if (i > 0) {
-        out.append(',');
-      }
-      write(out, items.get(i));
-    }
-    out.append(']');
-  }
-
-  static void write(StringBuilder out, float[] vector) {
+  private static void vector(StringBuilder out, float[] vector) {
     out.append('[');
     for (int i = 0; i < vector.length; i++) {
       if (!Float.isFinite(vector[i])) {
@@ -57,21 +82,6 @@ final class Json {
       out.append(vector[i]);
     }
     out.append(']');
-  }
-
-  static void write(StringBuilder out, Document d) {
-    out.append("{\"id\":");
-    write(out, d.id());
-    out.append(",\"vector\":");
-    write(out, d.vector());
-    out.append(",\"tags\":");
-    write(out, d.tags());
-    if (d.timestamp() != null) {
-      out.append(",\"timestamp\":").append(d.timestamp());
-    }
-    out.append(",\"metadata\":");
-    write(out, d.metadata());
-    out.append('}');
   }
 
   // ---- Reading
@@ -87,6 +97,18 @@ final class Json {
   /** An integer member, or 0 if there is none. */
   static long number(Map<?, ?> object, String key) {
     return object.get(key) instanceof Literal number ? Long.parseLong(number.text) : 0;
+  }
+
+  /** The enum constant a member names, or {@code unknown} if there is none. */
+  static <E extends Enum<E>> E constant(Map<?, ?> object, String key, E unknown) {
+    if (object.get(key) instanceof String name) {
+      for (E constant : unknown.getDeclaringClass().getEnumConstants()) {
+        if (constant.name().equalsIgnoreCase(name)) {
+          return constant;
+        }
+      }
+    }
+    return unknown;
   }
 
   static Object parse(String text) {

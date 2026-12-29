@@ -7,15 +7,26 @@ import {
   connect,
   document,
   efSearch,
+  encoding,
+  fields,
+  fusion,
   hnswEfConstruction,
   hnswM,
+  index,
+  ivfLists,
+  ivfProbes,
+  like,
   maxQps,
   maxVectors,
   memoryBudgetBytes,
   metadata,
+  minScore,
+  offset,
+  probes,
   storageQuotaBytes,
   tagged,
   topK,
+  weights,
   writtenAt,
 } from "../dist/index.js";
 
@@ -82,10 +93,12 @@ test("configuration and management", live, async () => {
     "js-managed", 2, "l2", hnswM(8), hnswEfConstruction(50), maxVectors(1), storageQuotaBytes(1e6));
   try {
     const info = {
-      name: "js-managed", dimension: 2, metric: "l2", hnswM: 8, hnswEfConstruction: 50, efSearch: 64,
+      name: "js-managed", dimension: 2, metric: "l2", index: "hnsw", encoding: "float32", hnswM: 8, hnswEfConstruction: 50, efSearch: 64,
       maxVectors: 1, memoryBudgetBytes: 0, maxQps: 0, storageQuotaBytes: 1e6,
     };
     assert.deepEqual(await col.info(), info);
+    assert.equal((await col.configure(ivfProbes(9))).ivfProbes, 9);
+    info.ivfProbes = 9;
     assert.deepEqual((await aster.listCollections()).find((c) => c.name === col.name), info);
 
     await col.upsert(document("a", [1, 0]));
@@ -109,6 +122,97 @@ test("configuration and management", live, async () => {
     await col.drop();
   }
 });
+
+test("pages, minimum scores and stored documents", live, () =>
+  withCollection("js-pages", 2, "l2", async (col) => {
+    await col.upsertAll([0, 1, 2, 3].map((x) => document(`d${x}`, [x, 0], tagged(x % 2 ? "odd" : "even"))));
+    assert.deepEqual(ids(await col.search([0, 0], topK(2), offset(1))), ["d1", "d2"]);
+    assert.deepEqual(ids(await col.search([0, 0], minScore(-1))), ["d0", "d1"]);
+    assert.deepEqual(ids(await col.search(like("d0"), topK(2))), ["d1", "d2"]);
+    assert.deepEqual(ids(await col.search(like("d0"), tagged("even"))), ["d2"]);
+    assert.deepEqual(await col.search([0, 0], topK(1)), [{ id: "d0", score: 0 }]);
+    await assert.rejects(col.search(like("nobody")), (e) => e.status === 404);
+  }));
+
+test("named vectors", live, async () => {
+  const aster = connect(url);
+  const col = await aster.createCollection(
+    "js-shop",
+    {
+      title: { dimension: 2 },
+      image: { dimension: 3, metric: "l2", index: "ivf", encoding: "int8", ivfLists: 2 },
+    },
+    efSearch(90), hnswM(8), maxVectors(100));
+  try {
+    const info = await col.info();
+    assert.deepEqual([info.dimension, info.metric, info.maxVectors], [5, undefined, 100]);
+    assert.deepEqual(info.vectors, {
+      title: {
+        dimension: 2, metric: "cosine", index: "hnsw", encoding: "float32",
+        hnswM: 8, hnswEfConstruction: 128, efSearch: 90,
+      },
+      image: { dimension: 3, metric: "l2", index: "ivf", encoding: "int8", ivfLists: 2 },
+    });
+    assert.deepEqual((await aster.listCollections()).find((c) => c.name === col.name), info);
+    assert.equal((await col.configure(ivfProbes(5))).vectors.image.ivfProbes, 5);
+
+    await col.upsertAll([
+      document("both", { title: [1, 0.2], image: new Float32Array([1, 0, 0.2]) }, tagged("x")),
+      document("title", { title: [1, 0] }, metadata("m")),
+      document("image", { image: [1, 0, 0] }),
+    ]);
+    await col.upsert(document("far", { title: [-1, 0], image: [-1, 0, 0] }, tagged("x")));
+    const { vector, vectors, metadata: text } = await col.get("title");
+    assert.deepEqual([vector, vectors, text], [[], { title: [1, 0] }, "m"]);
+    await col.upsert(await col.get("title")); // what was read can be written
+
+    const near = { title: [1, 0], image: [1, 0, 0] };
+    const weighted = (...options) => col.search(near, weights({ image: 3 }), fusion("score"), ...options);
+    for (const flushed of [false, true]) {
+      if (flushed) await col.flush();
+      assert.deepEqual(ids(await col.search({ title: [1, 0] })), ["title", "both", "far"]);
+      const hits = await col.search(near);
+      assert.equal(hits[0].id, "both");
+      assert.deepEqual(Object.keys(hits[0].scores).sort(), ["image", "title"]);
+      assert.deepEqual(Object.keys(hits.find((h) => h.id === "title").scores), ["title"]);
+      assert.deepEqual(ids(await weighted()), ["both", "image", "far", "title"]);
+      assert.deepEqual(ids(await weighted(offset(1), topK(1))), ["image"]);
+      assert.deepEqual(ids(await col.search(like("both"), fields("image"), probes(9))), ["image", "far"]);
+      assert.deepEqual(ids(await col.search(like("both"), tagged("x"))), ["far"]);
+      assert.deepEqual(ids(await col.search({ title: [1, 0] }, minScore(0.9))), ["title", "both"]);
+    }
+    await assert.rejects(col.search([1, 0]), (e) => e.status === 400);
+  } finally {
+    await col.drop();
+  }
+});
+
+for (const [metric, settings, best] of [
+  ["l1", [index("ivf"), encoding("float16"), ivfLists(2), ivfProbes(2)], 0],
+  ["dot", [index("flat"), encoding("int8")], 5],
+  ["cosine", [index("flat"), encoding("binary")], 0.67],
+  ["hamming", [], 0],
+  ["jaccard", [index("flat")], 1],
+]) {
+  test(`metric ${metric}`, live, async () => {
+    const col = await connect(url).createCollection(`js-${metric}`, 4, metric, ...settings);
+    try {
+      const bits = metric === "hamming" || metric === "jaccard";
+      const expected = settings.reduce((s, change) => change(s), { index: "hnsw", encoding: "bits" });
+      const info = await col.info();
+      assert.equal(info.metric, metric);
+      for (const [key, value] of Object.entries(expected)) assert.equal(info[key], value);
+      const a = bits ? [1, 1, 0, 0] : [1, 2, 0, 0];
+      await col.upsertAll([document("a", a), document("b", bits ? [1, 1, 1, 0] : [-1, 2, 0, 0])]);
+      await col.flush();
+      const hits = await col.search(a);
+      assert.deepEqual(ids(hits), ["a", "b"]);
+      assert.ok(Math.abs(hits[0].score - best) < 0.1, `${hits[0].score}`);
+    } finally {
+      await col.drop();
+    }
+  });
+}
 
 test("many requests at once", live, () =>
   withCollection("js-concurrent", 2, "l2", async (col) => {

@@ -4,15 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Image tag
-        required: false
+        description: Existing release tag, e.g. v1.2.0
+        required: true
         type: string
   push:
     tags:
       - "v*"
-  release:
-    types:
-      - published
 
 permissions:
   contents: read
@@ -21,6 +18,7 @@ permissions:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ghcr.io/cenkcorapci/aster
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build:
@@ -32,31 +30,40 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
       - name: Resolve tag
         id: meta
         run: |
-          TAG="${{ github.event.inputs.tag || github.event.release.tag_name || github.ref_name }}"
+          case "$TAG" in
+            v[0-9]*) ;;
+            *) echo "::error::not a release tag: $TAG"; exit 1 ;;
+          esac
           echo "tag=${TAG#v}" >> "$GITHUB_OUTPUT"
       - name: Install OpenSSL headers (Thrift TLS)
         run: sudo apt-get update && sudo apt-get install -y libssl-dev
-      - uses: bazel-contrib/setup-bazel@0.19.0
+      - uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # 0.19.0
         with:
           bazelisk-cache: true
           disk-cache: publish-image-${{ matrix.arch }}
           repository-cache: true
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build image
-        run: IMAGE="${IMAGE_NAME}:${{ steps.meta.outputs.tag }}-${{ matrix.arch }}" ./scripts/docker-build.sh ${{ matrix.arch }}
+        env:
+          T: ${{ steps.meta.outputs.tag }}
+        run: IMAGE="${IMAGE_NAME}:${T}-${{ matrix.arch }}" ./scripts/docker-build.sh ${{ matrix.arch }}
       - name: Push image
-        run: docker push "${IMAGE_NAME}:${{ steps.meta.outputs.tag }}-${{ matrix.arch }}"
+        env:
+          T: ${{ steps.meta.outputs.tag }}
+        run: docker push "${IMAGE_NAME}:${T}-${{ matrix.arch }}"
 
   manifest:
     name: Multi-arch manifest
@@ -66,10 +73,13 @@ jobs:
       - name: Resolve tag
         id: meta
         run: |
-          TAG="${{ github.event.inputs.tag || github.event.release.tag_name || github.ref_name }}"
+          case "$TAG" in
+            v[0-9]*) ;;
+            *) echo "::error::not a release tag: $TAG"; exit 1 ;;
+          esac
           echo "tag=${TAG#v}" >> "$GITHUB_OUTPUT"
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -79,4 +89,9 @@ jobs:
           T: ${{ steps.meta.outputs.tag }}
         run: |
           docker buildx imagetools create -t "${IMAGE_NAME}:${T}" "${IMAGE_NAME}:${T}-amd64" "${IMAGE_NAME}:${T}-arm64"
-          docker buildx imagetools create -t "${IMAGE_NAME}:latest" "${IMAGE_NAME}:${T}-amd64" "${IMAGE_NAME}:${T}-arm64"
+          # Not for a release candidate, nor when an older image is built again.
+          newest="$(git ls-remote --tags --refs "https://github.com/$GITHUB_REPOSITORY" 'v*' |
+            sed 's|.*refs/tags/v||' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+          if [ "$T" = "$newest" ]; then
+            docker buildx imagetools create -t "${IMAGE_NAME}:latest" "${IMAGE_NAME}:${T}-amd64" "${IMAGE_NAME}:${T}-arm64"
+          fi

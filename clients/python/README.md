@@ -29,12 +29,44 @@ hits = await products.query(vector).top_k(5)
 Short forms do the same in one call: `products.upsert("sku-1", vector, tags=["sale"])`
 and `products.search(vector, top_k=5)`. Vectors may be NumPy arrays.
 
+## More ways to search
+
+```python
+products.like("sku-1").top_k(5)          # near a stored document
+products.query(vector).offset(10)        # next page
+products.query(vector).min_score(0.7)    # only good matches
+```
+
+## Several vectors per document
+
+```python
+shop = (
+    aster.new_collection("shop")
+    .vector("title", dimension=384)
+    .vector("image", dimension=512, metric="l2", index="ivf", encoding="int8")
+    .create()
+)
+
+shop.upsert(
+    Document.builder("sku-1").vector("title", title).vector("image", image).build()
+)
+
+for hit in shop.query({"title": title, "image": image}).weights({"title": 2}):
+    print(hit.id, hit.score, hit.scores)  # {'title': 0.93, 'image': -0.2}
+
+shop.query({"title": title})              # only one of them
+shop.like("sku-1").fields("image")
+```
+
 ## Configure and manage
 
 ```python
 products = (
     aster.new_collection("products")
     .dimension(384)
+    .metric("cosine")      # l2, dot, l1, hamming, jaccard
+    .index("hnsw")         # ivf, flat
+    .encoding("float32")   # float16, int8, binary
     .hnsw(m=32, ef_construction=200)
     .limits(max_vectors=1_000_000)
     .create()
@@ -53,7 +85,8 @@ aster.flush_all()
 
 The settings and their limits are in the
 [client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
-Changing a collection needs server 1.6.0 or newer.
+Changing a collection needs server 1.6.0 or newer; indexes, encodings, several vectors,
+`like`, `offset` and `min_score` need 1.7.0.
 
 ## API key and errors
 

@@ -1,7 +1,10 @@
 package dev.asterdb.kotlin
 
 import dev.asterdb.AsterClient
+import dev.asterdb.CollectionBuilder
+import dev.asterdb.Query
 import dev.asterdb.SettingsBuilder
+import dev.asterdb.VectorBuilder
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import kotlin.coroutines.resume
@@ -11,7 +14,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 
-/** A stored vector; see [document]. */
+/** A stored vector, or several named ones; see [document]. */
 public typealias Document = dev.asterdb.Document
 
 /** A search result. A higher score is better for every metric. */
@@ -20,11 +23,23 @@ public typealias Hit = dev.asterdb.Hit
 /** How vectors are compared. */
 public typealias Metric = dev.asterdb.Metric
 
+/** How vectors are searched. */
+public typealias Index = dev.asterdb.Index
+
+/** How vectors are stored. */
+public typealias Encoding = dev.asterdb.Encoding
+
+/** How a search over several named vectors combines their scores. */
+public typealias Fusion = dev.asterdb.Fusion
+
 /** A request that failed. `status()` is the HTTP status, or 0 when no answer arrived. */
 public typealias AsterException = dev.asterdb.AsterException
 
 /** The configuration of a collection. */
 public typealias CollectionInfo = dev.asterdb.CollectionInfo
+
+/** The configuration of a named vector. */
+public typealias VectorInfo = dev.asterdb.VectorInfo
 
 /** Live numbers of a collection. */
 public typealias CollectionStats = dev.asterdb.CollectionStats
@@ -96,12 +111,29 @@ public class Aster internal constructor(private val client: AsterClient) {
         dimension: Int,
         metric: Metric = Metric.COSINE,
         settings: CollectionSettings.() -> Unit,
+    ): AsterCollection =
+        create(client.newCollection(name).dimension(dimension).metric(metric), settings)
+
+    /**
+     * Creates a collection whose documents have named vectors, or returns the existing one of that
+     * name unchanged (server 1.7.0 or newer):
+     * ```
+     * aster.createCollection("shop") {
+     *     vector("title", dimension = 384)
+     *     vector("image", dimension = 512, metric = Metric.L2) { index = Index.IVF }
+     * }
+     * ```
+     */
+    public suspend fun createCollection(
+        name: String,
+        settings: CollectionSettings.() -> Unit,
+    ): AsterCollection = create(client.newCollection(name), settings)
+
+    private suspend fun create(
+        builder: CollectionBuilder,
+        settings: CollectionSettings.() -> Unit,
     ): AsterCollection {
-        val chosen = CollectionSettings().apply(settings)
-        val builder = client.newCollection(name).dimension(dimension).metric(metric)
-        chosen.hnswM?.let(builder::hnswM)
-        chosen.hnswEfConstruction?.let(builder::hnswEfConstruction)
-        chosen.applyTo(builder)
+        CollectionSettings().apply(settings).applyTo(builder)
         return AsterCollection(builder.createAsync().await())
     }
 
@@ -137,6 +169,18 @@ internal constructor(private val collection: dev.asterdb.Collection) {
     }
 
     /**
+     * Inserts or replaces one document with named vectors (server 1.7.0 or newer):
+     * `upsert("sku-1", mapOf("title" to title, "image" to image)) { tag("sale") }`.
+     */
+    public suspend fun upsert(
+        id: String,
+        vectors: Map<String, FloatArray>,
+        build: DocumentBuilder.() -> Unit = {},
+    ) {
+        upsert(document(id, vectors, build))
+    }
+
+    /**
      * Writes many documents in one request, as a whole or not at all (server 1.2.0 or newer).
      * Limited to 16 MiB and 10,000 documents with distinct ids.
      */
@@ -153,10 +197,27 @@ internal constructor(private val collection: dev.asterdb.Collection) {
     }
 
     /** The nearest documents, best first: `search(vector) { topK = 5; tag("sale") }`. */
-    public suspend fun search(vector: FloatArray, build: SearchBuilder.() -> Unit = {}): List<Hit> {
-        val search = SearchBuilder().apply(build)
-        val query = collection.query(*vector).topK(search.topK).tags(search.tags)
-        search.efSearch?.let(query::efSearch)
+    public suspend fun search(vector: FloatArray, build: SearchBuilder.() -> Unit = {}): List<Hit> =
+        run(collection.query(*vector), build)
+
+    /**
+     * The documents nearest to all of these named vectors, best first (server 1.7.0 or newer):
+     * `search(mapOf("title" to title, "image" to image)) { weight("title", 2.0) }`.
+     */
+    public suspend fun search(
+        vectors: Map<String, FloatArray>,
+        build: SearchBuilder.() -> Unit = {},
+    ): List<Hit> = run(collection.query(vectors), build)
+
+    /**
+     * The documents nearest to a stored one, without itself (server 1.7.0 or newer):
+     * `searchLike("sku-1") { topK = 5 }`. Fails with status 404 if there is no such document.
+     */
+    public suspend fun searchLike(id: String, build: SearchBuilder.() -> Unit = {}): List<Hit> =
+        run(collection.like(id), build)
+
+    private suspend fun run(query: Query, build: SearchBuilder.() -> Unit): List<Hit> {
+        SearchBuilder().apply(build).applyTo(query)
         return query.runAsync().await()
     }
 
@@ -204,6 +265,12 @@ public open class ChangeableSettings internal constructor() {
     /** `efSearch` of searches that give none. Default 64. */
     public var hnswEfSearch: Int? = null
 
+    /**
+     * `probes` of searches that give none, for an [Index.IVF] index (server 1.7.0 or newer).
+     * Default: a tenth of the lists, at least 8.
+     */
+    public var ivfProbes: Int? = null
+
     /** Most documents the collection may hold. */
     public var maxVectors: Long? = null
 
@@ -218,6 +285,7 @@ public open class ChangeableSettings internal constructor() {
 
     internal fun applyTo(builder: SettingsBuilder<*>) {
         hnswEfSearch?.let(builder::hnswEfSearch)
+        ivfProbes?.let(builder::ivfProbes)
         maxVectors?.let(builder::maxVectors)
         memoryBudgetBytes?.let(builder::memoryBudgetBytes)
         maxQps?.let(builder::maxQps)
@@ -233,6 +301,76 @@ public class CollectionSettings internal constructor() : ChangeableSettings() {
 
     /** Effort of building the search graph. Default 128. Fixed once the collection exists. */
     public var hnswEfConstruction: Int? = null
+
+    /** Default [Index.HNSW]. Named vectors have their own. Server 1.7.0 or newer. */
+    public var index: Index? = null
+
+    /** Default [Encoding.FLOAT32]. Named vectors have their own. Server 1.7.0 or newer. */
+    public var encoding: Encoding? = null
+
+    /**
+     * Groups per segment of an [Index.IVF] index. Default: the square root of the number of
+     * vectors. Fixed once the collection exists.
+     */
+    public var ivfLists: Int? = null
+
+    private val vectors = mutableListOf<(CollectionBuilder) -> Unit>()
+
+    /** Adds a named vector that documents can have, instead of a single one. */
+    public fun vector(
+        name: String,
+        dimension: Int,
+        metric: Metric = Metric.COSINE,
+        settings: VectorSettings.() -> Unit = {},
+    ) {
+        val chosen = VectorSettings().apply(settings)
+        vectors += { it.vector(name, dimension) { v -> chosen.applyTo(v.metric(metric)) } }
+    }
+
+    internal fun applyTo(builder: CollectionBuilder) {
+        super.applyTo(builder)
+        hnswM?.let(builder::hnswM)
+        hnswEfConstruction?.let(builder::hnswEfConstruction)
+        index?.let(builder::index)
+        encoding?.let(builder::encoding)
+        ivfLists?.let(builder::ivfLists)
+        vectors.forEach { it(builder) }
+    }
+}
+
+/** Settings of a named vector. Null keeps the default, for numbers that of the collection. */
+@AsterDsl
+public class VectorSettings internal constructor() {
+    /** Default [Index.HNSW]. */
+    public var index: Index? = null
+
+    /** Default [Encoding.FLOAT32]. */
+    public var encoding: Encoding? = null
+
+    /** Links per node of the search graph. */
+    public var hnswM: Int? = null
+
+    /** Effort of building the search graph. */
+    public var hnswEfConstruction: Int? = null
+
+    /** `efSearch` of searches that give none. */
+    public var hnswEfSearch: Int? = null
+
+    /** Groups per segment of an [Index.IVF] index. */
+    public var ivfLists: Int? = null
+
+    /** `probes` of searches that give none. */
+    public var ivfProbes: Int? = null
+
+    internal fun applyTo(builder: VectorBuilder) {
+        index?.let(builder::index)
+        encoding?.let(builder::encoding)
+        hnswM?.let(builder::hnswM)
+        hnswEfConstruction?.let(builder::hnswEfConstruction)
+        hnswEfSearch?.let(builder::hnswEfSearch)
+        ivfLists?.let(builder::ivfLists)
+        ivfProbes?.let(builder::ivfProbes)
+    }
 }
 
 /** A document: `document("sku-1", vector) { tag("sale"); metadata = "Lamp" }`. */
@@ -243,6 +381,17 @@ public fun document(
 ): Document {
     val builder = DocumentBuilder().apply(build)
     return Document(id, vector, builder.tags, builder.metadata, builder.timestamp)
+}
+
+/** A document with named vectors: `document("sku-1", mapOf("title" to title, "image" to image))`. */
+public fun document(
+    id: String,
+    vectors: Map<String, FloatArray>,
+    build: DocumentBuilder.() -> Unit = {},
+): Document {
+    val builder = DocumentBuilder().apply(build)
+    return Document(
+        id, floatArrayOf(), builder.tags, builder.metadata, builder.timestamp, vectors)
 }
 
 /** The optional parts of a [document]. */
@@ -265,7 +414,7 @@ public class DocumentBuilder internal constructor() {
 /** The options of a search. */
 @AsterDsl
 public class SearchBuilder internal constructor() {
-    internal val tags = mutableListOf<String>()
+    private val tags = mutableListOf<String>()
 
     /** How many documents to return. */
     public var topK: Int = 10
@@ -273,9 +422,44 @@ public class SearchBuilder internal constructor() {
     /** Higher finds more of the true neighbours and takes longer. Null: the collection's default. */
     public var efSearch: Int? = null
 
+    /** Same as [efSearch] for an [Index.IVF] index: how many lists to read. */
+    public var probes: Int? = null
+
+    /** Leaves out this many of the best, to get the next page (server 1.7.0 or newer). */
+    public var offset: Int? = null
+
+    /** Only documents that score at least this much (server 1.7.0 or newer). */
+    public var minScore: Double? = null
+
+    /** How the scores of several named vectors become one. Default [Fusion.RANK]. */
+    public var fusion: Fusion? = null
+
+    private val weights = mutableMapOf<String, Double>()
+    private val fields = mutableListOf<String>()
+
+    /** How much a named vector counts when several are searched. Default 1. */
+    public fun weight(name: String, weight: Double) {
+        weights[name] = weight
+    }
+
+    /** With [AsterCollection.searchLike]: the named vectors to compare. Default: all. */
+    public fun fields(vararg names: String) {
+        fields += names
+    }
+
     /** Only documents with all of these tags. */
     public fun tag(vararg tags: String) {
         this.tags += tags
+    }
+
+    internal fun applyTo(query: Query) {
+        query.topK(topK).tags(tags).fields(*fields.toTypedArray())
+        efSearch?.let(query::efSearch)
+        probes?.let(query::probes)
+        offset?.let(query::offset)
+        minScore?.let(query::minScore)
+        fusion?.let(query::fusion)
+        weights.forEach(query::weight)
     }
 }
 

@@ -111,6 +111,115 @@ class IntegrationTest {
     } yield result.get
   }
 
+  @Test def pagesAndSimilarDocuments(): Unit = withCollection("scala-pages", 2) { col =>
+    val origin = Query(Seq(0f, 0f))
+    for {
+      _ <- col.upsertAll((0 until 4).map(i => Document(s"d$i", Seq(i.toFloat, 0f))))
+      page <- col.search(origin.skipping(1).top(2))
+      near <- col.search(origin.scoringAtLeast(-1.5))
+      like <- col.search(Query.like("d0"))
+      missing <- col.search(Query.like("nobody")).failed
+    } yield {
+      assertEquals(Seq("d1", "d2"), page.map(_.id))
+      assertEquals(Seq("d0", "d1"), near.map(_.id))
+      assertEquals(Seq("d1", "d2", "d3"), like.map { case Hit(id, _) => id })
+      assertEquals(Map.empty, like.head.scores)
+      assertEquals(404, missing.asInstanceOf[AsterException].status)
+    }
+  }
+
+  @Test def namedVectors(): Unit = await {
+    val vectors = Map(
+      "title" -> VectorSettings(2),
+      "image" -> VectorSettings(3, Metric.L2)
+        .withIndex(Index.Ivf)
+        .withEncoding(Encoding.Int8)
+        .withIvfLists(4)
+        .withIvfProbes(2),
+      "graph" -> VectorSettings(1).withHnswM(8).withHnswEfConstruction(50).withHnswEfSearch(70)
+    )
+    val title = "title" -> Seq(1f, 0f)
+    val image = "image" -> Seq(1f, 0f, 0f)
+    val titleOnly = Document.named("title", title).writtenAt(7)
+    val both =
+      Document.named("both", "title" -> Seq(1f, 0.2f), "image" -> Seq(1f, 0f, 0.2f)).tagged("x")
+    val far = Document.named("far", "title" -> Seq(-1f, 0f), "image" -> Seq(-1f, 0f, 0f))
+    for {
+      col <- aster.createCollection("scala-named", vectors, Settings().withHnswM(20))
+      result <- (for {
+        info <- col.info
+        listed <- aster.listCollections
+        changed <- col.configure(Settings().withIvfProbes(5))
+        _ <- col.upsertAll(Seq(titleOnly, Document.named("image", image), both))
+        _ <- col.upsert(far)
+        stored <- col.get("title")
+        one <- col.search(Query.named(title))
+        two <- col.search(Query.named(title, image))
+        weighted <- col.search(
+          Query.named(title, image).weighted("image" -> 3).fusedBy(Fusion.Score)
+        )
+        like <- col.search(Query.like("both").comparing("image").probing(9))
+        unnamed <- col.search(Query(Seq(1f, 0f))).failed
+      } yield {
+        assertEquals((6, Metric.Unknown, Index.Unknown), (info.dimension, info.metric, info.index))
+        assertEquals(Some(0L), info.settings.maxVectors)
+        val graph = Some(Index.Hnsw)
+        val exact = Some(Encoding.Float32)
+        assertEquals(
+          Map(
+            "title" -> VectorSettings(
+              2, Metric.Cosine, graph, exact, Some(20), Some(128), Some(64)),
+            "image" -> vectors("image"),
+            "graph" -> vectors("graph").copy(index = graph, encoding = exact)
+          ),
+          info.vectors
+        )
+        assertTrue(listed.contains(info))
+        assertEquals(Some(5), changed.vectors("image").ivfProbes)
+        assertEquals(Some(titleOnly), stored)
+        assertEquals(Seq("title", "both", "far"), one.map(_.id))
+        assertEquals(("both", Set("title", "image")), (two.head.id, two.head.scores.keySet))
+        assertEquals(Seq("both", "image", "far", "title"), weighted.map(_.id))
+        assertEquals(Seq("image", "far"), like.map(_.id))
+        assertEquals(400, unnamed.asInstanceOf[AsterException].status)
+      }).transform(Try(_))
+      _ <- col.drop
+    } yield result.get
+  }
+
+  @Test def metricsIndexesAndEncodings(): Unit = {
+    val ivf = Settings().withIndex(Index.Ivf).withIvfLists(2).withIvfProbes(1)
+    val flat = Settings().withIndex(Index.Flat)
+    for (
+      (metric, settings, encoding, best) <- Seq(
+        (Metric.L1, ivf.withEncoding(Encoding.Float16), Encoding.Float16, 0.0),
+        (Metric.Dot, flat.withEncoding(Encoding.Int8), Encoding.Int8, 2.0),
+        (Metric.Cosine, Settings().withEncoding(Encoding.Binary), Encoding.Binary, 1.0),
+        (Metric.Hamming, Settings(), Encoding.Bits, 0.0),
+        (Metric.Jaccard, flat, Encoding.Bits, 1.0)
+      )
+    ) await(for {
+      col <- aster.createCollection("scala-kinds", 4, metric, settings)
+      result <- (for {
+        _ <- col.upsertAll(
+          Seq(Document("a", Seq(1f, 1f, 0f, 0f)), Document("b", Seq(0f, 1f, 1f, 1f)))
+        )
+        info <- col.info
+        hits <- col.search(Query(Seq(1f, 1f, 0f, 0f)))
+      } yield {
+        assertEquals((metric, encoding), (info.metric, info.encoding))
+        assertEquals(settings.index.getOrElse(Index.Hnsw), info.index)
+        assertEquals(
+          (settings.ivfLists, settings.ivfProbes),
+          (info.settings.ivfLists, info.settings.ivfProbes)
+        )
+        assertEquals(Seq("a", "b"), hits.map(_.id))
+        assertEquals(best, hits.head.score, 0.1)
+      }).transform(Try(_))
+      _ <- col.drop
+    } yield result.get)
+  }
+
   @Test def errors(): Unit = withCollection("scala-errors", 2, Metric.Cosine) { col =>
     val bad = Document("bad", Seq(1f))
     failsWith(400)(col.upsert(bad))

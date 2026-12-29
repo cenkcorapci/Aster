@@ -1,6 +1,7 @@
 package dev.asterdb;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -20,38 +21,18 @@ public final class Collection {
     return path + "/docs/" + AsterClient.escape(id);
   }
 
-  CompletableFuture<Collection> create(
-      int dimension, Metric metric, Map<String, Long> settings) {
-    return client
-        .send(
-            "PUT",
-            path,
-            () -> {
-              StringBuilder body = new StringBuilder("{\"dimension\":").append(dimension);
-              body.append(",\"metric\":\"");
-              body.append(metric.wireName()).append('"');
-              settings.forEach((name, value) -> append(body.append(','), name, value));
-              return body.append('}').toString();
-            })
-        .thenApply(answer -> this);
+  CompletableFuture<Collection> create(Map<String, Object> request) {
+    return client.send("PUT", path, () -> json(request)).thenApply(answer -> this);
   }
 
-  private static void append(StringBuilder body, String name, long value) {
-    body.append('"').append(name).append("\":").append(value);
+  CompletableFuture<CollectionInfo> change(Map<String, Object> settings) {
+    return client.send("PATCH", path, () -> json(settings)).thenApply(CollectionInfo::of);
   }
 
-  CompletableFuture<CollectionInfo> change(Map<String, Long> settings) {
-    return client
-        .send(
-            "PATCH",
-            path,
-            () -> {
-              StringBuilder body = new StringBuilder("{");
-              settings.forEach(
-                  (name, value) -> append(body.append(body.length() > 1 ? "," : ""), name, value));
-              return body.append('}').toString();
-            })
-        .thenApply(CollectionInfo::of);
+  private static String json(Object value) {
+    StringBuilder out = new StringBuilder();
+    Json.write(out, value);
+    return out.toString();
   }
 
   /** The configuration. */
@@ -105,14 +86,7 @@ public final class Collection {
   /** Inserts or replaces one document. */
   public CompletableFuture<Void> upsertAsync(Document document) {
     return client
-        .send(
-            "PUT",
-            doc(document.id()),
-            () -> {
-              StringBuilder body = new StringBuilder();
-              Json.write(body, document);
-              return body.toString();
-            })
+        .send("PUT", doc(document.id()), () -> json(request(document)))
         .thenApply(answer -> null);
   }
 
@@ -130,16 +104,7 @@ public final class Collection {
         .send(
             "POST",
             path + "/docs",
-            () -> {
-              StringBuilder body = new StringBuilder("{\"docs\":[");
-              String separator = "";
-              for (Document document : documents) {
-                body.append(separator);
-                Json.write(body, document);
-                separator = ",";
-              }
-              return body.append("]}").toString();
-            })
+            () -> json(Map.of("docs", documents.stream().map(Collection::request).toList())))
         .thenApply(answer -> null);
   }
 
@@ -165,11 +130,27 @@ public final class Collection {
             });
   }
 
+  private static Map<String, Object> request(Document document) {
+    Map<String, Object> request = new LinkedHashMap<>();
+    request.put("id", document.id());
+    if (document.vector().length > 0 || document.vectors().isEmpty()) {
+      request.put("vector", document.vector());
+    }
+    if (!document.vectors().isEmpty()) {
+      request.put("vectors", document.vectors());
+    }
+    request.put("tags", document.tags());
+    if (document.timestamp() != null) {
+      request.put("timestamp", document.timestamp());
+    }
+    request.put("metadata", document.metadata());
+    return request;
+  }
+
   private static Document document(Map<?, ?> json) {
-    List<?> values = (List<?>) json.get("vector");
-    float[] vector = new float[values.size()];
-    for (int i = 0; i < vector.length; i++) {
-      vector[i] = Float.parseFloat(values.get(i).toString());
+    Map<String, float[]> vectors = new LinkedHashMap<>();
+    if (json.get("vectors") instanceof Map<?, ?> named) {
+      named.forEach((name, values) -> vectors.put((String) name, vector(values)));
     }
     List<String> tags = new ArrayList<>();
     if (json.get("tags") instanceof List<?> list) {
@@ -178,7 +159,18 @@ public final class Collection {
     String metadata = json.get("metadata") instanceof String s ? s : "";
     Long timestamp =
         json.get("timestamp") == null ? null : Long.valueOf(json.get("timestamp").toString());
-    return new Document((String) json.get("id"), vector, tags, metadata, timestamp);
+    return new Document(
+        (String) json.get("id"), vector(json.get("vector")), tags, metadata, timestamp, vectors);
+  }
+
+  /** The numbers of a JSON array; none if it is missing. */
+  private static float[] vector(Object json) {
+    List<?> values = json instanceof List<?> list ? list : List.of();
+    float[] vector = new float[values.size()];
+    for (int i = 0; i < vector.length; i++) {
+      vector[i] = Float.parseFloat(values.get(i).toString());
+    }
+    return vector;
   }
 
   /** Removes a document. */
@@ -193,37 +185,49 @@ public final class Collection {
 
   /** Starts a search: {@code query(vector).topK(5).run()}. */
   public Query query(float... vector) {
-    return new Query(this, vector);
+    return new Query(this).set("vector", vector);
   }
 
-  CompletableFuture<List<Hit>> search(float[] vector, int topK, int efSearch, List<String> tags) {
+  /**
+   * Starts a search in a collection with named vectors (server 1.7.0 or newer): {@code
+   * query("title", title).run()}. {@link Query#vector} adds more of them.
+   */
+  public Query query(String name, float... vector) {
+    return new Query(this).vector(name, vector);
+  }
+
+  /** Starts a search near all of these named vectors (server 1.7.0 or newer). */
+  public Query query(Map<String, float[]> vectors) {
+    return new Query(this).vectors(vectors);
+  }
+
+  /**
+   * Starts a search near a stored document, which is not among the hits (server 1.7.0 or newer):
+   * {@code like("sku-1").topK(5).run()}. Fails with status 404 if there is no such document.
+   */
+  public Query like(String id) {
+    return new Query(this).set("like", id);
+  }
+
+  CompletableFuture<List<Hit>> search(Map<String, Object> request) {
     return client
-        .send(
-            "POST",
-            path + "/search",
-            () -> {
-              StringBuilder body = new StringBuilder("{\"vector\":");
-              Json.write(body, vector);
-              body.append(",\"top_k\":").append(topK);
-              if (efSearch > 0) {
-                body.append(",\"ef_search\":").append(efSearch);
-              }
-              if (!tags.isEmpty()) {
-                body.append(",\"tags\":");
-                Json.write(body, tags);
-              }
-              return body.append('}').toString();
-            })
+        .send("POST", path + "/search", () -> json(request))
         .thenApply(
-            answer -> {
-              List<Hit> hits = new ArrayList<>();
-              for (Object item : (List<?>) answer.get("hits")) {
-                Map<?, ?> hit = (Map<?, ?>) item;
-                double score = Double.parseDouble(hit.get("score").toString());
-                hits.add(new Hit((String) hit.get("id"), score));
-              }
-              return List.copyOf(hits);
-            });
+            answer ->
+                ((List<?>) answer.get("hits"))
+                    .stream().map(item -> hit((Map<?, ?>) item)).toList());
+  }
+
+  private static Hit hit(Map<?, ?> json) {
+    Map<String, Double> scores = new LinkedHashMap<>();
+    if (json.get("scores") instanceof Map<?, ?> named) {
+      named.forEach((name, score) -> scores.put((String) name, number(score)));
+    }
+    return new Hit((String) json.get("id"), number(json.get("score")), scores);
+  }
+
+  private static double number(Object json) {
+    return Double.parseDouble(json.toString());
   }
 
   /** Seals recent writes and waits for their index. */

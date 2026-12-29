@@ -25,10 +25,44 @@ all, err := aster.SearchAll(ctx, products.Query(a...), products.Query(b...))
 result := products.Query(vector...).TopK(5).Async(ctx) // <-chan aster.Result
 ```
 
+## More ways to search
+
+```go
+hits, err = products.Like("sku-1").TopK(5).Do(ctx)            // near a stored document
+hits, err = products.Query(vector...).Offset(10).Do(ctx)      // next page
+hits, err = products.Query(vector...).MinScore(0.7).Do(ctx)   // only good matches
+```
+
+## Several vectors per document
+
+```go
+shop, err := client.CreateCollectionWithVectors(ctx, "shop", map[string]aster.VectorConfig{
+	"title": {Dimension: 384},
+	"image": {Dimension: 512, Metric: aster.L2, Index: aster.IVF, Encoding: aster.Int8},
+})
+
+err = shop.Upsert(ctx, aster.Doc("sku-1").WithVector("title", title...).WithVector("image", image...))
+
+hits, err := shop.QueryVectors(aster.Vectors{"title": title, "image": image}).Weight("title", 2).Do(ctx)
+for _, hit := range hits {
+	fmt.Println(hit.ID, hit.Score, hit.Scores.All()) // map[image:-0.2 title:0.93]
+}
+
+hits, err = shop.QueryVectors(aster.Vectors{"title": title}).Do(ctx) // only one of them
+hits, err = shop.Like("sku-1").Fields("image").Do(ctx)
+```
+
+`hit.Scores.Get("title")` returns one of the scores and whether there is one. There
+are none when a single vector was searched. `Fusion(aster.FusionScore)` combines the
+scores by their mean instead of by rank.
+
 ## Configure and manage
 
 ```go
-products, err := client.CreateCollection(ctx, "products", 384, aster.Cosine,
+products, err := client.CreateCollection(ctx, "products", 384,
+	aster.Cosine,                  // L2, Dot, L1, Hamming, Jaccard
+	aster.Index(aster.HNSW),       // IVF, Flat
+	aster.Encoding(aster.Float32), // Float16, Int8, Binary
 	aster.HNSWM(32), aster.HNSWEfConstruction(200), aster.MaxVectors(1_000_000))
 
 // While it is in use:
@@ -45,7 +79,9 @@ flushed, err := client.FlushAll(ctx)
 
 The settings and their limits are in the
 [client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
-Changing a collection needs server 1.6.0 or newer.
+`IVFLists` and `IVFProbes` tune an `IVF` index, and `Probes` a single query of it.
+Changing a collection needs server 1.6.0 or newer; indexes, encodings, several vectors,
+`Like`, `Offset` and `MinScore` need 1.7.0.
 
 ## API key and errors
 

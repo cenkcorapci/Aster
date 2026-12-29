@@ -1,15 +1,20 @@
 #include "aster/server/catalog.h"
 
 #include <dirent.h>
+#include <fcntl.h>
+#include <strings.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -18,6 +23,10 @@
 
 namespace aster {
 namespace {
+
+bool EqualIgnoringCase(const std::string& a, const std::string& b) {
+  return a.size() == b.size() && ::strcasecmp(a.c_str(), b.c_str()) == 0;
+}
 
 uint32_t FirstSet(uint32_t a, uint32_t b, uint32_t c) {
   return a > 0 ? a : b > 0 ? b : c;
@@ -81,6 +90,16 @@ bool EnsureDir(const std::string& path) {
   return ::mkdir(path.c_str(), 0755) == 0;
 }
 
+// In the directory of a collection that is being dropped. Written before the
+// collection leaves the catalog and removed last, so that a crash in between
+// leaves nothing that a new collection of that name could take for its own.
+constexpr const char* kDropped = "DROPPED";
+
+bool IsDropped(const std::string& dir) {
+  struct stat st {};
+  return ::lstat((dir + "/" + kDropped).c_str(), &st) == 0;
+}
+
 // Best-effort recursive delete of a collection data directory.
 void RemoveTree(const std::string& path) {
   DIR* dir = ::opendir(path.c_str());
@@ -90,7 +109,7 @@ void RemoveTree(const std::string& path) {
   }
   while (dirent* ent = ::readdir(dir)) {
     const std::string name = ent->d_name;
-    if (name == "." || name == "..") continue;
+    if (name == "." || name == ".." || name == kDropped) continue;
     const std::string child = path + "/" + name;
     struct stat st {};
     // Not stat(): what a link points to is not ours.
@@ -101,12 +120,48 @@ void RemoveTree(const std::string& path) {
     }
   }
   ::closedir(dir);
+  ::remove((path + "/" + kDropped).c_str());
   ::rmdir(path.c_str());
+}
+
+// Removes what is left of collections whose drop a crash interrupted.
+// Returns their names.
+std::unordered_set<std::string> FinishDrops(const std::string& data_dir) {
+  std::unordered_set<std::string> dropped;
+  if (DIR* dir = ::opendir(data_dir.c_str())) {
+    while (dirent* ent = ::readdir(dir)) {
+      const std::string child = data_dir + "/" + ent->d_name;
+      if (ent->d_name[0] != '.' && IsDropped(child)) {
+        dropped.insert(ent->d_name);
+      }
+    }
+    ::closedir(dir);
+  }
+  for (const std::string& name : dropped) RemoveTree(data_dir + "/" + name);
+  return dropped;
 }
 
 }  // namespace
 
 Catalog::Catalog(Options options) : options_(std::move(options)) {}
+
+Catalog::~Catalog() {
+  dbs_.clear();
+  if (lock_fd_ >= 0) ::close(lock_fd_);
+}
+
+Status Catalog::Lock() {
+  // The dot keeps it apart from the directories of collections.
+  const std::string path = options_.data_dir + "/CATALOG.lock";
+  lock_fd_ = ::open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+  if (lock_fd_ < 0) return Status::IoError("cannot create " + path);
+  // Not every file system can lock; go on without on those.
+  if (::flock(lock_fd_, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK) {
+    return Status::Unavailable("data directory is in use by another process: " +
+                               options_.data_dir);
+  }
+  return Status::Ok();
+}
 
 Result<std::unique_ptr<Catalog>> Catalog::Open(Options options) {
   if (options.data_dir.empty()) {
@@ -116,6 +171,7 @@ Result<std::unique_ptr<Catalog>> Catalog::Open(Options options) {
     return Status::IoError("cannot create data_dir");
   }
   auto catalog = std::unique_ptr<Catalog>(new Catalog(std::move(options)));
+  if (auto st = catalog->Lock(); !st.ok()) return st;
   if (auto st = catalog->Load(); !st.ok()) return st;
   return catalog;
 }
@@ -247,11 +303,23 @@ std::string Catalog::CollectionDir(const std::string& name) const {
 
 namespace {
 
+// Before the metric of collections with settings that releases before 1.7.0 do
+// not know, so that those refuse the catalog instead of dropping the settings.
+constexpr std::string_view kExtended = "ext:";
+
+VectorEncoding ImpliedEncoding(Metric metric) {
+  return IsBitMetric(metric) ? VectorEncoding::kBits : VectorEncoding::kFloat32;
+}
+
 // One line of the CATALOG file; see the comment at Catalog.
 std::string CatalogLine(const CollectionInfo& info) {
   std::ostringstream out;
   const bool named = !info.vectors.empty();
+  const bool extended = info.encoding != ImpliedEncoding(info.metric) ||
+                        info.index != IndexKind::kHnsw || info.ivf_lists > 0 ||
+                        info.ivf_probes > 0;
   out << info.name << '\t' << info.dimension << '\t'
+      << (extended && !named ? kExtended : "")
       << (named ? "named" : Catalog::MetricToString(info.metric)) << '\t'
       << ToString(info.storage_mode) << '\t'
       << info.resource_limits.max_vectors << '\t'
@@ -265,9 +333,7 @@ std::string CatalogLine(const CollectionInfo& info) {
 #else
   out << "\t0\t0\t0";
 #endif
-  if (named || info.encoding != VectorEncoding::kFloat32 ||
-      info.index != IndexKind::kHnsw || info.ivf_lists > 0 ||
-      info.ivf_probes > 0) {
+  if (named || extended) {
     out << '\t' << Catalog::EncodingToString(info.encoding) << '\t'
         << Catalog::IndexToString(info.index) << '\t' << info.ivf_lists << '\t'
         << info.ivf_probes;
@@ -293,9 +359,12 @@ bool ParseCatalogLine(const std::string& line, CollectionInfo* info) {
   if (!ParseUnsigned(columns[1], &info->dimension)) return false;
   const bool named = columns[2] == "named";
   if (!named) {
-    const auto metric = Catalog::MetricFromString(columns[2]);
-    if (!metric.ok()) return false;
+    const bool extended = columns[2].starts_with(kExtended);
+    const auto metric = Catalog::MetricFromString(
+        columns[2].substr(extended ? kExtended.size() : 0));
+    if (!metric.ok() || extended != (n > 12)) return false;
     info->metric = metric.value();
+    info->encoding = ImpliedEncoding(info->metric);
   }
   if (n > 3) {
     const auto mode = StorageModeFromString(columns[3]);
@@ -387,9 +456,14 @@ Result<std::shared_ptr<Db>> Catalog::OpenDb(const CollectionInfo& info) const {
   options.object_store = options_.object_store;
   options.resource_limits = info.resource_limits;
   options.memory_budget_bytes = info.resource_limits.memory_budget_bytes;
-  auto db = Db::Open(options);
-  if (!db.ok()) return db.status();
-  return std::shared_ptr<Db>(std::move(db.value()));
+  try {
+    auto db = Db::Open(options);
+    if (!db.ok()) return db.status();
+    return std::shared_ptr<Db>(std::move(db.value()));
+  } catch (const std::system_error& e) {  // each has threads of its own
+    return Status::ResourceExhausted(
+        std::string("cannot open another collection: ") + e.what());
+  }
 }
 
 void Catalog::ApplySearchDefaults(const CollectionInfo& info, Db& db) {
@@ -407,6 +481,7 @@ void Catalog::ApplySearchDefaults(const CollectionInfo& info, Db& db) {
 }
 
 Status Catalog::Load() {
+  const auto dropped = FinishDrops(options_.data_dir);
   const std::string path = options_.data_dir + "/CATALOG";
   std::ifstream in(path);
   if (!in) return Status::Ok();
@@ -419,6 +494,8 @@ Status Catalog::Load() {
       return Status::Corruption("bad CATALOG line");
     }
     if (auto st = ValidateName(info.name); !st.ok()) return st;
+    // A crash came between the marker and the catalog without it.
+    if (dropped.count(info.name) > 0) continue;
 
     // Lifecycle phase 1: created-but-not-configured placeholders are durable,
     // but their underlying Db is opened only during ConfigureCollection().
@@ -444,14 +521,40 @@ Status Catalog::PersistCatalog() const {
 }
 
 Status Catalog::CreateCollectionCreated(const std::string& name) {
-  if (auto st = ValidateName(name); !st.ok()) return st;
-
   std::lock_guard lock(mu_);
+  return AddPlaceholder(name);
+}
+
+Status Catalog::AddPlaceholder(const std::string& name) {
+  if (auto st = ValidateName(name); !st.ok()) return st;
   if (infos_.count(name)) {
     return Status::InvalidArgument("collection already exists");
   }
   if (dropping_.count(name)) {
     return Status(StatusCode::kUnavailable, "collection is being dropped");
+  }
+  // File systems may ignore case. Two collections must not share a directory.
+  struct stat mine {};
+  if (::stat(CollectionDir(name).c_str(), &mine) == 0) {
+    if (!S_ISDIR(mine.st_mode)) {
+      return Status::InvalidArgument("reserved collection name");
+    }
+    const auto taken = [&](const std::string& other) {
+      struct stat theirs {};
+      return ::stat(CollectionDir(other).c_str(), &theirs) == 0 &&
+             theirs.st_ino == mine.st_ino && theirs.st_dev == mine.st_dev;
+    };
+    for (const auto& [other, _] : infos_) {
+      if (EqualIgnoringCase(name, other) && taken(other)) {
+        return Status::InvalidArgument(
+            "a collection's name differs only in case: " + other);
+      }
+    }
+    for (const std::string& other : dropping_) {
+      if (EqualIgnoringCase(name, other)) {
+        return Status(StatusCode::kUnavailable, "collection is being dropped");
+      }
+    }
   }
   if (!EnsureDir(CollectionDir(name))) {
     return Status::IoError("cannot create collection directory");
@@ -472,12 +575,16 @@ Status Catalog::CreateCollectionCreated(const std::string& name) {
   return Status::Ok();
 }
 
-Status Catalog::ConfigureCollection(const CollectionInfo& requested) {
+Status Catalog::ConfigureCollection(const CollectionInfo& info) {
+  std::lock_guard lock(mu_);
+  return Configure(info);
+}
+
+Status Catalog::Configure(const CollectionInfo& requested) {
   if (auto st = ValidateName(requested.name); !st.ok()) return st;
   CollectionInfo info = requested;
   if (auto st = CheckVectors(&info); !st.ok()) return st;
 
-  std::lock_guard lock(mu_);
   auto it = infos_.find(info.name);
   if (it == infos_.end()) {
     return Status::NotFound("collection not found");
@@ -504,7 +611,7 @@ Status Catalog::ConfigureCollection(const CollectionInfo& requested) {
   if (!db.ok()) {
     // Best-effort rollback to the previous lifecycle phase.
     infos_[info.name] = prev;
-    PersistCatalog();
+    (void)PersistCatalog();
     return db.status();
   }
 
@@ -513,18 +620,22 @@ Status Catalog::ConfigureCollection(const CollectionInfo& requested) {
 }
 
 Status Catalog::CreateCollection(const CollectionInfo& info) {
-  // HTTP API historically used CreateCollection(info) as a single call.
-  // Keep that contract by implementing it as create+configure.
-  const auto created = CreateCollectionCreated(info.name);
-  // If the collection already exists, it may be in phase 1 (dimension=0),
-  // in which case ConfigureCollection() should succeed.
-  if (!created.ok() &&
-      created.message().find("already exists") == std::string::npos) {
-    return created;
+  // Both steps in one go: requests to create the same collection may race.
+  std::lock_guard lock(mu_);
+  bool added = false;
+  if (infos_.count(info.name) == 0) {
+    CollectionInfo checked = info;
+    if (auto st = CheckVectors(&checked); !st.ok()) return st;
+    if (auto st = AddPlaceholder(info.name); !st.ok()) return st;
+    added = true;
   }
-  auto st = ConfigureCollection(info);
-  // Leave no unusable placeholder behind.
-  if (!st.ok() && created.ok()) (void)DropCollection(info.name);
+  auto st = Configure(info);
+  if (!st.ok() && added) {
+    // Leave no unusable placeholder behind.
+    infos_.erase(info.name);
+    (void)PersistCatalog();
+    ::rmdir(CollectionDir(info.name).c_str());  // if still empty
+  }
   return st;
 }
 
@@ -587,9 +698,15 @@ Status Catalog::DropCollection(const std::string& name) {
       return Status::NotFound("collection not found");
     }
     const CollectionInfo removed = info->second;
+    const std::string marker = dir + "/" + kDropped;
+    (void)EnsureDir(dir);
+    if (auto st = WriteFileAtomic(marker, "", /*sync=*/true); !st.ok()) {
+      return st;
+    }
     infos_.erase(info);
     if (auto st = PersistCatalog(); !st.ok()) {
       infos_[name] = removed;
+      ::remove(marker.c_str());
       return st;
     }
     if (const auto it = dbs_.find(name); it != dbs_.end()) {

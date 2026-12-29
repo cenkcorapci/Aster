@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <optional>
@@ -411,6 +413,30 @@ TEST_F(NamedVectorsTest, ExtendsGraphsWhenCompacting) {
   Lifecycle();
 }
 
+TEST_F(NamedVectorsTest, LastRowsWithoutAField) {
+  Open("named_last");
+  const auto put = [&](const char* id, const char* field, size_t dim) {
+    Row row;
+    row.id = id;
+    row.timestamp = ++clock_;
+    ASSERT_TRUE(db_->JoinVectors({{field, Vec(dim, 1.0f)}}, &row).ok());
+    ASSERT_TRUE(db_->Upsert(row).ok());
+  };
+  put("1", "title", 24);
+  put("2", "image", 33);
+  ASSERT_TRUE(db_->Flush().ok());
+  put("3", "title", 24);
+  put("4", "hash", 45);
+  ASSERT_TRUE(db_->Flush().ok());
+  auto built = db_->BuildPendingIndexes();
+  ASSERT_TRUE(built.ok()) << built.message();
+  auto merged = db_->Compact();
+  ASSERT_TRUE(merged.ok()) << merged.message();
+  SearchRequest request;
+  request.fields = {{"title", Vec(24, 1.0f)}};
+  EXPECT_EQ(db_->Search(request).size(), 2u);
+}
+
 TEST_F(NamedVectorsTest, OnlyTombstonesSurviveAFlush) {
   Open("named_tombstones");
   for (int i = 0; i < 5; ++i) Delete(i);
@@ -546,6 +572,49 @@ TEST_F(NamedVectorsTest, RefusesWhatDoesNotFit) {
   EXPECT_TRUE(refused({.fields = {{"nope", Vec(3)}}}));
   EXPECT_TRUE(refused({.fields = {{"title", Vec(24)}, {"title", Vec(24)}}}));
   EXPECT_TRUE(refused({.fields = {{"title", Vec(24), -1.0f}}}));
+}
+
+TEST_F(NamedVectorsTest, DamagedFilesNeverCrash) {
+  Open("named_damage");
+  for (int i = 0; i < 60; ++i) Put(i);
+  ASSERT_TRUE(db_->Flush().ok());
+  ASSERT_TRUE(db_->BuildPendingIndexes().ok());
+  for (int i = 60; i < 70; ++i) Put(i);
+  db_.reset();
+
+  const std::filesystem::path good = options_.data_dir;
+  std::vector<std::filesystem::path> files;
+  for (const auto& f : std::filesystem::recursive_directory_iterator(good)) {
+    if (f.is_regular_file() && f.file_size() > 0) files.push_back(f.path());
+  }
+  ASSERT_GE(files.size(), 5u);
+  options_.data_dir = FreshDir("named_damaged");
+  size_t opened = 0;
+  for (int round = 0; round < 400; ++round) {
+    std::filesystem::remove_all(options_.data_dir);
+    std::filesystem::copy(good, options_.data_dir,
+                          std::filesystem::copy_options::recursive);
+    const auto file = std::filesystem::path(options_.data_dir) /
+                      std::filesystem::relative(files[rng_() % files.size()], good);
+    const auto size = std::filesystem::file_size(file);
+    if (round % 4 == 0) {
+      std::filesystem::resize_file(file, rng_() % size);
+    } else {
+      std::fstream f(file, std::ios::in | std::ios::out | std::ios::binary);
+      f.seekp(static_cast<std::streamoff>(rng_() % size));
+      const char byte = static_cast<char>(rng_());
+      f.write(&byte, 1);
+    }
+    auto db = Db::Open(options_);
+    if (!db.ok()) continue;
+    ++opened;
+    SearchRequest request;
+    request.fields = {{"title", Random(0)}, {"image", Random(1)}};
+    (void)db.value()->TrySearch(request);
+    (void)db.value()->Get(Key(3));
+    (void)db.value()->Compact();
+  }
+  EXPECT_GT(opened, 0u);
 }
 
 TEST(VectorOptions, Validated) {

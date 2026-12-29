@@ -39,11 +39,43 @@ C++ has no TLS, so `https://` URLs need OpenSSL: set `ASTER_CLIENT_TLS=ON` in
 CMake, or define `ASTER_CLIENT_TLS` and link `-lssl -lcrypto`. In Bazel the
 target is `//clients/cpp:aster_client`.
 
+## More ways to search
+
+```cpp
+products.Like("sku-1").TopK(5).Run();        // near a stored document
+products.Query(vector).Offset(10).Run();     // next page
+products.Query(vector).MinScore(0.7).Run();  // only good matches
+```
+
+## Several vectors per document
+
+```cpp
+Collection shop =
+    aster.NewCollection("shop")
+        .Vector("title", {.dimension = 384})
+        .Vector("image", {.dimension = 512, .metric = "l2", .index = "ivf", .encoding = "int8"})
+        .Create();
+
+shop.Upsert(Document::Builder("sku-1").Vector("title", title).Vector("image", image).Build());
+
+for (const Hit& hit : shop.Query("title", title).Vector("image", image).Weight("title", 2).Run()) {
+  std::cout << hit.id << ' ' << hit.score << '\n';
+  for (const auto& [name, score] : hit.scores)  // image -0.2, title 0.93
+    std::cout << "  " << name << ' ' << score << '\n';
+}
+
+shop.Query("title", title).Run();  // only one of them
+shop.Like("sku-1").Field("image").Run();
+```
+
 ## Configure and manage
 
 ```cpp
 Collection products = aster.NewCollection("products")
                           .Dimension(384)
+                          .Metric("cosine")     // l2, dot, l1, hamming, jaccard
+                          .Index("hnsw")        // ivf, flat
+                          .Encoding("float32")  // float16, int8, binary
                           .HnswM(32)
                           .HnswEfConstruction(200)
                           .MaxVectors(1'000'000)
@@ -62,7 +94,8 @@ aster.FlushAll();
 
 The settings and their limits are in the
 [client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
-Changing a collection needs server 1.6.0 or newer.
+Changing a collection needs server 1.6.0 or newer; indexes, encodings, several vectors,
+`Like`, `Offset` and `MinScore` need 1.7.0.
 
 ## API key and errors
 

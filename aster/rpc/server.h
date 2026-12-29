@@ -30,12 +30,14 @@ class ThriftServer {
     uint16_t port = 9090;
 
     // Optional TLS. When enabled, the server accepts both plaintext and TLS
-    // connections on the same port (TLS record sniffing).
+    // connections on the same port.
     bool tls = false;
-    bool tls_insecure = true;  // no client-certificate verification
+    // Whether clients need no certificate. Otherwise it must be signed by
+    // tls_ca_file, and plaintext connections are refused.
+    bool tls_insecure = true;
     std::string tls_cert_file;
     std::string tls_key_file;
-    std::string tls_ca_file;  // optional (only relevant when tls_insecure=false)
+    std::string tls_ca_file;  // needed when tls_insecure=false
   };
 
   ThriftServer(Options options, std::shared_ptr<AsterHandler> handler);

@@ -1,8 +1,11 @@
-"""Adapters for standalone services. They only build requests and read answers;
+"""Adapters for standalone services. They mostly build requests and read answers;
 loadgen.py does all timed I/O, so every system goes through the same client."""
 
+import hashlib
 import json
 import struct
+
+import numpy as np
 
 
 def http(method, path, body=None):
@@ -126,7 +129,132 @@ class Qdrant:
         return [p["id"] for p in json.loads(body)["result"]["points"]]
 
 
+def cql(opcode, body, stream=0):
+    return struct.pack(">BBhBI", 4, 0, stream, opcode, len(body)) + body
+
+
+def cql_query(text):
+    return cql(7, struct.pack(">I", len(text)) + text.encode() + b"\x00\x01\x00")
+
+
+class Cassandra:
+    """Cassandra 5 with a vector index (SAI). It runs from the official tarball and
+    a Java runtime below system["home"], in a plain glibc image."""
+
+    port = 9042
+    protocol = "cql"
+    data_dir = "/data"
+    durability = "commit log synced every 10 s (cassandra_latest.yaml)"
+    start_timeout_s = 240
+    keyspace = ("CREATE KEYSPACE bench WITH replication = "
+                "{'class': 'SimpleStrategy', 'replication_factor': 1}")
+    insert = "INSERT INTO bench.items (id, v) VALUES (?, ?)"
+    select = "SELECT id FROM bench.items ORDER BY v ANN OF ? LIMIT ?"
+
+    def __init__(self, heap="1536M"):
+        # Recommended for new clusters, instead of the defaults that allow a
+        # downgrade to Cassandra 4.
+        self.command = ["bash", "-c", (
+            "cp -r /home/cassandra/conf /tmp/conf && cd /tmp/conf && "
+            "sed -e 's/^rpc_address:.*/rpc_address: 0.0.0.0/' "
+            "-e \"s/^# broadcast_rpc_address:.*/broadcast_rpc_address: $(hostname -i)/\" "
+            "cassandra_latest.yaml > cassandra.yaml && "
+            "export JAVA_HOME=/home/jre CASSANDRA_CONF=/tmp/conf "
+            "CASSANDRA_LOG_DIR=/tmp/log "
+            f"MAX_HEAP_SIZE={heap} HEAP_NEWSIZE=400M && "
+            "exec /home/cassandra/bin/cassandra -f -R "
+            "-Dcassandra.storagedir=/data")]
+
+    @staticmethod
+    def volumes(system):
+        return ["-v", f"{system['home']}:/home:ro"]
+
+    @staticmethod
+    def probe():
+        return cql(5, b"")  # OPTIONS
+
+    @staticmethod
+    def nodetool(*args):
+        return ["env", "JAVA_HOME=/home/jre", "CASSANDRA_CONF=/tmp/conf",
+                "/home/cassandra/bin/nodetool", *args]
+
+    def create(self, dim, metric, index):
+        function = {"l2": "euclidean", "cosine": "cosine"}[metric]
+        return [cql_query(self.keyspace),
+                cql_query(f"CREATE TABLE bench.items (id int PRIMARY KEY, "
+                          f"v vector<float, {dim}>)"),
+                cql_query("CREATE INDEX items_v ON bench.items (v) USING 'sai' WITH "
+                          f"OPTIONS = {{'similarity_function': '{function}', "
+                          f"'maximum_node_connections': '{index['m']}', "
+                          f"'construction_beam_width': '{index['ef_construction']}'}}"),
+                *(cql(9, struct.pack(">I", len(q)) + q.encode())
+                  for q in (self.insert, self.select))]
+
+    @staticmethod
+    def execute(statement, values, stream=0):
+        # A prepared statement is known by the MD5 of its text.
+        return cql(10, b"\x00\x10" + hashlib.md5(statement.encode()).digest() +
+                   b"\x00\x01\x03" +  # consistency ONE; values, no column names
+                   struct.pack(">H", len(values)) +
+                   b"".join(struct.pack(">I", len(v)) + v for v in values), stream)
+
+    @staticmethod
+    def floats(v):
+        return np.asarray(v, dtype=">f4").tobytes()
+
+    def ingest(self, base, batch):
+        # As drivers do it: single writes, many of them in flight. Multi-row
+        # batches are meant for one partition and limited to 50 KiB.
+        return [b"".join(self.execute(self.insert, [struct.pack(">i", i),
+                                                    self.floats(base[i])], i - s)
+                         for i in range(s, min(s + batch, len(base))))
+                for s in range(0, len(base), batch)], batch
+
+    def finalize(self):
+        return []
+
+    # One segment, which is its best case for searches.
+    admin = [("flush", "bench"), ("compact", "bench")]
+
+    def status(self):
+        return cql_query("SELECT count(*) FROM bench.items")
+
+    def is_ready(self, body, n):
+        count = int.from_bytes(body.encode("latin-1")[-8:], "big")
+        if count != n:
+            raise RuntimeError(f"row count {count} != {n}")
+        return True
+
+    def is_settled(self, body):
+        return True
+
+    def segments(self, body):
+        return 1
+
+    def search(self, q, k, ef):
+        # 5.0 has no search effort setting. Asking for more rows than needed is
+        # how to raise recall; only the first k count.
+        return self.execute(self.select, [self.floats(q),
+                                          struct.pack(">i", max(k, ef))])
+
+    def ids(self, body, k=10):
+        data = body.encode("latin-1")
+        # kind, flags, column count, keyspace, table, column name, type
+        kind, flags, _ = struct.unpack_from(">III", data)
+        if kind != 2 or not flags & 1:
+            raise ValueError("unexpected answer")
+        pos = 12
+        for _ in range(3):
+            pos += 2 + struct.unpack_from(">H", data, pos)[0]
+        pos += 2
+        rows = struct.unpack_from(">I", data, pos)[0]
+        return [struct.unpack_from(">Ii", data, pos + 4 + 8 * i)[1]
+                for i in range(min(rows, k))]
+
+
 def make(kind):
+    if kind == "cassandra":
+        return Cassandra()
     if kind == "aster-rows":
         return Aster(batch_endpoint=False)
     if kind == "aster":

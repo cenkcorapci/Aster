@@ -29,13 +29,50 @@ await Promise.all(documents.map(products.upsert));
 
 Uses the built-in `fetch`: Node 18 or newer, Deno, Bun and browsers.
 
+## More ways to search
+
+```ts
+import { like, minScore, offset } from "@asterdb/client";
+
+await products.search(like("sku-1"), topK(5));   // near a stored document
+await products.search(vector, offset(10));       // next page
+await products.search(vector, minScore(0.7));    // only good matches
+```
+
+## Several vectors per document
+
+```ts
+import { fields, fusion, weights } from "@asterdb/client";
+
+const shop = await aster.createCollection("shop", {
+  title: { dimension: 384 },
+  image: { dimension: 512, metric: "l2", index: "ivf", encoding: "int8" },
+});
+
+await shop.upsert(document("sku-1", { title, image }, tagged("sale")));
+
+const both = await shop.search({ title, image }, weights({ title: 2 }));
+both.forEach(({ id, score, scores }) => console.log(id, score, scores)); // { title: 0.93, image: -0.2 }
+
+await shop.search({ title });                    // only one of them
+await shop.search({ title, image }, fusion("score"));
+await shop.search(like("sku-1"), fields("image"));
+```
+
+`scores` is there when several vectors were searched. The types refuse options that
+do not fit, such as `weights` in a search near a single unnamed vector.
+
 ## Configure and manage
 
 ```ts
-import { efSearch, hnswEfConstruction, hnswM, maxVectors } from "@asterdb/client";
+import { efSearch, encoding, hnswEfConstruction, hnswM, index, maxVectors } from "@asterdb/client";
 
 const products = await aster.createCollection(
-  "products", 384, "cosine", hnswM(32), hnswEfConstruction(200), maxVectors(1_000_000));
+  "products", 384,
+  "cosine",              // l2, dot, l1, hamming, jaccard
+  index("hnsw"),         // ivf, flat
+  encoding("float32"),   // float16, int8, binary
+  hnswM(32), hnswEfConstruction(200), maxVectors(1_000_000));
 
 await products.configure(maxVectors(2_000_000), efSearch(128)); // while it is in use
 const { dimension, hnswM: links } = await products.info();
@@ -50,7 +87,9 @@ await aster.flushAll();
 
 The settings and their limits are in the
 [client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
-Changing a collection needs server 1.6.0 or newer.
+`ivfLists` and `ivfProbes` tune an `ivf` index, and `probes` a single search of it.
+Changing a collection needs server 1.6.0 or newer; indexes, encodings, several vectors,
+`like`, `offset` and `minScore` need 1.7.0.
 
 ## API key and errors
 

@@ -14,6 +14,8 @@ is safe to share across threads::
     for hit in products.query([0.1, 0.2, 0.3]).top_k(5).tags("sale"):
         print(hit.id, hit.score)
 
+    products.like("sku-1").run()  # what is near a stored document
+
 Endpoints used (see ``aster/server/http_api.cc``)::
 
     GET    /health
@@ -38,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import collections.abc
 import http.client
 import json
 import math
@@ -85,18 +88,21 @@ class Hit:
     id: str
     score: float
     metadata: Optional[str] = None
+    #: Searches over several named vectors: the score in each one the document has.
+    scores: Dict[str, float] = field(default_factory=dict, hash=False)
 
 
 @dataclass(frozen=True)
 class Document:
-    """A stored vector. ``timestamp`` is in microseconds and the newest write
-    wins; 0 means now."""
+    """A stored vector, or several named ones in ``vectors``. ``timestamp`` is in
+    microseconds and the newest write wins; 0 means now."""
 
     id: str
-    vector: Sequence[float]
+    vector: Sequence[float] = ()
     tags: List[str] = field(default_factory=list)
     timestamp: int = 0
     metadata: str = ""
+    vectors: Mapping[str, Sequence[float]] = field(default_factory=dict)
 
     @staticmethod
     def builder(id: str) -> "DocumentBuilder":
@@ -104,17 +110,29 @@ class Document:
 
 
 class DocumentBuilder:
-    """``Document.builder("sku-1").vector([...]).tags("sale").build()``"""
+    """``Document.builder("sku-1").vector([...]).tags("sale").build()``, or for
+    named vectors ``.vector("title", [...]).vector("image", [...])``"""
 
     def __init__(self, id: str) -> None:
         self._id = id
         self._vector: Optional[Sequence[float]] = None
+        self._vectors: Dict[str, Sequence[float]] = {}
         self._tags: List[str] = []
         self._timestamp = 0
         self._metadata = ""
 
-    def vector(self, values: Sequence[float]) -> "DocumentBuilder":
-        self._vector = values
+    def vector(
+        self, name: Union[str, Sequence[float]], values: Optional[Sequence[float]] = None
+    ) -> "DocumentBuilder":
+        """``vector(values)``, or ``vector(name, values)`` for a named one."""
+        if isinstance(name, str):
+            if values is None:
+                raise TypeError(f"vector {name!r} has no values")
+            self._vectors[name] = values
+        elif values is not None:
+            raise TypeError("the name of a vector must be a string")
+        else:
+            self._vector = name
         return self
 
     def tags(self, *tags: str) -> "DocumentBuilder":
@@ -131,24 +149,32 @@ class DocumentBuilder:
         return self
 
     def build(self) -> Document:
-        if self._vector is None:
-            raise ValueError(f"document {self._id!r} has no vector")
+        if (self._vector is None) == (not self._vectors):
+            raise ValueError(f"document {self._id!r} needs a vector, or named vectors")
         return Document(
-            self._id, _vector(self._vector), list(self._tags), self._timestamp, self._metadata
+            self._id,
+            [] if self._vector is None else _vector(self._vector),
+            list(self._tags),
+            self._timestamp,
+            self._metadata,
+            _vectors(self._vectors),
         )
 
 
 @dataclass(frozen=True, eq=False)  # asyncio.gather() needs a hash
 class Query:
-    """A search, from :meth:`Collection.query`. Every step returns a new query,
+    """A search, from :meth:`Collection.query` or :meth:`Collection.like`. Every step returns a new query,
     so one can be kept and refined. It is sent by :meth:`run`, by iterating over
     it, or by ``await``."""
 
     _collection: "Collection" = field(repr=False)
-    vector: Tuple[float, ...]
+    vector: Tuple[float, ...] = ()
     limit: int = 10
     ef: Optional[int] = None
     filter_tags: Tuple[str, ...] = ()
+    vectors: Mapping[str, Sequence[float]] = field(default_factory=dict)
+    like_id: Optional[str] = None
+    options: Mapping[str, Any] = field(default_factory=dict)
 
     def top_k(self, count: int) -> "Query":
         """How many documents to return. Default 10."""
@@ -162,11 +188,50 @@ class Query:
         """Only documents that carry all of these tags."""
         return replace(self, filter_tags=self.filter_tags + tags)
 
+    def offset(self, count: int) -> "Query":
+        """Leaves out this many of the best, to get the next page."""
+        return self._with(offset=int(count))
+
+    def min_score(self, score: float) -> "Query":
+        """Only documents that score at least this much."""
+        return self._with(min_score=float(score))
+
+    def probes(self, count: int) -> "Query":
+        """Same as :meth:`ef_search` for ``ivf`` indexes: how many lists to read."""
+        return self._with(probes=int(count))
+
+    def weights(self, weights: Mapping[str, float]) -> "Query":
+        """How much each named vector counts. Default 1."""
+        return self._with(weights={k: float(v) for k, v in weights.items()})
+
+    def fusion(self, method: str) -> "Query":
+        """How the scores of several named vectors become one: ``rank`` (default,
+        by the position in each) or ``score`` (by the mean of the scores)."""
+        return self._with(fusion=method)
+
+    def fields(self, *names: str) -> "Query":
+        """With :meth:`Collection.like`: the named vectors to compare. Default all
+        that the document has."""
+        return self._with(fields=list(names))
+
+    def _with(self, **options: Any) -> "Query":
+        return replace(self, options={**self.options, **options})
+
     def run(self) -> List["Hit"]:
         """The nearest documents, best first."""
-        return self._collection.search(
-            self.vector, top_k=self.limit, ef_search=self.ef, tags=self.filter_tags
-        )
+        body: Dict[str, Any]
+        if self.like_id is not None:
+            body = {"like": self.like_id}
+        elif self.vectors:
+            body = {"vectors": self.vectors}
+        else:
+            body = {"vector": self.vector}
+        body["top_k"] = int(self.limit)
+        if self.ef is not None:
+            body["ef_search"] = int(self.ef)
+        if self.filter_tags:
+            body["tags"] = list(self.filter_tags)
+        return self._collection._search({**body, **self.options})
 
     def __iter__(self) -> Iterator["Hit"]:
         return iter(self.run())
@@ -180,6 +245,29 @@ def _vector(values: Sequence[float]) -> List[float]:
     if any(math.isnan(v) or math.isinf(v) for v in out):
         raise ValueError("vector contains NaN or Inf")
     return out
+
+
+def _vectors(vectors: Mapping[str, Sequence[float]]) -> Dict[str, List[float]]:
+    return {name: _vector(values) for name, values in vectors.items()}
+
+
+def _document_body(
+    vector: Optional[Sequence[float]],
+    vectors: Mapping[str, Sequence[float]],
+    tags: Iterable[str],
+    metadata: Union[str, bytes, None],
+    timestamp: Optional[int],
+) -> Dict[str, Any]:
+    body: Dict[str, Any] = {"vectors": _vectors(vectors)} if vectors else {"vector": _vector(vector or ())}
+    body["tags"] = list(tags)
+    if timestamp is not None:
+        body["timestamp"] = int(timestamp)
+    text = _metadata(metadata)
+    if text is not None:
+        # Last, for servers before 1.7.0: their JSON reader takes the first
+        # occurrence of a key, wherever it is.
+        body["metadata"] = text
+    return body
 
 
 def _metadata(value: Union[str, bytes, None]) -> Optional[str]:
@@ -214,7 +302,7 @@ class Collection:
     def upsert(
         self,
         id: Union[str, Document],
-        vector: Optional[Sequence[float]] = None,
+        vector: Union[Sequence[float], Mapping[str, Sequence[float]], None] = None,
         *,
         tags: Iterable[str] = (),
         metadata: Union[str, bytes, None] = None,
@@ -222,47 +310,45 @@ class Collection:
         consistency: str = "ONE",
     ) -> None:
         """Insert or replace a document: ``upsert(document)``, or
-        ``upsert("sku-1", vector, tags=[...])``. ``consistency`` is accepted for
+        ``upsert("sku-1", vector, tags=[...])``. Named vectors are a mapping:
+        ``upsert("sku-1", {"title": [...], "image": [...]})``. ``consistency`` is accepted for
         forward compatibility; the single-node HTTP server ignores it."""
         if isinstance(id, Document):
             if vector is not None:
                 raise TypeError("pass a Document or an id and a vector, not both")
             doc = id
-            id, vector, tags = doc.id, doc.vector, doc.tags
+            id, vector, tags = doc.id, doc.vectors or doc.vector, doc.tags
             metadata, timestamp = doc.metadata, doc.timestamp or None
         elif vector is None:
             raise TypeError("vector is missing")
-        body: Dict[str, Any] = {"vector": _vector(vector), "tags": list(tags)}
-        if timestamp is not None:
-            body["timestamp"] = int(timestamp)
-        meta = _metadata(metadata)
-        if meta is not None:
-            # Emitted last: the server's minimal JSON reader resolves keys by
-            # first textual occurrence, so free-form text must not precede
-            # structural keys.
-            body["metadata"] = meta
+        named = isinstance(vector, collections.abc.Mapping)
+        body = _document_body(
+            None if named else vector, vector if named else {}, tags, metadata, timestamp
+        )
         self._c()._request("PUT", self._path("docs", _quote(id)), body)
 
     def upsert_batch(self, documents: Iterable[Union[Document, Mapping[str, Any]]]) -> None:
         """Insert or replace many documents in one request (server 1.2.0 or
-        newer). Takes documents, or mappings with ``id``, ``vector`` and optional
-        ``tags``, ``timestamp`` and ``metadata``. Limited to 16 MiB and 10,000 documents
+        newer). Takes documents, or mappings with ``id``, ``vector`` (or
+        ``vectors``) and optional ``tags``, ``timestamp`` and ``metadata``. Limited to 16 MiB and 10,000 documents
         with distinct ids."""
         docs = []
         for d in documents:
             if isinstance(d, Document):
                 d = {**vars(d), "timestamp": d.timestamp or None}
-            doc: Dict[str, Any] = {
-                "id": d["id"],
-                "vector": _vector(d["vector"]),
-                "tags": list(d.get("tags", ())),
-            }
-            if d.get("timestamp") is not None:
-                doc["timestamp"] = int(d["timestamp"])
-            meta = _metadata(d.get("metadata"))
-            if meta is not None:
-                doc["metadata"] = meta
-            docs.append(doc)
+            vectors = d.get("vectors") or {}
+            docs.append(
+                {
+                    "id": d["id"],
+                    **_document_body(
+                        None if vectors else d["vector"],
+                        vectors,
+                        d.get("tags", ()),
+                        d.get("metadata"),
+                        d.get("timestamp"),
+                    ),
+                }
+            )
         self._c()._request("POST", self._path("docs"), {"docs": docs})
 
     def get(self, id: str, *, consistency: str = "ONE") -> Optional[Document]:
@@ -279,6 +365,7 @@ class Collection:
             tags=list(data.get("tags", [])),
             timestamp=int(data.get("timestamp", 0)),
             metadata=data.get("metadata", ""),
+            vectors=_vectors(data.get("vectors", {})),
         )
 
     def delete(
@@ -289,9 +376,21 @@ class Collection:
             path += "?timestamp=%d" % int(timestamp)
         self._c()._request("DELETE", path)
 
-    def query(self, vector: Sequence[float]) -> Query:
-        """Starts a search: ``query(v).top_k(5).tags("sale").run()``."""
+    def query(self, vector: Union[Sequence[float], Mapping[str, Sequence[float]]]) -> Query:
+        """Starts a search: ``query(v).top_k(5).tags("sale").run()``. In a
+        collection with named vectors, name those to search:
+        ``query({"title": t, "image": i})`` finds what is near in both."""
+        if isinstance(vector, collections.abc.Mapping):
+            if not vector:
+                raise ValueError("no vector to search for")
+            return Query(self, vectors=_vectors(vector))
         return Query(self, tuple(_vector(vector)))
+
+    def like(self, id: str) -> Query:
+        """Starts a search for documents near a stored one, which is not among the
+        hits (server 1.7.0 or newer). Raises :class:`NotFoundError` if there is no
+        such document."""
+        return Query(self, like_id=id)
 
     def search(
         self,
@@ -313,10 +412,7 @@ class Collection:
         tag_list = list(tags)
         if tag_list:
             body["tags"] = tag_list
-        data = self._c()._request("POST", self._path("search"), body)
-        hits = [
-            Hit(id=h["id"], score=float(h["score"])) for h in data.get("hits", [])
-        ]
+        hits = self._search(body)
         if include_metadata:
             enriched = []
             for h in hits:
@@ -327,18 +423,26 @@ class Collection:
             hits = enriched
         return hits
 
+    def _search(self, body: Dict[str, Any]) -> List[Hit]:
+        data = self._c()._request("POST", self._path("search"), body)
+        return [
+            Hit(id=h["id"], score=float(h["score"]), scores=h.get("scores", {}))
+            for h in data.get("hits", [])
+        ]
+
     # -- management ---------------------------------------------------------
 
     def info(self) -> Dict[str, Any]:
         """The configuration: ``dimension``, ``metric`` and every setting that
-        :meth:`configure` and :meth:`CollectionBuilder` take. A limit of 0 means
-        unlimited."""
+        :meth:`configure` and :meth:`CollectionBuilder` take; with named vectors,
+        ``vectors`` has the settings of each. A limit of 0 means unlimited."""
         return self._c()._request("GET", self._path())
 
     def configure(
         self,
         *,
         hnsw_ef_search: Optional[int] = None,
+        ivf_probes: Optional[int] = None,
         max_vectors: Optional[int] = None,
         memory_budget_bytes: Optional[int] = None,
         max_qps: Optional[int] = None,
@@ -349,6 +453,7 @@ class Collection:
         the new :meth:`info`."""
         settings = {
             "hnsw_ef_search": hnsw_ef_search,
+            "ivf_probes": ivf_probes,
             "max_vectors": max_vectors,
             "memory_budget_bytes": memory_budget_bytes,
             "max_qps": max_qps,
@@ -403,13 +508,21 @@ class ClientBuilder:
 
 
 class CollectionBuilder:
-    """``client.new_collection("products").dimension(384).create()``"""
+    """``client.new_collection("products").dimension(384).create()``, or with
+    named vectors::
+
+        client.new_collection("shop")
+            .vector("title", dimension=384)
+            .vector("image", dimension=512, metric="l2", index="ivf")
+            .create()
+    """
 
     def __init__(self, client: "Client", name: str) -> None:
         self._client = client
         self._name = name
         self._dimension: Optional[int] = None
-        self._metric = "cosine"
+        self._metric: Optional[str] = None
+        self._vectors: Dict[str, Dict[str, Any]] = {}
         self._options: Dict[str, Any] = {}
 
     def dimension(self, dimension: int) -> "CollectionBuilder":
@@ -417,8 +530,39 @@ class CollectionBuilder:
         return self
 
     def metric(self, metric: str) -> "CollectionBuilder":
-        """``cosine`` (default), ``l2`` or ``dot``."""
+        """``cosine`` (default), ``l2``, ``dot`` or ``l1``, or for vectors of only
+        0 and 1 ``hamming`` or ``jaccard``."""
         self._metric = metric
+        return self
+
+    def index(self, kind: str) -> "CollectionBuilder":
+        """``hnsw`` (default, fastest), ``ivf`` (least memory, quick to build) or
+        ``flat`` (exact, reads every vector)."""
+        return self.option("index", kind)
+
+    def encoding(self, encoding: str) -> "CollectionBuilder":
+        """How vectors are stored: ``float32`` (default, exact), ``float16``,
+        ``int8`` or ``binary``, each smaller and less precise."""
+        return self.option("encoding", encoding)
+
+    def vector(
+        self,
+        name: str,
+        *,
+        dimension: int,
+        metric: Optional[str] = None,
+        index: Optional[str] = None,
+        encoding: Optional[str] = None,
+        **settings: Any,
+    ) -> "CollectionBuilder":
+        """Adds a named vector that documents can have, with its own metric, index
+        and encoding. ``hnsw_*`` and ``ivf_*`` settings are taken too; the
+        defaults are those of the collection."""
+        given = {"metric": metric, "index": index, "encoding": encoding, **settings}
+        self._vectors[name] = {
+            "dimension": int(dimension),
+            **{k: v for k, v in given.items() if v is not None},
+        }
         return self
 
     def hnsw(
@@ -434,6 +578,14 @@ class CollectionBuilder:
         return self._set(
             hnsw_m=m, hnsw_ef_construction=ef_construction, hnsw_ef_search=ef_search
         )
+
+    def ivf(
+        self, *, lists: Optional[int] = None, probes: Optional[int] = None
+    ) -> "CollectionBuilder":
+        """The ``ivf`` index. ``lists`` is how many groups the vectors of a segment
+        are in (default the square root of their number), ``probes`` how many of
+        them a search reads that does not say (default a tenth, at least 8)."""
+        return self._set(ivf_lists=lists, ivf_probes=probes)
 
     def limits(
         self,
@@ -463,10 +615,16 @@ class CollectionBuilder:
 
     def create(self) -> Collection:
         """Creates the collection, or returns the existing one of that name."""
-        if self._dimension is None:
-            raise ValueError(f"collection {self._name!r} has no dimension")
+        if (self._dimension is None) == (not self._vectors):
+            raise ValueError(f"collection {self._name!r} needs a dimension, or named vectors")
+        if self._vectors:
+            if self._metric is not None:
+                raise ValueError("each named vector has its own metric")
+            return self._client.create_collection(
+                self._name, vectors=self._vectors, **self._options
+            )
         return self._client.create_collection(
-            self._name, self._dimension, metric=self._metric, **self._options
+            self._name, self._dimension, metric=self._metric or "cosine", **self._options
         )
 
 
@@ -531,9 +689,10 @@ class Client:
     def create_collection(
         self,
         name: str,
-        dimension: int,
+        dimension: Optional[int] = None,
         *,
         metric: str = "cosine",
+        vectors: Optional[Mapping[str, Mapping[str, Any]]] = None,
         exist_ok: bool = True,
         **options: Any,
     ) -> Collection:
@@ -541,10 +700,17 @@ class Client:
 
         Extra ``options`` are passed through: ``hnsw_m``,
         ``hnsw_ef_construction``, ``hnsw_ef_search``, ``storage_mode``,
-        ``max_vectors``, ``max_qps``, ... With ``exist_ok=False`` an existing
+        ``max_vectors``, ``max_qps``, ... Instead of ``dimension``, ``vectors``
+        gives documents named vectors: ``{"title": {"dimension": 384}, ...}``. With ``exist_ok=False`` an existing
         collection raises :class:`AsterError`.
         """
-        body: Dict[str, Any] = {"dimension": int(dimension), "metric": metric}
+        if (dimension is None) == (vectors is None):
+            raise ValueError("give either dimension or vectors")
+        body: Dict[str, Any] = (
+            {"vectors": vectors}
+            if dimension is None
+            else {"dimension": int(dimension), "metric": metric}
+        )
         body.update(options)
         data = self._request("PUT", f"/v1/collections/{_quote(name)}", body)
         if data.get("status") == "exists" and not exist_ok:

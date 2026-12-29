@@ -117,7 +117,8 @@ Status ThriftServer::Listen() {
       tls_factory->authenticate(!options_.tls_insecure);
 
       server_socket_ = std::make_shared<MaybeTLSServerSocket>(
-          fd, att::SocketType::INET, tls_factory);
+          fd, att::SocketType::INET, tls_factory,
+          /*require_tls=*/!options_.tls_insecure);
 #else
       ::close(fd);
       return Status::InvalidArgument(

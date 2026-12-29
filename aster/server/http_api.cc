@@ -40,7 +40,13 @@ constexpr int64_t kMaxEfConstruction = 10'000;
 constexpr int64_t kMaxEfSearch = 100'000;
 constexpr int64_t kMaxIvfLists = 65'536;
 constexpr int64_t kMaxOffset = 10'000;
-constexpr int kSocketTimeoutSec = 30;  // one recv or send without progress
+constexpr int kSocketTimeoutSec = 30;  // one send without progress
+// A request must arrive within this time, plus that of its body at the lowest
+// speed we put up with. Less when others wait for the connection's place.
+constexpr std::chrono::seconds kRequestTime{30};
+constexpr std::chrono::seconds kCrowdedRequestTime{3};
+constexpr size_t kMinBytesPerSecond = 64 * 1024;
+constexpr size_t kMaxNamed = VectorLayout::kMaxParts;
 
 bool ConstantTimeEqual(const std::string& a, const std::string& b) {
   // Length leak is acceptable for API keys; avoid early-exit on content.
@@ -124,6 +130,7 @@ Timestamp NowMicros() {
 // Reads the vectors of a document or search by name. False when they are
 // malformed.
 bool ParseNamedVectors(const json::Object& vectors, NamedVectors* out) {
+  if (vectors.members().size() > kMaxNamed) return false;
   for (const auto& [name, text] : vectors.members()) {
     auto vector = json::ParseFloatArray(text);
     if (!vector || !out->emplace(name, std::move(*vector)).second) return false;
@@ -465,7 +472,7 @@ Status ParseSearch(const json::Object& body, SearchRequest* out) {
   }
   if (body.Has("fields")) {
     const auto names = body.GetStringArray("fields");
-    if (!names || names->empty()) {
+    if (!names || names->empty() || names->size() > kMaxNamed) {
       return bad("fields must be names of vectors");
     }
     if (out->like.empty()) {
@@ -477,7 +484,9 @@ Status ParseSearch(const json::Object& body, SearchRequest* out) {
   }
   if (body.Has("weights")) {
     const auto weights = body.GetObject("weights");
-    if (!weights) return bad("weights must be an object of numbers");
+    if (!weights || weights->members().size() > kMaxNamed) {
+      return bad("weights must be an object of numbers, one for each vector");
+    }
     // With like alone, the weights tell the fields.
     const bool names = out->fields.empty() && !out->like.empty();
     for (const auto& [name, text] : weights->members()) {
@@ -571,18 +580,6 @@ bool SendAll(int fd, std::string_view bytes) {
   return true;
 }
 
-// Appends what the socket has to *in. False on EOF, timeout or error.
-bool ReceiveSome(int fd, std::string* in) {
-  char buf[16 * 1024];
-  for (;;) {
-    const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
-    if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) return false;
-    in->append(buf, static_cast<size_t>(n));
-    return true;
-  }
-}
-
 struct RequestHead {
   HttpRequest request;  // without the body
   size_t body_bytes = 0;
@@ -591,9 +588,9 @@ struct RequestHead {
   bool has_transfer_encoding = false;
 };
 
-// Parses the request line and headers, without the final blank line. False if
-// they are malformed or over a limit.
-bool ParseHead(std::string_view text, RequestHead* head) {
+// Parses the request line and headers, without the final blank line. Returns 0,
+// or the status to refuse the request with.
+int ParseHead(std::string_view text, RequestHead* head) {
   const auto next_line = [&text] {
     const size_t end = text.find("\r\n");
     const std::string_view line = text.substr(0, end);
@@ -604,12 +601,12 @@ bool ParseHead(std::string_view text, RequestHead* head) {
   HttpRequest& req = head->request;
   std::string_view line = next_line();
   const size_t method_end = line.find(' ');
-  if (method_end == std::string_view::npos) return false;
+  if (method_end == std::string_view::npos) return 400;
   req.method = line.substr(0, method_end);
   line.remove_prefix(method_end + 1);
   const size_t target_end = line.find(' ');
   const std::string_view target = line.substr(0, target_end);
-  if (target.empty() || target.size() > 2048) return false;
+  if (target.empty() || target.size() > 2048) return 400;
   const size_t q = target.find('?');
   req.path = target.substr(0, q);
   if (q != std::string_view::npos) req.query = target.substr(q + 1);
@@ -620,8 +617,12 @@ bool ParseHead(std::string_view text, RequestHead* head) {
   while (!text.empty()) {
     line = next_line();
     const size_t colon = line.find(':');
-    if (colon == std::string_view::npos) continue;
+    if (colon == std::string_view::npos) return 400;
     const std::string key = Lower(line.substr(0, colon));
+    // A proxy might read "Content-Length :" where we do not.
+    if (key.empty() || key.find_first_of(" \t") != std::string::npos) {
+      return 400;
+    }
     std::string_view val = line.substr(colon + 1);
     while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) {
       val.remove_prefix(1);
@@ -630,15 +631,15 @@ bool ParseHead(std::string_view text, RequestHead* head) {
       val.remove_suffix(1);
     }
     if (key == "content-length") {
-      if (val.empty() || val.size() > 10) return false;
+      if (val.empty() || val.size() > 10) return 400;
       size_t want = 0;
       for (char c : val) {
-        if (c < '0' || c > '9') return false;
+        if (c < '0' || c > '9') return 400;
         want = want * 10 + static_cast<size_t>(c - '0');
       }
-      if (want > kMaxBodyBytes) return false;
+      if (want > kMaxBodyBytes) return 413;
       // Two lengths would leave it open where the next request starts.
-      if (saw_length && want != head->body_bytes) return false;
+      if (saw_length && want != head->body_bytes) return 400;
       saw_length = true;
       head->body_bytes = want;
     } else if (key == "transfer-encoding") {
@@ -653,14 +654,14 @@ bool ParseHead(std::string_view text, RequestHead* head) {
     } else if (key == "expect") {
       head->expects_continue = Lower(val) == "100-continue";
     } else if (key == "x-api-key") {
-      if (val.size() > 512) return false;
+      if (val.size() > 512) return 400;
       req.api_key = val;
     } else if (key == "authorization" && val.starts_with("Bearer ")) {
-      if (val.size() > 512 + 7) return false;
+      if (val.size() > 512 + 7) return 400;
       req.api_key = val.substr(7);
     }
   }
-  return true;
+  return 0;
 }
 
 const char* ReasonPhrase(int status) {
@@ -671,14 +672,17 @@ const char* ReasonPhrase(int status) {
     case 401: return "Unauthorized";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
+    case 408: return "Request Timeout";
     case 411: return "Length Required";
+    case 413: return "Content Too Large";
     case 429: return "Too Many Requests";
     case 503: return "Service Unavailable";
     default: return "Error";
   }
 }
 
-bool SendResponse(int fd, const HttpResponse& resp, bool keep_alive) {
+bool SendResponse(int fd, const HttpResponse& resp, bool keep_alive,
+                  bool with_body = true) {
   std::string out;
   out.reserve(resp.body.size() + 160);
   out += "HTTP/1.1 ";
@@ -691,7 +695,7 @@ bool SendResponse(int fd, const HttpResponse& resp, bool keep_alive) {
   out += std::to_string(resp.body.size());
   out += keep_alive ? "\r\nConnection: keep-alive\r\n\r\n"
                     : "\r\nConnection: close\r\n\r\n";
-  out += resp.body;
+  if (with_body) out += resp.body;
   return SendAll(fd, out);
 }
 
@@ -705,12 +709,19 @@ bool ApiHandler::Authorized(const HttpRequest& req) const {
          ConstantTimeEqual(req.api_key, expected_api_key_);
 }
 
-HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
+HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
+  if (request.method == "HEAD") {
+    HttpRequest get = request;
+    get.method = "GET";
+    return Handle(get);
+  }
+  const HttpRequest& req = request;
   if (req.method == "GET" && req.path == "/health") {
     return {200, "application/json", "{\"ok\":true}"};
   }
 
   if (!Authorized(req)) return JsonStatus(401, "unauthorized");
+  if (!json::IsUtf8(req.body)) return JsonStatus(400, "body is not UTF-8");
 
   if (req.method == "GET" && req.path == "/metrics") {
     const auto u = catalog_->Usage();
@@ -821,6 +832,9 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
         if (!vectors || vectors->members().empty()) {
           return JsonStatus(400, "vectors must be an object of vector settings");
         }
+        if (vectors->members().size() > kMaxNamed) {
+          return JsonStatus(400, "too many vectors");
+        }
         for (const auto& [vector_name, text] : vectors->members()) {
           if (vector_name.empty()) {
             return JsonStatus(400, "invalid vector name");
@@ -854,7 +868,10 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
       }
       CollectionChanges settings;
       if (auto error = ParseChanges(body, &settings)) return *error;
+      // What a vector sets for itself stays.
+      const std::vector<VectorInfo> vectors = info.vectors;
       settings.ApplyTo(&info);
+      info.vectors = vectors;
 #if ASTER_ENABLE_HNSW
       std::optional<uint32_t> m, ef_construction;
       if (!ReadSetting(body, "hnsw_m", 2, kMaxHnswM, &m)) {
@@ -1054,6 +1071,7 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
       return {200, "application/json", std::move(out)};
     }
     if (req.method == "PUT") {
+      if (!json::IsUtf8(id)) return JsonStatus(400, "invalid document id");
       Row row;
       row.id = id;
       {
@@ -1185,6 +1203,29 @@ bool HttpServer::WaitForRequest(int fd) const {
   return false;
 }
 
+// Appends what the socket has to *in. False on EOF or error, and when there is
+// nothing until `begin` plus the time allowed for `bytes`.
+bool HttpServer::Receive(int fd, std::chrono::steady_clock::time_point begin,
+                         size_t bytes, std::string* in) const {
+  constexpr int kSliceMs = 250;
+  const std::chrono::seconds transfer(bytes / kMinBytesPerSecond);
+  for (;;) {
+    const auto allowed =
+        transfer + (Crowded() ? kCrowdedRequestTime : kRequestTime);
+    if (std::chrono::steady_clock::now() - begin > allowed) return false;
+    pollfd p{fd, POLLIN, 0};
+    const int ready = ::poll(&p, 1, kSliceMs);
+    if (ready < 0 && errno != EINTR) return false;
+    if (ready <= 0) continue;
+    char buf[16 * 1024];
+    const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return false;
+    in->append(buf, static_cast<size_t>(n));
+    return true;
+  }
+}
+
 void HttpServer::HandleClient(int fd) {
   const int yes = 1;
   ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
@@ -1194,27 +1235,45 @@ void HttpServer::HandleClient(int fd) {
   ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 
   std::string in;  // received but not consumed; may hold pipelined requests
+  // Answers a request that cannot be read further, so nor can later ones.
+  const auto refuse = [&](int status, const char* message) {
+    SendResponse(fd, JsonStatus(status, message), false);
+    // Closing with unread input would reset the connection, answer and all.
+    ::shutdown(fd, SHUT_WR);
+    const auto begin = std::chrono::steady_clock::now();
+    for (size_t read = 0; read < kMaxBodyBytes; read += in.size()) {
+      in.clear();
+      if (std::chrono::steady_clock::now() - begin > kCrowdedRequestTime ||
+          !Receive(fd, begin, 0, &in)) {
+        return;
+      }
+    }
+  };
   while (!stop_.load()) {
     if (in.empty() && !WaitForRequest(fd)) return;
 
+    const auto begin = std::chrono::steady_clock::now();
     size_t head_end;
     size_t scanned = 0;
     while ((head_end = in.find("\r\n\r\n", scanned)) == std::string::npos) {
-      if (in.size() > kMaxHeaderBytes) return;
+      if (in.size() > kMaxHeaderBytes) return refuse(400, "headers too long");
       scanned = in.size() < 3 ? 0 : in.size() - 3;
-      if (!ReceiveSome(fd, &in)) return;
+      if (!Receive(fd, begin, 0, &in)) return;
     }
     RequestHead head;
-    if (!ParseHead(std::string_view(in).substr(0, head_end), &head)) return;
+    if (const int status =
+            ParseHead(std::string_view(in).substr(0, head_end), &head);
+        status != 0) {
+      return refuse(status, status == 413 ? "body too large"
+                                          : "malformed request");
+    }
     if (head.has_transfer_encoding) {
-      SendResponse(fd, JsonStatus(411, "Content-Length required"), false);
-      return;
+      return refuse(411, "Content-Length required");
     }
     // Strangers do not get to fill the memory with a body.
     if (head.body_bytes > kMaxHeaderBytes &&
         !handler_.Authorized(head.request)) {
-      SendResponse(fd, JsonStatus(401, "unauthorized"), false);
-      return;
+      return refuse(401, "unauthorized");
     }
     const size_t body_begin = head_end + 4;
     const size_t end = body_begin + head.body_bytes;
@@ -1225,7 +1284,7 @@ void HttpServer::HandleClient(int fd) {
       }
       in.reserve(end);
       while (in.size() < end) {
-        if (!ReceiveSome(fd, &in)) return;
+        if (!Receive(fd, begin, head.body_bytes, &in)) return;
       }
     }
     if (in.size() == end) {  // the usual case: no copy
@@ -1244,7 +1303,9 @@ void HttpServer::HandleClient(int fd) {
       resp = JsonStatus(500, e.what());
     }
     const bool keep = head.keep_alive && !stop_.load() && !Crowded();
-    if (!SendResponse(fd, resp, keep) || !keep) return;
+    if (!SendResponse(fd, resp, keep, head.request.method != "HEAD") || !keep) {
+      return;
+    }
   }
 }
 

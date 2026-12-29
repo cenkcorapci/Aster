@@ -792,6 +792,8 @@ Status Db::Impl::BuildIndex(const std::shared_ptr<const Segment>& segment) {
         ordinals.push_back(row);
         node_slots.push_back(slots[row]);
       }
+      // Without slots the builder takes every vector of the store as a node.
+      identity = identity && ordinals.size() == packed->size();
       if (identity) FreeStorage(node_slots);
       return builder.Build(*packed, std::move(ordinals), node_slots);
     }

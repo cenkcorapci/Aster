@@ -920,11 +920,15 @@ TEST(HttpServer, RejectsMalformedHttpRequests) {
 
   const std::string bad_len =
       "POST /v1/collections/x/search HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n";
-  EXPECT_TRUE(RawHttpRequest(port, bad_len).empty());
+  EXPECT_NE(RawHttpRequest(port, bad_len).find(" 413 "), std::string::npos);
 
   const std::string bad_digits =
       "POST /v1/collections/x/search HTTP/1.1\r\nContent-Length: 12abc\r\n\r\n";
-  EXPECT_TRUE(RawHttpRequest(port, bad_digits).empty());
+  EXPECT_NE(RawHttpRequest(port, bad_digits).find(" 400 "), std::string::npos);
+  // Behind a proxy that reads this as a length, the body would be a request.
+  EXPECT_NE(RawHttpRequest(port, "GET /health HTTP/1.1\r\nContent-Length : 1\r\n\r\nx")
+                .find(" 400 "),
+            std::string::npos);
 
   server.Stop();
   th.join();
@@ -1007,6 +1011,8 @@ class PersistentClient {
     ASSERT_EQ(::send(fd_, bytes.data(), bytes.size(), 0),
               static_cast<ssize_t>(bytes.size()));
   }
+  void Drip() { (void)::send(fd_, "x", 1, MSG_NOSIGNAL); }
+  const std::string& pending() const { return in_; }
   // One whole response, headers included; empty at the end of the stream.
   std::string Receive() {
     for (;;) {
@@ -1113,6 +1119,7 @@ TEST(HttpServer, ClosesConnectionsItCannotDelimit) {
     client.Send(
         "GET /health HTTP/1.1\r\nContent-Length: 1\r\n"
         "Content-Length: 2\r\n\r\nab");
+    EXPECT_NE(client.Receive().find("400 "), std::string::npos);
     EXPECT_TRUE(client.Receive().empty());
   }
   {
@@ -1124,6 +1131,38 @@ TEST(HttpServer, ClosesConnectionsItCannotDelimit) {
     client.Send(R"({"dimension":2})");
     EXPECT_NE(client.Receive().find("201 Created"), std::string::npos);
   }
+}
+
+TEST(HttpServer, HeadHasNoBody) {
+  LiveServer server("aster_http_head");
+  PersistentClient client(server.port());
+  client.Send("HEAD /health HTTP/1.1\r\nConnection: close\r\n\r\n");
+  // Receive() waits for a body and gives up at the end of the stream.
+  EXPECT_TRUE(client.Receive().empty());
+  EXPECT_NE(client.pending().find("200 OK"), std::string::npos);
+  EXPECT_NE(client.pending().find("Content-Length: "), std::string::npos);
+  EXPECT_TRUE(client.pending().ends_with("\r\n\r\n"));
+}
+
+TEST(HttpServer, UnfinishedRequestsGiveWay) {
+  LiveServer server("aster_http_slow", /*max_connections=*/2);
+  PersistentClient a(server.port()), b(server.port());
+  std::atomic<bool> done{false};
+  std::thread drip([&] {  // never idle, never finished
+    a.Send("GET /health HTTP/1.1\r\nX: ");
+    b.Send("GET /health HTTP/1.1\r\nX: ");
+    while (!done.load()) {
+      a.Drip();
+      b.Drip();
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  PersistentClient other(server.port());
+  other.Send(Request("GET", "/health", ""));
+  EXPECT_NE(other.Receive().find("200 OK"), std::string::npos);
+  done.store(true);
+  drip.join();
 }
 
 TEST(HttpServer, IdleConnectionsBlockNeitherOthersNorStop) {

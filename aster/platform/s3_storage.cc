@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstring>
 #include <sstream>
 
@@ -249,11 +250,19 @@ Result<S3Storage::HttpResult> S3Storage::Request(
       for (char& c : key) c = static_cast<char>(std::tolower(c));
       out.headers[key] = val;
       if (key == "content-length") {
-        want = static_cast<size_t>(std::stoul(val));
+        const auto [end, error] =
+            std::from_chars(val.data(), val.data() + val.size(), want);
+        if (error != std::errc() || end != val.data() + val.size()) {
+          return Status::IoError("s3 bad content length");
+        }
         saw_length = true;
       }
     }
     if (saw_length && out.body.size() > want) out.body.resize(want);
+    // The connection broke; answers to HEAD never have the body.
+    if (saw_length && out.body.size() < want && method != "HEAD") {
+      return Status::IoError("s3 response is incomplete");
+    }
   }
   return out;
 }

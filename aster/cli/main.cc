@@ -7,12 +7,17 @@
 // `serve-rpc` is the framed-TCP Thrift Aster service (M4-T02).
 // Container: ASTER_DATA_DIR=/data
 
+#include <signal.h>
+
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
+#include <thread>
 
 #include "aster/core/version.h"
 #include "aster/db/db.h"
@@ -134,6 +139,40 @@ int RunDemo(const std::string& data_dir) {
   return 0;
 }
 
+sigset_t StopSignals() {
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, SIGTERM);
+  sigaddset(&set, SIGINT);
+  return set;
+}
+
+// Before any thread starts, as threads inherit it.
+void BlockStopSignals() {
+  const sigset_t set = StopSignals();
+  ::pthread_sigmask(SIG_BLOCK, &set, nullptr);
+}
+
+// Runs server.Serve() until SIGTERM or SIGINT, then lets requests in progress
+// finish. The signals must be blocked already, see BlockStopSignals().
+template <typename Server>
+void ServeUntilStopped(Server& server) {
+  std::thread waiter([&server] {
+    sigset_t set = StopSignals();
+    int signal = 0;
+    ::sigwait(&set, &signal);
+    // Another one ends the process at once.
+    std::signal(SIGTERM, SIG_DFL);
+    std::signal(SIGINT, SIG_DFL);
+    ::pthread_sigmask(SIG_UNBLOCK, &set, nullptr);
+    server.Stop();
+  });
+  server.Serve();
+  waiter.join();
+}
+
+bool IsLoopback(const std::string& host) { return host.starts_with("127."); }
+
 int RunServe(int argc, char** argv) {
   const char* env_dir = std::getenv("ASTER_DATA_DIR");
   const char* env_key = std::getenv("ASTER_API_KEY");
@@ -231,6 +270,7 @@ int RunServe(int argc, char** argv) {
       opt.idle_compaction_ms = *toml_cfg.catalog.idle_compaction_ms;
     }
   }
+  BlockStopSignals();
   auto catalog = aster::Catalog::Open(opt);
   if (!catalog.ok()) {
     std::fprintf(stderr, "error: catalog open failed: %s\n",
@@ -253,8 +293,14 @@ int RunServe(int argc, char** argv) {
               server.port());
   std::printf("data_dir=%s  api_key=%s\n", data_dir.c_str(),
               api_key.empty() ? "(none)" : "(set)");
+  if (api_key.empty() && !IsLoopback(host)) {
+    std::fprintf(stderr,
+                 "warning: no API key: anyone who can reach this address can "
+                 "read and change all data (set ASTER_API_KEY)\n");
+  }
   std::printf("endpoints: /health /metrics /v1/collections /v1/usage /v1/collections/{name}/stats\n");
-  server.Serve();
+  ServeUntilStopped(server);
+  std::printf("stopped\n");
   return 0;
 }
 
@@ -269,7 +315,7 @@ int RunServeRpc(int argc, char** argv) {
   bool port_set = false;
   bool data_dir_set = false;
   bool tls = false;
-  bool tls_insecure = true;
+  std::optional<bool> insecure;
   std::string tls_cert_file;
   std::string tls_key_file;
   std::string tls_ca_file;
@@ -301,7 +347,7 @@ int RunServeRpc(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--tls") == 0) {
       tls = true;
     } else if (std::strcmp(argv[i], "--tls-insecure") == 0) {
-      tls_insecure = true;
+      insecure = true;
     } else if (std::strcmp(argv[i], "--tls-cert") == 0) {
       tls_cert_file = need("--tls-cert");
     } else if (std::strcmp(argv[i], "--tls-key") == 0) {
@@ -314,6 +360,9 @@ int RunServeRpc(int argc, char** argv) {
       return 2;
     }
   }
+
+  // A CA is given to check the clients with.
+  const bool tls_insecure = insecure.value_or(tls_ca_file.empty());
 
   aster::cli::TomlConfig toml_cfg;
   bool have_toml = false;
@@ -365,6 +414,7 @@ int RunServeRpc(int argc, char** argv) {
       opt.idle_compaction_ms = *toml_cfg.catalog.idle_compaction_ms;
     }
   }
+  BlockStopSignals();
   auto catalog = aster::Catalog::Open(opt);
   if (!catalog.ok()) {
     std::fprintf(stderr, "error: catalog open failed: %s\n",
@@ -393,8 +443,14 @@ int RunServeRpc(int argc, char** argv) {
       "aster %s serve-rpc  thrift://%s:%u (framed TCP%s)\n", kVersion,
       host.c_str(), server.port(), tls ? " + TLS" : "");
   std::printf("data_dir=%s\n", data_dir.c_str());
+  if (!IsLoopback(host) && (!tls || tls_insecure)) {
+    std::fprintf(stderr,
+                 "warning: clients are not authenticated: anyone who can reach "
+                 "this address can read and change all data\n");
+  }
   std::printf("service: Aster (createCollection/upsert/get/remove/search)\n");
-  server.Serve();
+  ServeUntilStopped(server);
+  std::printf("stopped\n");
   return 0;
 }
 

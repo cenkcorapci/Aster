@@ -117,7 +117,8 @@ struct CatalogFlushStats {
 //                           ivf_probes]*]]]]
 //                      The last two groups are only written for collections
 //                      that need them. Named vectors have the metric "named",
-//                      so that releases without them refuse the catalog.
+//                      so that releases without them refuse the catalog; "ext:" before the
+//                      metric does the same for the other new settings.
 //   <name>/          — Db durable directory (MANIFEST, WAL, seg_*.ast)
 //
 // Db instances are shared_ptr so search/get can run without holding mu_
@@ -138,7 +139,9 @@ class Catalog {
     std::shared_ptr<S3Storage> object_store;
   };
 
+  // Fails while another process has the same data_dir open.
   static Result<std::unique_ptr<Catalog>> Open(Options options);
+  ~Catalog();
 
   static std::string MetricToString(Metric m);
   static Result<Metric> MetricFromString(const std::string& s);
@@ -192,7 +195,11 @@ class Catalog {
  private:
   explicit Catalog(Options options);
 
+  Status Lock();
   Status Load();
+  // The two steps of creating a collection. Need mu_.
+  Status AddPlaceholder(const std::string& name);
+  Status Configure(const CollectionInfo& info);
   // Opens the Db of a configured collection.
   Result<std::shared_ptr<Db>> OpenDb(const CollectionInfo& info) const;
   static void ApplySearchDefaults(const CollectionInfo& info, Db& db);
@@ -202,6 +209,7 @@ class Catalog {
   std::string CollectionDir(const std::string& name) const;
 
   Options options_;
+  int lock_fd_ = -1;
   // Serializes UpdateCollection, so that the last change persisted is also the
   // last one applied. Taken before mu_.
   std::mutex update_mu_;

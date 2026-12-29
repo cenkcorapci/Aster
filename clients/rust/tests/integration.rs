@@ -1,7 +1,10 @@
 //! Against a running server: ASTER_URL=http://127.0.0.1:8080 cargo test
 //! With ASTER_AUTH_URL and ASTER_AUTH_KEY also against one that needs a key.
 
-use aster_client::{Client, Collection, Document, Error, Metric, Result, Settings};
+use aster_client::{
+    Client, Collection, Document, Encoding, Error, Fusion, Index, Metric, Result, Settings,
+    VectorConfig,
+};
 use std::future::{Future, IntoFuture};
 use std::pin::pin;
 use std::sync::Arc;
@@ -154,6 +157,130 @@ fn configuration_and_management() -> Result<()> {
     let usage = client.usage().send()?;
     assert!(usage.collections >= 1 && usage.vectors >= 1 && usage.upserts >= 2);
     col.delete_collection().send()
+}
+
+#[test]
+fn named_vectors() -> Result<()> {
+    let Ok(url) = std::env::var("ASTER_URL") else {
+        eprintln!("ASTER_URL not set; skipped");
+        return Ok(());
+    };
+    let client = Client::new(&url)?;
+    let image = VectorConfig::new(3).metric(Metric::L2).index(Index::Ivf).encoding(Encoding::Int8);
+    let col = client
+        .create_collection_with_vectors("rust-named")
+        .vector("title", VectorConfig::new(2).hnsw_m(8).hnsw_ef_construction(50))
+        .vector("image", image.ivf_lists(2))
+        .settings(Settings::new().hnsw_ef_search(90))
+        .send()?;
+
+    let info = col.info().send()?;
+    assert_eq!((info.dimension, info.metric, info.vectors.len()), (5, Metric::Unknown, 2));
+    let (title, image) = (&info.vectors["title"], &info.vectors["image"]);
+    assert_eq!((title.dimension, title.metric, title.index), (2, Metric::Cosine, Index::Hnsw));
+    assert_eq!((title.hnsw_m, title.hnsw_ef_construction, title.hnsw_ef_search), (8, 50, 90));
+    assert_eq!((image.dimension, image.metric, image.index), (3, Metric::L2, Index::Ivf));
+    assert_eq!((image.encoding, image.ivf_lists, image.ivf_probes), (Encoding::Int8, 2, 0));
+    assert!(client.list_collections().send()?.contains(&info));
+    let changed = col.configure(Settings::new().ivf_probes(5)).send()?;
+    assert_eq!(changed.vectors["image"].ivf_probes, 5);
+
+    let title_only = Document::with_vectors("title").vector("title", [1.0, 0.0]);
+    let both = Document::with_vectors("both").vector("title", [1.0, 0.2]);
+    col.upsert_all(&[
+        both.vector("image", [1.0, 0.0, 0.2]).tag("x"),
+        title_only.clone(),
+        Document::with_vectors("image").vector("image", [1.0, 0.0, 0.0]),
+    ])
+    .send()?;
+    let far = Document::with_vectors("far").vector("title", [-1.0, 0.0]).tag("x");
+    col.upsert(&far.vector("image", [-1.0, 0.0, 0.0])).send()?;
+    let stored = col.get("title").send()?.expect("stored");
+    assert_eq!(Document { timestamp: None, ..stored }, title_only);
+
+    let title = col.search_in("title", [1.0, 0.0]);
+    let near = title.clone().vector("image", [1.0, 0.0, 0.0]);
+    for flushed in [false, true] {
+        if flushed {
+            col.flush().send()?;
+        }
+        assert_eq!(ids(title.clone().send()?), ["title", "both", "far"]);
+        assert_eq!(ids(title.clone().min_score(0.9).send()?), ["title", "both"]);
+        let hits = near.clone().send()?;
+        assert_eq!(hits[0].id, "both");
+        assert_eq!(hits[0].scores.keys().collect::<Vec<_>>(), ["image", "title"]);
+        let one = hits.iter().find(|h| h.id == "title").unwrap();
+        assert_eq!(one.scores.keys().collect::<Vec<_>>(), ["title"]);
+        let weighted = near.clone().weight("image", 3.0).fusion(Fusion::Score);
+        assert_eq!(ids(weighted.clone().send()?), ["both", "image", "far", "title"]);
+        assert_eq!(ids(weighted.offset(1).top_k(1).send()?), ["image"]);
+        assert_eq!(ids(col.like("both").field("image").probes(9).send()?), ["image", "far"]);
+        assert_eq!(ids(block_on(async { col.like("both").tag("x").await })?), ["far"]);
+    }
+    assert!(col.like("nobody").send().unwrap_err().is_not_found());
+    assert_eq!(status(col.search([1.0, 0.0]).send()), 400);
+    // Mixing one vector and named ones is an error, not a guess.
+    assert_eq!(status(col.search([1.0, 0.0]).vector("title", [1.0, 0.0]).send()), 400);
+    let mixed = Document::new("mixed", [1.0, 0.0]).vector("title", [1.0, 0.0]);
+    assert_eq!(status(col.upsert(&mixed).send()), 400);
+    assert!(matches!(title.min_score(f64::NAN).send(), Err(Error::Invalid(_))));
+    col.delete_collection().send()
+}
+
+#[test]
+fn metrics_indexes_and_encodings() -> Result<()> {
+    let Ok(url) = std::env::var("ASTER_URL") else {
+        eprintln!("ASTER_URL not set; skipped");
+        return Ok(());
+    };
+    let client = Client::new(&url)?;
+    for (i, (metric, index, encoding, best)) in [
+        (Metric::Cosine, Index::Hnsw, Some(Encoding::Float32), 1.0),
+        (Metric::L2, Index::Hnsw, Some(Encoding::Binary), 0.0),
+        (Metric::L1, Index::Ivf, Some(Encoding::Float16), 0.0),
+        (Metric::Dot, Index::Flat, Some(Encoding::Int8), 5.0),
+        (Metric::Hamming, Index::Hnsw, None, 0.0),
+        (Metric::Jaccard, Index::Flat, None, 1.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut create = client.create_collection(&format!("rust-kinds-{i}"), 4);
+        create = create.metric(metric).index(index);
+        if let Some(encoding) = encoding {
+            create = create.encoding(encoding);
+        }
+        if index == Index::Ivf {
+            create = create.settings(Settings::new().ivf_lists(2).ivf_probes(1));
+        }
+        let col = create.send()?;
+        let (a, b) = match encoding {
+            Some(_) => ([1.0, 2.0, 0.0, 0.0], [-1.0, 2.0, 0.0, 0.0]),
+            None => ([1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 1.0, 0.0]),
+        };
+        col.upsert_all(&[Document::new("a", a), Document::new("b", b)]).send()?;
+        col.flush().send()?;
+
+        let info = col.info().send()?;
+        assert_eq!((info.metric, info.index), (metric, index));
+        assert_eq!(info.encoding, encoding.unwrap_or(Encoding::Bits));
+        let ivf = if index == Index::Ivf { (2, 1) } else { (0, 0) };
+        assert_eq!((info.ivf_lists, info.ivf_probes), ivf);
+        assert!(info.vectors.is_empty());
+        assert!(client.list_collections().send()?.contains(&info));
+
+        let hits = col.search(a).probes(2).send()?;
+        assert_eq!(hits[0].id, "a", "{metric:?}");
+        assert!(hits[0].scores.is_empty());
+        // One bit per value is too coarse to check the score.
+        if encoding != Some(Encoding::Binary) {
+            assert!((hits[0].score - best).abs() < 0.1, "{metric:?}: {}", hits[0].score);
+        }
+        assert_eq!(ids(col.like("a").send()?), ["b"]);
+        assert_eq!(ids(col.search(a).offset(1).send()?), ["b"]);
+        col.delete_collection().send()?;
+    }
+    Ok(())
 }
 
 #[test]

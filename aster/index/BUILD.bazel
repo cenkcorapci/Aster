@@ -99,6 +99,16 @@ cc_test(
 )
 
 cc_test(
+    name = "ivf_test",
+    size = "small",
+    srcs = ["ivf_test.cc"],
+    deps = [
+        ":index",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "tags_test",
     size = "small",
     srcs = [

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"reflect"
 	"testing"
@@ -137,7 +138,8 @@ func TestConfigurationAndManagement(t *testing.T) {
 	defer func() { must(t, col.Drop(ctx)) }()
 
 	want := aster.CollectionInfo{Name: "go-managed", Dimension: 2, Metric: aster.L2,
-		HNSWM: 8, HNSWEfConstruction: 50, HNSWEfSearch: 64, MaxVectors: 1, StorageQuotaBytes: 1e6}
+		HNSWM: 8, HNSWEfConstruction: 50, HNSWEfSearch: 64, MaxVectors: 1, StorageQuotaBytes: 1e6,
+		Index: aster.HNSW, Encoding: aster.Float32}
 	info, err := col.Info(ctx)
 	must(t, err)
 	if info != want {
@@ -159,7 +161,8 @@ func TestConfigurationAndManagement(t *testing.T) {
 		t.Fatalf("want 429, got %v", err)
 	}
 	want.MaxVectors, want.MaxQPS, want.MemoryBudgetBytes, want.HNSWEfSearch = 0, 1000, 1e8, 100
-	info, err = col.Configure(ctx, aster.MaxVectors(0), aster.MaxQPS(1000), aster.MemoryBudgetBytes(1e8), aster.HNSWEfSearch(100))
+	want.IVFProbes = 9
+	info, err = col.Configure(ctx, aster.MaxVectors(0), aster.MaxQPS(1000), aster.MemoryBudgetBytes(1e8), aster.HNSWEfSearch(100), aster.IVFProbes(9))
 	must(t, err)
 	if info != want {
 		t.Fatalf("got %+v, want %+v", info, want)
@@ -188,6 +191,158 @@ func TestConfigurationAndManagement(t *testing.T) {
 	must(t, err)
 	if usage.Collections < 1 || usage.Vectors < 1 || usage.Upserts < 2 {
 		t.Fatalf("unexpected usage %+v", usage)
+	}
+}
+
+func TestPagesMinScoreAndLike(t *testing.T) {
+	_, col := collection(t, 2, aster.L2)
+	must(t, col.UpsertBatch(ctx, []aster.Document{aster.Doc("d0", 0, 0).Tagged("even"),
+		aster.Doc("d1", 1, 0), aster.Doc("d2", 2, 0).Tagged("even"), aster.Doc("d3", 3, 0)}))
+	q := col.Query(0, 0)
+	wantHits(t, q.TopK(2).Offset(1), "d1", "d2")
+	wantHits(t, q.MinScore(-1), "d0", "d1")
+	wantHits(t, q.MinScore(0), "d0") // 0 is sent
+	wantHits(t, col.Like("d0").TopK(2), "d1", "d2")
+	wantHits(t, col.Like("d0").Tagged("even"), "d2")
+	least := -1.0
+	hits, err := col.Search(ctx, []float32{0, 0}, aster.SearchOptions{Offset: 1, MinScore: &least})
+	must(t, err)
+	if len(hits) != 1 || hits[0] != (aster.Hit{ID: "d1", Score: -1}) {
+		t.Fatalf("unexpected hits %+v", hits)
+	}
+	if _, ok := hits[0].Scores.Get("title"); ok || len(hits[0].Scores.All()) != 0 {
+		t.Fatalf("unexpected scores %v", hits[0].Scores)
+	}
+	if _, err := col.Like("nobody").Do(ctx); !aster.IsNotFound(err) {
+		t.Fatalf("want not found, got %v", err)
+	}
+}
+
+func TestNamedVectors(t *testing.T) {
+	url := os.Getenv("ASTER_URL")
+	if url == "" {
+		t.Skip("ASTER_URL not set")
+	}
+	client := aster.New(url)
+	col, err := client.CreateCollectionWithVectors(ctx, "go-shop", map[string]aster.VectorConfig{
+		"title": {Dimension: 2},
+		"image": {Dimension: 3, Metric: aster.L2, Index: aster.IVF, Encoding: aster.Int8, IVFLists: 2},
+	}, aster.HNSWM(8), aster.HNSWEfSearch(90), aster.MaxVectors(100))
+	must(t, err)
+	defer func() { must(t, col.Drop(ctx)) }()
+
+	want := map[string]aster.VectorConfig{
+		"title": {Dimension: 2, Metric: aster.Cosine, Index: aster.HNSW, Encoding: aster.Float32,
+			HNSWM: 8, HNSWEfConstruction: 128, HNSWEfSearch: 90},
+		"image": {Dimension: 3, Metric: aster.L2, Index: aster.IVF, Encoding: aster.Int8, IVFLists: 2},
+	}
+	info, err := col.Info(ctx)
+	must(t, err)
+	if info.Dimension != 5 || info.Metric != "" || info.MaxVectors != 100 || !reflect.DeepEqual(info.Vectors.All(), want) {
+		t.Fatalf("unexpected info %+v", info)
+	}
+	all, err := client.ListCollections(ctx)
+	must(t, err)
+	listed := false
+	for _, c := range all {
+		listed = listed || reflect.DeepEqual(c, info)
+	}
+	if !listed {
+		t.Fatalf("not listed: %+v", all)
+	}
+	info, err = col.Configure(ctx, aster.IVFProbes(5))
+	must(t, err)
+	if image, ok := info.Vectors.Get("image"); !ok || image.IVFProbes != 5 {
+		t.Fatalf("not configured: %+v", image)
+	}
+
+	title := aster.Doc("title").WithVector("title", 1, 0)
+	must(t, col.UpsertBatch(ctx, []aster.Document{
+		aster.Doc("both").WithVector("title", 1, 0.2).WithVector("image", 1, 0, 0.2).Tagged("x"),
+		title.WithMetadata("m"),
+		{ID: "image", Vectors: aster.Vectors{"image": {1, 0, 0}}},
+	}))
+	must(t, col.Upsert(ctx, aster.Doc("far").WithVector("title", -1, 0).WithVector("image", -1, 0, 0).Tagged("x")))
+	d, err := col.Get(ctx, "title")
+	must(t, err)
+	if d.Vector != nil || d.Metadata != "m" || !reflect.DeepEqual(d.Vectors, title.Vectors) {
+		t.Fatalf("unexpected document %+v", d)
+	}
+
+	near := aster.Vectors{"title": {1, 0}, "image": {1, 0, 0}}
+	for _, flushed := range []bool{false, true} {
+		if flushed {
+			must(t, col.Flush(ctx))
+		}
+		one := col.QueryVectors(aster.Vectors{"title": {1, 0}})
+		wantHits(t, one, "title", "both", "far")
+		wantHits(t, one.MinScore(0.9), "title", "both")
+		hits, err := col.QueryVectors(near).Do(ctx)
+		must(t, err)
+		if hits[0].ID != "both" {
+			t.Fatalf("unexpected hits %+v", hits)
+		}
+		for _, h := range hits {
+			_, hasTitle := h.Scores.Get("title")
+			_, hasImage := h.Scores.Get("image")
+			if hasTitle != (h.ID != "image") || hasImage != (h.ID != "title") {
+				t.Fatalf("unexpected scores of %s: %v", h.ID, h.Scores.All())
+			}
+		}
+		weighted := col.QueryVectors(near).Weight("image", 3).Weight("title", 1).Fusion(aster.FusionScore)
+		wantHits(t, weighted, "both", "image", "far", "title")
+		wantHits(t, weighted.Offset(1).TopK(1), "image")
+		wantHits(t, col.Like("both").Fields("image").Probes(9), "image", "far")
+		wantHits(t, col.Like("both").Tagged("x"), "far")
+	}
+	var e *aster.Error
+	if _, err := col.Query(1, 0).Do(ctx); !errors.As(err, &e) || e.Status != 400 {
+		t.Fatalf("want 400, got %v", err)
+	}
+}
+
+func TestMetricsIndexesAndEncodings(t *testing.T) {
+	url := os.Getenv("ASTER_URL")
+	if url == "" {
+		t.Skip("ASTER_URL not set")
+	}
+	client := aster.New(url)
+	numbers := []aster.Document{aster.Doc("a", 1, 2, 0, 0), aster.Doc("b", -1, 2, 0, 0)}
+	bits := []aster.Document{aster.Doc("a", 1, 1, 0, 0), aster.Doc("b", 1, 1, 1, 0)}
+	for _, c := range []struct {
+		metric, index, encoding string
+		settings                []aster.Setting
+		docs                    []aster.Document
+		best                    float64
+	}{
+		{aster.L1, aster.IVF, aster.Float16, []aster.Setting{aster.Index(aster.IVF), aster.Encoding(aster.Float16),
+			aster.IVFLists(2), aster.IVFProbes(2)}, numbers, 0},
+		{aster.Dot, aster.Flat, aster.Int8, []aster.Setting{aster.Index(aster.Flat), aster.Encoding(aster.Int8)}, numbers, 5},
+		// Only the signs are stored.
+		{aster.Cosine, aster.HNSW, aster.Binary, []aster.Setting{aster.Encoding(aster.Binary)}, numbers, 0.67},
+		{aster.Hamming, aster.HNSW, aster.Bits, nil, bits, 0},
+		{aster.Jaccard, aster.Flat, aster.Bits, []aster.Setting{aster.Index(aster.Flat)}, bits, 1},
+	} {
+		t.Run(c.metric, func(t *testing.T) {
+			col, err := client.CreateCollection(ctx, "go-"+c.metric, 4, c.metric, c.settings...)
+			must(t, err)
+			defer func() { must(t, col.Drop(ctx)) }()
+			info, err := col.Info(ctx)
+			must(t, err)
+			if info.Metric != c.metric || info.Index != c.index || info.Encoding != c.encoding {
+				t.Fatalf("unexpected info %+v", info)
+			}
+			if c.index == aster.IVF && (info.IVFLists != 2 || info.IVFProbes != 2) {
+				t.Fatalf("unexpected info %+v", info)
+			}
+			must(t, col.UpsertBatch(ctx, c.docs))
+			must(t, col.Flush(ctx))
+			hits, err := col.Query(c.docs[0].Vector...).Do(ctx)
+			must(t, err)
+			if !reflect.DeepEqual(ids(hits), []string{"a", "b"}) || math.Abs(hits[0].Score-c.best) > 0.1 {
+				t.Fatalf("unexpected hits %+v", hits)
+			}
+		})
 	}
 }
 

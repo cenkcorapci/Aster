@@ -23,26 +23,39 @@ def sh(*cmd, check=True):
 
 
 class Server:
-    """One fresh container with an anonymous volume; both removed on exit."""
+    """One fresh container with its own data directory; both removed on exit.
+    That is an anonymous volume, or below profile["data_root"] if given."""
 
     def __init__(self, system, profile, network):
         self.adapter = services.make(system["adapter"])
         self.system, self.profile, self.network = system, profile, network
         self.name = f"aster-lab-{uuid.uuid4().hex[:10]}"
+        self.data = None
 
     def __enter__(self):
         p = self.profile
         t0 = time.time()
+        volumes = getattr(self.adapter, "volumes", lambda _: [])(self.system)
+        data = self.adapter.data_dir
+        if p.get("data_root"):
+            self.data = Path(p["data_root"]).expanduser() / self.name
+            self.data.mkdir(parents=True)
+            data = f"{self.data}:{data}"
         sh("docker", "run", "-d", "--name", self.name, "--network", self.network,
            "--label", "aster-lab=1",
            f"--cpuset-cpus={p['server_cpuset']}", f"--memory={p['memory']}",
-           f"--memory-swap={p['memory']}", "-v", self.adapter.data_dir,
+           f"--memory-swap={p['memory']}", "-v", data, *volumes,
            self.system["image"], *self.adapter.command)
         self.started = t0
         return self
 
+    def exec(self, *cmd):
+        return sh("docker", "exec", self.name, *cmd)
+
     def __exit__(self, *exc):
         sh("docker", "rm", "-f", "-v", self.name, check=False)
+        if self.data:
+            shutil.rmtree(self.data, ignore_errors=True)
 
     def cgroup(self):
         out = sh("docker", "exec", self.name, "sh", "-c",
@@ -80,7 +93,8 @@ class Client:
         if not isinstance(requests, str):
             services.write_requests(self.work / "adhoc.bin", requests)
             requests = "adhoc.bin"
-        spec = {"host": server.name, "port": server.adapter.port,
+        spec = {"protocol": getattr(server.adapter, "protocol", "http"),
+                "host": server.name, "port": server.adapter.port,
                 "requests": f"/work/{requests}", "concurrency": 1, **spec}
         (self.work / "spec.json").write_text(json.dumps(spec))
         sh("docker", "exec", self.name, "python", "/work/loadgen.py", "/work/spec.json")
@@ -92,9 +106,11 @@ class Client:
             raise RuntimeError(f"request failed: {r['first_error']}")
         return r["bodies"][0]
 
-    def wait_healthy(self, server, timeout=60):
-        probe = services.http("GET", server.adapter.ready_path)
-        deadline = time.time() + timeout
+    def wait_healthy(self, server):
+        a = server.adapter
+        probe = (a.probe() if hasattr(a, "probe")
+                 else services.http("GET", a.ready_path))
+        deadline = time.time() + getattr(a, "start_timeout_s", 60)
         while time.time() < deadline:
             if self.load(server, [probe], mode="once")["errors"] == 0:
                 return time.time() - server.started
@@ -137,6 +153,9 @@ def run_one(system, ds, profile, cfg, client, network, raw_path):
             t0 = time.time()
             for r in a.finalize():
                 client.call(srv, r)
+            for command in getattr(a, "admin", ()):
+                srv.exec(*a.nodetool(*command))
+                res[f"{command[0]}_s"] = time.time() - t0
             while True:
                 body = client.call(srv, a.status())
                 if a.is_ready(body, len(ds.base)):
@@ -162,7 +181,7 @@ def run_one(system, ds, profile, cfg, client, network, raw_path):
 
             # Choose ef on the tuning queries only.
             curve = []
-            for ef in cfg["ef_grid"]:
+            for ef in system.get("ef_grid", cfg["ef_grid"]):
                 r = client.load(srv, [a.search(q, k, ef) for q in ds.tuning],
                                 mode="once", capture=True, concurrency=4)
                 if r["errors"]:

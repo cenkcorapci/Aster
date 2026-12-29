@@ -1,0 +1,89 @@
+{
+  "name": "cassandra",
+  "schema": 1,
+  "level": "L3",
+  "seed": 42,
+  "repetitions": 3,
+  "profile": {
+    "name": "standard-4c-3g",
+    "server_cpuset": "0-3",
+    "client_cpuset": "4-7",
+    "cores": 4,
+    "memory": "3g",
+    "data_root": "~/.cache/aster-lab/data"
+  },
+  "datasets": [
+    {
+      "name": "glove",
+      "n": 100000
+    },
+    {
+      "name": "clustered-768",
+      "n": 30000
+    }
+  ],
+  "systems": [
+    {
+      "name": "Aster 1.7.0",
+      "adapter": "aster",
+      "image": "aster:local"
+    },
+    {
+      "name": "Cassandra 5.0.9",
+      "adapter": "cassandra",
+      "image": "python:3.12-slim",
+      "home": "${CASSANDRA_HOME_DIR}",
+      "ef_grid": [
+        10,
+        15,
+        20,
+        30,
+        50,
+        80,
+        120,
+        200,
+        400,
+        800
+      ]
+    }
+  ],
+  "config": {
+    "top_k": 10,
+    "index": {
+      "m": 16,
+      "ef_construction": 200
+    },
+    "ingest": {
+      "batch": 256,
+      "concurrency": 4
+    },
+    "ef_grid": [
+      16,
+      32,
+      64,
+      128,
+      256,
+      512
+    ],
+    "recall_targets": [
+      0.9,
+      0.95,
+      0.99
+    ],
+    "tuning_queries": 500,
+    "queries": 2000,
+    "ready_timeout_s": 900,
+    "loads": [
+      {
+        "mode": "closed",
+        "concurrency": 1,
+        "seconds": 8
+      },
+      {
+        "mode": "closed",
+        "concurrency": 16,
+        "seconds": 8
+      }
+    ]
+  }
+}

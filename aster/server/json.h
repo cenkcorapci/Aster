@@ -12,7 +12,10 @@ namespace json {
 
 // Minimal JSON helpers for the HTTP API (no external dependency).
 
+// Bytes that are not UTF-8 become U+FFFD.
 std::string Escape(const std::string& s);
+
+bool IsUtf8(std::string_view s);
 
 // Appends the shortest text that reads back as the same float. JSON has no
 // infinities: those become the largest float.

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <future>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -208,6 +209,156 @@ TEST_F(ClientTest, ConfigurationAndManagement) {
   EXPECT_GE(usage.upserts, 2);
   col.DropAsync().get();
   EXPECT_THROW(col.Info(), Error);
+}
+
+std::vector<std::string> Ids(const Query& query) {
+  std::vector<std::string> ids;
+  for (const auto& [id, score] : query.Run()) ids.push_back(id);
+  return ids;
+}
+
+TEST_F(ClientTest, NamedVectors) {
+  using Strings = std::vector<std::string>;
+  const Client client({.port = port_, .api_key = "key"});
+  const Collection col =
+      client.NewCollection("cpp-named")
+          .Vector("title", {.dimension = 2, .hnsw_m = 8, .hnsw_ef_construction = 50})
+          .Vector("image", {.dimension = 3, .metric = "l2", .index = "ivf", .encoding = "int8",
+                            .ivf_lists = 2})
+          .HnswEfSearch(90)
+          .Create();
+  CollectionInfo expected{.name = "cpp-named", .dimension = 5, .index = "", .encoding = ""};
+  expected.vectors["title"] = {.dimension = 2, .metric = "cosine", .index = "hnsw",
+                               .encoding = "float32", .hnsw_m = 8, .hnsw_ef_construction = 50,
+                               .hnsw_ef_search = 90};
+  expected.vectors["image"] = {.dimension = 3, .metric = "l2", .index = "ivf",
+                               .encoding = "int8", .ivf_lists = 2};
+  EXPECT_EQ(col.Info(), expected);
+  EXPECT_EQ(client.ListCollections(), std::vector<CollectionInfo>{expected});
+  expected.vectors["image"].ivf_probes = 5;
+  EXPECT_EQ(col.Configure().IvfProbes(5).Apply(), expected);
+
+  const std::vector<Document> batch = {
+      Document::Builder("both")
+          .Vector("title", {1, 0.2f})
+          .Vector("image", {1, 0, 0.2f})
+          .Tag("x")
+          .Build(),
+      {.id = "title", .vectors = {{"title", {1, 0}}}},
+      {.id = "image", .vectors = {{"image", {1, 0, 0}}}}};
+  col.UpsertBatch(batch);
+  col.Upsert({.id = "far", .tags = {"x"}, .vectors = {{"title", {-1, 0}}, {"image", {-1, 0, 0}}}});
+  const auto stored = col.Get("title");
+  ASSERT_TRUE(stored);
+  EXPECT_EQ(stored->vectors, batch[1].vectors);
+  EXPECT_TRUE(stored->vector.empty());
+
+  const Query title = col.Query("title", {1, 0});
+  const Query near = Query(title).Vector("image", {1, 0, 0});
+  const Query weighted = Query(near).Weight("image", 3).Fusion("score");
+  for (const bool flushed : {false, true}) {
+    if (flushed) col.Flush();
+    EXPECT_EQ(Ids(title), (Strings{"title", "both", "far"}));
+    EXPECT_EQ(Ids(Query(title).MinScore(0.9)), (Strings{"title", "both"}));
+    const auto hits = near.RunAsync().get();
+    ASSERT_EQ(hits.size(), 4u);
+    EXPECT_EQ(hits[0].id, "both");
+    EXPECT_EQ(hits[0].scores.size(), 2u);
+    EXPECT_NEAR(hits[0].scores.at("image"), -0.04, 0.01);
+    for (const Hit& hit : hits) {
+      if (hit.id != "title") continue;
+      EXPECT_EQ(hit.scores, (std::map<std::string, double>{{"title", 1}}));
+    }
+    EXPECT_EQ(Ids(weighted), (Strings{"both", "image", "far", "title"}));
+    EXPECT_EQ(Ids(Query(weighted).Offset(1).TopK(1)), Strings{"image"});
+    EXPECT_EQ(Ids(col.Like("both").Field("image").Probes(9)), (Strings{"image", "far"}));
+    EXPECT_EQ(Ids(col.Like("both").Tag("x")), Strings{"far"});
+  }
+  const auto status = [](const auto& call) {
+    try {
+      call();
+    } catch (const Error& e) {
+      return e.status();
+    }
+    return 200;
+  };
+  EXPECT_EQ(status([&] { col.Like("nobody").Run(); }), 404);
+  EXPECT_EQ(status([&] { col.Query({1, 0}).Run(); }), 400);
+  // Mixing one vector and named ones is an error, not a guess.
+  EXPECT_EQ(status([&] { col.Query({1, 0}).Vector("title", {1, 0}).Run(); }), 400);
+  const Document mixed{.id = "m", .vector = {1}, .vectors = {{"title", {1, 0}}}};
+  EXPECT_EQ(status([&] { col.Upsert(mixed); }), 400);
+  const auto metric = client.NewCollection("m").Metric("l2").Vector("a", {.dimension = 2});
+  EXPECT_EQ(status([&] { metric.Create(); }), 400);
+  EXPECT_EQ(status([&] { Query(title).MinScore(NAN).Run(); }), 0);
+  col.Drop();
+}
+
+TEST_F(ClientTest, MetricsIndexesAndEncodings) {
+  const Client client({.port = port_, .api_key = "key"});
+  const struct {
+    std::string metric, index, encoding;
+    double best;
+  } kinds[] = {{"cosine", "hnsw", "float32", 1}, {"l2", "hnsw", "binary", 0},
+               {"l1", "ivf", "float16", 0},      {"dot", "flat", "int8", 5},
+               {"hamming", "hnsw", "", 0},       {"jaccard", "flat", "", 1}};
+  for (const auto& [metric, index, encoding, best] : kinds) {
+    SCOPED_TRACE(metric);
+    CollectionBuilder builder = client.NewCollection("cpp-" + metric).Dimension(4);
+    builder.Metric(metric).Index(index);
+    const bool bits = encoding.empty();
+    if (!bits) builder.Encoding(encoding);
+    if (index == "ivf") builder.IvfLists(2).IvfProbes(1);
+    const Collection col = builder.Create();
+    std::vector<float> a = {1, 2, 0, 0}, b = {-1, 2, 0, 0};
+    if (bits) a = {1, 1, 0, 0}, b = {1, 1, 1, 0};
+    col.Upsert({.id = "a", .vector = a});
+    col.Upsert({.id = "b", .vector = b});
+    col.Flush();
+
+    const CollectionInfo info = col.Info();
+    EXPECT_EQ(info.metric, metric);
+    EXPECT_EQ(info.index, index);
+    EXPECT_EQ(info.encoding, bits ? "bits" : encoding);
+    EXPECT_EQ(info.ivf_lists, index == "ivf" ? 2u : 0u);
+    EXPECT_EQ(info.ivf_probes, index == "ivf" ? 1u : 0u);
+    EXPECT_TRUE(info.vectors.empty());
+
+    const auto hits = col.Search(a, {.probes = 2});
+    ASSERT_FALSE(hits.empty());
+    EXPECT_EQ(hits[0].id, "a");
+    EXPECT_TRUE(hits[0].scores.empty());
+    // One bit per value is too coarse to check the score.
+    if (encoding != "binary") EXPECT_NEAR(hits[0].score, best, 0.1);
+    EXPECT_EQ(Ids(col.Like("a")), std::vector<std::string>{"b"});
+    EXPECT_EQ(Ids(col.Query(a).Offset(1)), std::vector<std::string>{"b"});
+    col.Drop();
+  }
+}
+
+TEST(CollectionInfoTest, ReadsWhatOtherServersReport) {
+  const auto read = [](const char* text) {
+    return detail::ReadInfo(*detail::JsonParser::Parse(text));
+  };
+  const CollectionInfo old = read(R"({"name":"a","dimension":2,"metric":"l2"})");
+  EXPECT_EQ(old, (CollectionInfo{.name = "a", .dimension = 2, .metric = "l2"}));
+  EXPECT_EQ(old.index, "hnsw");
+  const CollectionInfo odd =
+      read(R"({"name":"b","index":"new","vectors":{"t":{},"u":{"metric":"x"}}})");
+  EXPECT_EQ(odd.index, "new");
+  EXPECT_EQ(odd.encoding, "");
+  EXPECT_EQ(odd.vectors.at("u").metric, "x");
+  EXPECT_EQ(odd.vectors.at("t"), VectorSettings{});
+}
+
+TEST(HitTest, UnpacksIntoIdAndScore) {
+  Hit hit{"a", 0.5, {{"title", 1}}};
+  auto& [id, score] = hit;
+  id = "b";
+  EXPECT_EQ(hit.id, "b");
+  const auto [moved, same] = std::move(hit);
+  EXPECT_EQ(moved, "b");
+  EXPECT_EQ(same, 0.5);
 }
 
 TEST(ClientBuilderTest, ChecksTheUrl) {

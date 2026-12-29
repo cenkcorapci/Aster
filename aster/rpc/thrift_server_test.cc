@@ -585,6 +585,46 @@ TEST(ThriftServer, SearchWithTagsAndEfSearch) {
   th.join();
 }
 
+TEST(ThriftServer, ChecksClientCertificatesAndIgnoresSilentClients) {
+  const std::string tls_dir = TempDir("aster_thrift_rpc_mtls");
+  const auto [cert, key] = WriteSelfSignedCertKey(tls_dir);
+  Catalog::Options opt;
+  opt.data_dir = TempDir("aster_thrift_rpc_mtls_data");
+  auto cat = Catalog::Open(opt);
+  ASSERT_TRUE(cat.ok());
+  for (const bool insecure : {true, false}) {
+    ThriftServer::Options sop;
+    sop.port = 0;
+    sop.tls = true;
+    sop.tls_insecure = insecure;
+    sop.tls_cert_file = cert;
+    sop.tls_key_file = key;
+    sop.tls_ca_file = cert;
+    ThriftServer server(sop, std::make_shared<AsterHandler>(cat.value().get()));
+    ASSERT_TRUE(server.Listen().ok());
+    std::thread th([&] { server.Serve(); });
+    {
+      apache::thrift::transport::TSocket silent("127.0.0.1", server.port());
+      silent.open();
+      for (const bool tls : {true, false}) {
+        const auto create = [&] {
+          ThriftClient client(server.port(), tls, /*tls_insecure=*/true, cert);
+          client->createCollection(std::string(insecure ? "a" : "b") +
+                                   (tls ? "1" : "0"));
+        };
+        if (insecure) {
+          EXPECT_NO_THROW(create());
+        } else {
+          EXPECT_ANY_THROW(create());
+        }
+      }
+    }
+    server.Stop();
+    th.join();
+  }
+  EXPECT_EQ(cat.value()->ListCollections().size(), 2u);
+}
+
 TEST(ThriftServer, ListenRejectsTlsWithoutCert) {
   ThriftServer::Options sop;
   sop.host = "127.0.0.1";

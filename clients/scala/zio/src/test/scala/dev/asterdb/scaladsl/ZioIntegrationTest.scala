@@ -12,10 +12,15 @@ class ZioIntegrationTest {
 
   private def withCollection(name: String)(
       test: (AsterZio.Client, Collection[AsterZio.Result]) => IO[AsterException, Unit]
+  ): Unit = withCollection(_.createCollection(name, 2, Metric.L2), test)
+
+  private def withCollection(
+      create: AsterZio.Client => AsterZio.Result[Collection[AsterZio.Result]],
+      test: (AsterZio.Client, Collection[AsterZio.Result]) => IO[AsterException, Unit]
   ): Unit = {
     val program = for {
       aster <- ZIO.service[AsterZio.Client]
-      _ <- ZIO.acquireReleaseWith(aster.createCollection(name, 2, Metric.L2))(
+      _ <- ZIO.acquireReleaseWith(create(aster))(
         _.drop.orDie
       )(test(aster, _))
     } yield ()
@@ -47,6 +52,38 @@ class ZioIntegrationTest {
       assertTrue(listed.contains(changed))
       assertEquals((100L, 0L), (stats.vectors, stats.bufferedDocuments))
     }
+  }
+
+  @Test def namedVectors(): Unit = {
+    val title = "title" -> Seq(1f, 0f)
+    val image = "image" -> Seq(1f, 0f, 0f)
+    val vectors = Map(
+      "title" -> VectorSettings(2),
+      "image" -> VectorSettings(3, Metric.L2).withIndex(Index.Ivf)
+    )
+    withCollection(
+      _.createCollection("zio-named", vectors),
+      (_, col) =>
+        for {
+          _ <- col.upsertAll(
+            Seq(
+              Document.named("both", title, image),
+              Document.named("title", title),
+              Document.named("far", "title" -> Seq(-1f, 0f), "image" -> Seq(-1f, 0f, 0f))
+            )
+          )
+          stored <- col.get("title")
+          hits <- col.search(Query.named(title, image).weighted("image" -> 2).top(1))
+          like <- col.search(Query.like("both").comparing("image"))
+          changed <- col.configure(Settings().withIvfProbes(5))
+        } yield {
+          assertEquals(Some(Map(title)), stored.map(_.vectors))
+          assertEquals(Seq("both"), hits.map(_.id))
+          assertEquals(Set("title", "image"), hits.head.scores.keySet)
+          assertEquals(Seq("far"), like.map(_.id))
+          assertEquals(Some(5), changed.vectors("image").ivfProbes)
+        }
+    )
   }
 
   @Test def isLazyAndHasTypedErrors(): Unit = withCollection("zio-errors") { (aster, col) =>

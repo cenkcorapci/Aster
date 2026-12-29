@@ -30,12 +30,43 @@ Every operation has an `Async` twin that returns a `CompletableFuture`:
 products.query(vector).topK(5).runAsync().thenAccept(hits -> hits.forEach(System.out::println));
 ```
 
+## More ways to search
+
+```java
+products.like("sku-1").topK(5).run();         // near a stored document
+products.query(vector).offset(10).run();      // next page
+products.query(vector).minScore(0.7).run();   // only good matches
+```
+
+## Several vectors per document
+
+```java
+Collection shop =
+    aster.newCollection("shop")
+        .vector("title", 384)
+        .vector("image", 512, v -> v.metric(Metric.L2).index(Index.IVF).encoding(Encoding.INT8))
+        .create();
+
+shop.upsert(Document.builder("sku-1").vector("title", title).vector("image", image).build());
+
+List<Hit> both = shop.query("title", title).vector("image", image).weight("title", 2).run();
+both.get(0).scores();                         // {title=0.93, image=-0.2}
+
+shop.query("title", title).run();             // only one of them
+shop.like("sku-1").fields("image").run();
+```
+
+`fusion(Fusion.SCORE)` combines the scores themselves instead of the positions.
+
 ## Configure and manage
 
 ```java
 Collection products =
     aster.newCollection("products")
         .dimension(384)
+        .metric(Metric.COSINE)         // L2, DOT, L1, HAMMING, JACCARD
+        .index(Index.HNSW)             // IVF, FLAT
+        .encoding(Encoding.FLOAT32)    // FLOAT16, INT8, BINARY
         .hnswM(32)
         .hnswEfConstruction(200)
         .maxVectors(1_000_000)
@@ -54,7 +85,11 @@ aster.flushAll();
 
 The settings and their limits are in the
 [client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
-Changing a collection needs server 1.6.0 or newer.
+Changing a collection needs server 1.6.0 or newer; indexes, encodings, several vectors,
+`like`, `offset` and `minScore` need 1.7.0.
+
+In a `CollectionInfo`, a metric, index or encoding is `UNKNOWN` if each named vector has its own
+(see `vectors()`), or if this client does not know it.
 
 ## API key and errors
 

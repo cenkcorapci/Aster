@@ -178,7 +178,21 @@ class StubServerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Document.builder("a").build()
         with self.assertRaises(ValueError):
+            Document.builder("a").vector([1]).vector("t", [1]).build()
+        with self.assertRaises(ValueError):
             self.client.new_collection("c").create()
+        with self.assertRaises(ValueError):
+            self.client.new_collection("c").dimension(2).vector("t", dimension=2).create()
+        self.client.new_collection("n").vector("t", dimension=2, hnsw_m=8).create()
+        self.assertEqual(
+            json.loads(_Stub.seen[-1][2]), {"vectors": {"t": {"dimension": 2, "hnsw_m": 8}}}
+        )
+        col.like("a").fields("t").weights({"t": 2}).offset(3).min_score(0.5).run()
+        self.assertEqual(
+            json.loads(_Stub.seen[-1][2]),
+            {"like": "a", "top_k": 10, "fields": ["t"], "weights": {"t": 2.0},
+             "offset": 3, "min_score": 0.5},
+        )
         with self.assertRaises(TypeError):
             col.upsert("a")
 
@@ -429,6 +443,91 @@ class LiveServerTests(unittest.TestCase):
         stats = col.stats()
         self.assertEqual((stats["vectors_estimate"], stats["segment_count"]), (1, 1))
         col.drop()
+
+    def test_named_vectors(self):
+        col = (
+            self.client.new_collection("shop")
+            .vector("title", dimension=2)
+            .vector("image", dimension=3, metric="l2", index="ivf", encoding="int8")
+            .hnsw(ef_search=90)
+            .create()
+        )
+        info = col.info()
+        self.assertEqual(info["dimension"], 5)
+        self.assertEqual(
+            info["vectors"]["image"],
+            {"dimension": 3, "metric": "l2", "encoding": "int8", "index": "ivf"},
+        )
+        self.assertEqual(info["vectors"]["title"]["hnsw_ef_search"], 90)
+        self.assertEqual(
+            col.configure(ivf_probes=5)["vectors"]["image"]["ivf_probes"], 5
+        )
+
+        col.upsert_batch(
+            [
+                Document.builder("both")
+                .vector("title", [1, 0.2])
+                .vector("image", [1, 0, 0.2])
+                .tags("x")
+                .build(),
+                Document("title", vectors={"title": [1, 0]}),
+                {"id": "image", "vectors": {"image": (1, 0, 0)}},
+            ]
+        )
+        col.upsert("far", {"title": [-1, 0], "image": [-1, 0, 0]}, tags=["x"])
+        self.assertEqual(col.get("title").vectors, {"title": [1.0, 0.0]})
+        self.assertEqual(col.get("title").vector, [])
+
+        def ids(query):
+            return [h.id for h in query]
+
+        near = {"title": [1, 0], "image": [1, 0, 0]}
+        for flushed in (False, True):
+            if flushed:
+                col.flush()
+            self.assertEqual(ids(col.query({"title": [1, 0]})), ["title", "both", "far"])
+            hits = col.query(near).run()
+            self.assertEqual(hits[0].id, "both")
+            self.assertEqual(set(hits[0].scores), {"title", "image"})
+            self.assertEqual({h.id: set(h.scores) for h in hits}["title"], {"title"})
+            weighted = col.query(near).weights({"image": 3}).fusion("score")
+            self.assertEqual(ids(weighted), ["both", "image", "far", "title"])
+            self.assertEqual(ids(weighted.offset(1).top_k(1)), ["image"])
+            self.assertEqual(ids(col.like("both").fields("image").probes(9)), ["image", "far"])
+            self.assertEqual(ids(col.like("both").tags("x")), ["far"])
+            self.assertEqual(ids(col.query({"title": [1, 0]}).min_score(0.9)), ["title", "both"])
+        with self.assertRaises(NotFoundError):
+            col.like("nobody").run()
+        with self.assertRaises(AsterError):
+            col.query([1, 0]).run()
+        col.drop()
+
+    def test_metrics_indexes_and_encodings(self):
+        for metric, index, encoding, best in [
+            ("l1", "ivf", "float16", 0),
+            ("dot", "flat", "int8", 5),
+            ("hamming", "hnsw", None, 0),
+            ("jaccard", "flat", None, 1),
+        ]:
+            with self.subTest(metric):
+                builder = self.client.new_collection("kinds").dimension(4).metric(metric)
+                builder.index(index)
+                if encoding:
+                    builder.encoding(encoding)
+                if index == "ivf":
+                    builder.ivf(lists=2, probes=2)
+                col = builder.create()
+                bits = metric in ("hamming", "jaccard")
+                col.upsert("a", [1, 1, 0, 0] if bits else [1, 2, 0, 0])
+                col.upsert("b", [1, 1, 1, 0] if bits else [-1, 2, 0, 0])
+                col.flush()
+                info = col.info()
+                self.assertEqual((info["metric"], info["index"]), (metric, index))
+                self.assertEqual(info["encoding"], encoding or "bits")
+                hits = col.query([1, 1, 0, 0] if bits else [1, 2, 0, 0]).run()
+                self.assertEqual([h.id for h in hits], ["a", "b"])
+                self.assertAlmostEqual(hits[0].score, best, 1)
+                col.drop()
 
     def test_validation_errors(self):
         col = self.client.create_collection("val", 2)

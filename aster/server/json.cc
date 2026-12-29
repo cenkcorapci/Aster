@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <system_error>
 
@@ -72,7 +73,10 @@ size_t SkipValue(std::string_view s, size_t i) {
          !std::isspace(static_cast<unsigned char>(s[i]))) {
     ++i;
   }
-  return i == begin ? std::string_view::npos : i;
+  const std::string_view word = s.substr(begin, i - begin);
+  const bool known = word == "true" || word == "false" || word == "null" ||
+                     ParseNumber(word).has_value();
+  return known ? i : std::string_view::npos;
 }
 
 void AppendUtf8(std::string* out, uint32_t cp) {
@@ -140,6 +144,7 @@ std::string ParseStringBody(std::string_view s, size_t* i) {
             *i += 6;
           }
         }
+        if (cp >= 0xD800 && cp < 0xE000) cp = 0xFFFD;  // half a pair
         AppendUtf8(&out, cp);
         break;
       }
@@ -174,13 +179,15 @@ const char* ParseFloat(const char* p, float* out) {
     mantissa = mantissa * 10 + static_cast<uint64_t>(*s - '0');
     if (mantissa != 0 && ++digits > 19) return slow();
   }
-  if (s == first) return slow();
+  // strtof would take ".5", "1." and "01", which are not JSON either.
+  if (s == first || (*first == '0' && digit(first[1]))) return p;
   if (*s == '.') {
     const char* const fraction = ++s;
     for (; digit(*s); ++s) {
       mantissa = mantissa * 10 + static_cast<uint64_t>(*s - '0');
       if (mantissa != 0 && ++digits > 19) return slow();
     }
+    if (s == fraction) return p;
     exponent = -static_cast<int>(s - fraction);
   }
   if (*s == 'e' || *s == 'E') {
@@ -222,10 +229,69 @@ const char* ParseFloat(const char* p, float* out) {
 
 }  // namespace
 
+namespace {
+
+// Bytes of the UTF-8 character at s[i], 0 if there is none.
+size_t Utf8Length(std::string_view s, size_t i) {
+  const auto byte = [&](size_t k) {
+    return k < s.size() ? static_cast<unsigned char>(s[k]) : 0u;
+  };
+  const auto tail = [&](size_t k) { return (byte(k) & 0xC0) == 0x80; };
+  const unsigned c = byte(i);
+  if (c < 0x80) return 1;
+  if (c >= 0xC2 && c < 0xE0) return tail(i + 1) ? 2 : 0;
+  if (c >= 0xE0 && c < 0xF0) {
+    if (!tail(i + 1) || !tail(i + 2)) return 0;
+    if (c == 0xE0 && byte(i + 1) < 0xA0) return 0;   // could be shorter
+    if (c == 0xED && byte(i + 1) >= 0xA0) return 0;  // half a pair
+    return 3;
+  }
+  if (c >= 0xF0 && c < 0xF5) {
+    if (!tail(i + 1) || !tail(i + 2) || !tail(i + 3)) return 0;
+    if (c == 0xF0 && byte(i + 1) < 0x90) return 0;
+    if (c == 0xF4 && byte(i + 1) >= 0x90) return 0;  // above U+10FFFF
+    return 4;
+  }
+  return 0;
+}
+
+}  // namespace
+
+bool IsUtf8(std::string_view s) {
+  size_t i = 0;
+  while (i < s.size()) {
+    // Requests are nearly all ASCII: eight bytes at a time.
+    uint64_t word;
+    while (i + sizeof(word) <= s.size()) {
+      std::memcpy(&word, s.data() + i, sizeof(word));
+      if ((word & 0x8080808080808080u) != 0) break;
+      i += sizeof(word);
+    }
+    if (i >= s.size()) break;
+    const size_t length = Utf8Length(s, i);
+    if (length == 0) return false;
+    i += length;
+  }
+  return true;
+}
+
 std::string Escape(const std::string& s) {
+  static const char kHex[] = "0123456789abcdef";
   std::string out;
   out.reserve(s.size() + 8);
-  for (char c : s) {
+  for (size_t i = 0; i < s.size();) {
+    const char c = s[i];
+    const size_t length = Utf8Length(s, i);
+    if (length > 1) {
+      out.append(s, i, length);
+      i += length;
+      continue;
+    }
+    ++i;
+    if (length == 0) {
+      out += "\xEF\xBF\xBD";
+      continue;
+    }
     switch (c) {
       case '"':
         out += "\\\"";
@@ -244,7 +310,6 @@ std::string Escape(const std::string& s) {
         break;
       default:
         if (static_cast<unsigned char>(c) < 0x20) {
-          static const char kHex[] = "0123456789abcdef";
           out += "\\u00";
           out += kHex[(static_cast<unsigned char>(c) >> 4) & 0xF];
           out += kHex[static_cast<unsigned char>(c) & 0xF];
@@ -274,7 +339,7 @@ Object::Object(std::string_view s) {
     size_t i = SkipWs(s, 0);
     if (i >= s.size() || s[i] != '{') return false;
     i = SkipWs(s, i + 1);
-    if (i < s.size() && s[i] == '}') return true;
+    if (i < s.size() && s[i] == '}') return SkipWs(s, i + 1) == s.size();
     while (i < s.size() && s[i] == '"') {
       size_t end = i + 1;
       std::string key = ParseStringBody(s, &end);
@@ -285,7 +350,7 @@ Object::Object(std::string_view s) {
       if (after == std::string_view::npos || after > s.size()) return false;
       members_.emplace_back(std::move(key), s.substr(i, after - i));
       i = SkipWs(s, after);
-      if (i < s.size() && s[i] == '}') return true;
+      if (i < s.size() && s[i] == '}') return SkipWs(s, i + 1) == s.size();
       if (i >= s.size() || s[i] != ',') return false;
       i = SkipWs(s, i + 1);
     }
@@ -384,6 +449,15 @@ std::optional<double> ParseNumber(std::string_view text) {
   // strtod also reads "nan", "inf" and hexadecimal, which are not JSON.
   if (text.empty() ||
       text.find_first_not_of("0123456789+-.eE") != std::string_view::npos) {
+    return std::nullopt;
+  }
+  const auto digit = [&](size_t i) {
+    return i < text.size() && text[i] >= '0' && text[i] <= '9';
+  };
+  const size_t first = text[0] == '-' ? 1 : 0;
+  const size_t point = text.find('.');
+  if (!digit(first) || (text[first] == '0' && digit(first + 1)) ||
+      (point != std::string_view::npos && !digit(point + 1))) {
     return std::nullopt;
   }
   char* end = nullptr;

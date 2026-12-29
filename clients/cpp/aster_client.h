@@ -34,10 +34,12 @@
 #include <charconv>
 #include <clocale>
 #include <cmath>
+#include <concepts>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -45,6 +47,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -81,12 +84,16 @@ struct ClientOptions {
 
 class DocumentBuilder;
 
+using NamedVectors = std::map<std::string, std::vector<float>>;
+
+// A stored vector, or several named ones in `vectors`.
 struct Document {
   std::string id;
-  std::vector<float> vector;
+  std::vector<float> vector;  // empty if the document has named vectors
   std::vector<std::string> tags;
   int64_t timestamp = 0;  // microseconds, newest wins; 0 = now
   std::string metadata;
+  NamedVectors vectors = {};
 
   static DocumentBuilder Builder(std::string id);
 };
@@ -96,6 +103,11 @@ class DocumentBuilder {
   explicit DocumentBuilder(std::string id) { doc_.id = std::move(id); }
   DocumentBuilder& Vector(std::vector<float> values) {
     doc_.vector = std::move(values);
+    return *this;
+  }
+  // Adds a named vector, for a collection that has them.
+  DocumentBuilder& Vector(std::string name, std::vector<float> values) {
+    doc_.vectors.insert_or_assign(std::move(name), std::move(values));
     return *this;
   }
   // Adds a tag.
@@ -126,19 +138,52 @@ struct SearchOptions {
   uint32_t top_k = 10;
   uint32_t ef_search = 0;  // 0 = collection default
   std::vector<std::string> tags;
+  uint32_t offset = 0;                   // how many of the best to leave out
+  std::optional<double> min_score = {};  // leaves out hits that score lower
+  uint32_t probes = 0;                   // of an "ivf" index; 0 = collection default
 };
 
 struct Hit {
   std::string id;
   double score = 0.0;  // higher is better for every metric
+  // The score in each searched named vector that the document has.
+  std::map<std::string, double> scores = {};
+};
+
+// For `auto& [id, score] = hit`, which leaves out `scores`.
+template <size_t I, typename H>
+  requires std::same_as<std::remove_cvref_t<H>, Hit>
+auto&& get(H&& hit) {
+  if constexpr (I == 0) {
+    return std::forward<H>(hit).id;
+  } else {
+    return std::forward<H>(hit).score;
+  }
+}
+
+// A named vector of a collection. When creating one, empty and 0 stand for the
+// default. In CollectionInfo, 0 is a setting that its index does not have, or
+// that is left to the server.
+struct VectorSettings {
+  uint32_t dimension = 0;
+  std::string metric = {};
+  std::string index = {};
+  std::string encoding = {};
+  uint32_t hnsw_m = 0;
+  uint32_t hnsw_ef_construction = 0;
+  uint32_t hnsw_ef_search = 0;
+  uint32_t ivf_lists = 0;
+  uint32_t ivf_probes = 0;
+
+  bool operator==(const VectorSettings&) const = default;
 };
 
 // The configuration of a collection. A limit of 0 means unlimited. Aster Cloud
 // and servers before 1.6.0 do not report the settings, which are then 0.
 struct CollectionInfo {
   std::string name;
-  uint32_t dimension = 0;
-  std::string metric;
+  uint32_t dimension = 0;  // the sum of all named vectors
+  std::string metric;      // empty with named vectors, like index and encoding
   uint32_t hnsw_m = 0;
   uint32_t hnsw_ef_construction = 0;
   uint32_t hnsw_ef_search = 0;  // of searches that give none
@@ -146,6 +191,12 @@ struct CollectionInfo {
   int64_t memory_budget_bytes = 0;  // for writes that are not on disk yet
   int64_t max_qps = 0;              // searches per second
   int64_t storage_quota_bytes = 0;  // count x dimension x 4 bytes
+  // Servers before 1.7.0 have only these two, and do not report them.
+  std::string index = "hnsw";
+  std::string encoding = "float32";
+  uint32_t ivf_lists = 0;   // 0 = left to the server
+  uint32_t ivf_probes = 0;  // of searches that give none; 0 = left to the server
+  std::map<std::string, VectorSettings> vectors = {};
 
   bool operator==(const CollectionInfo&) const = default;
 };
@@ -191,18 +242,58 @@ inline void AppendString(std::string& out, std::string_view s) {
   out += '"';
 }
 
+inline void AppendNumber(std::string& out, double value, int digits, const char* what) {
+  if (!std::isfinite(value)) throw Error(0, std::string(what) + " contains NaN or infinity");
+  char buf[32];
+  int n = std::snprintf(buf, sizeof(buf), "%.*g", digits, value);
+  // Some locales write a decimal comma.
+  std::replace(buf, buf + n, ',', '.');
+  out.append(buf, static_cast<size_t>(n));
+}
+
 inline void AppendVector(std::string& out, std::span<const float> vector) {
   out += '[';
   for (const float v : vector) {
-    if (!std::isfinite(v)) throw Error(0, "vector contains NaN or infinity");
     if (out.back() != '[') out += ',';
-    char buf[32];  // nine digits identify every float
-    int n = std::snprintf(buf, sizeof(buf), "%.9g", static_cast<double>(v));
-    // Some locales write a decimal comma.
-    std::replace(buf, buf + n, ',', '.');
-    out.append(buf, static_cast<size_t>(n));
+    AppendNumber(out, static_cast<double>(v), 9, "vector");  // nine digits identify every float
   }
   out += ']';
+}
+
+// An object; `append` writes a value.
+template <typename T, typename F>
+void AppendMembers(std::string& out, const std::map<std::string, T>& members, F append) {
+  out += '{';
+  for (const auto& [name, value] : members) {
+    if (out.back() != '{') out += ',';
+    AppendString(out, name);
+    out += ':';
+    append(out, value);
+  }
+  out += '}';
+}
+
+inline void AppendVectors(std::string& out, const NamedVectors& vectors) {
+  AppendMembers(out, vectors, [](std::string& o, const auto& v) { AppendVector(o, v); });
+}
+
+inline void AppendSettings(std::string& out, const VectorSettings& settings) {
+  out += "{\"dimension\":" + std::to_string(settings.dimension);
+  for (const auto& [key, name] : {std::pair("metric", &settings.metric),
+                                  {"index", &settings.index},
+                                  {"encoding", &settings.encoding}}) {
+    if (name->empty()) continue;
+    out += std::string(",\"") + key + "\":";
+    AppendString(out, *name);
+  }
+  for (const auto& [key, value] : {std::pair("hnsw_m", settings.hnsw_m),
+                                   {"hnsw_ef_construction", settings.hnsw_ef_construction},
+                                   {"hnsw_ef_search", settings.hnsw_ef_search},
+                                   {"ivf_lists", settings.ivf_lists},
+                                   {"ivf_probes", settings.ivf_probes}}) {
+    if (value != 0) out += std::string(",\"") + key + "\":" + std::to_string(value);
+  }
+  out += '}';
 }
 
 inline void AppendTags(std::string& out, const std::vector<std::string>& tags) {
@@ -217,8 +308,15 @@ inline void AppendTags(std::string& out, const std::vector<std::string>& tags) {
 inline void AppendDocument(std::string& out, const Document& d) {
   out += "{\"id\":";
   AppendString(out, d.id);
-  out += ",\"vector\":";
-  AppendVector(out, d.vector);
+  // The server refuses a document with both.
+  if (!d.vector.empty() || d.vectors.empty()) {
+    out += ",\"vector\":";
+    AppendVector(out, d.vector);
+  }
+  if (!d.vectors.empty()) {
+    out += ",\"vectors\":";
+    AppendVectors(out, d.vectors);
+  }
   out += ",\"tags\":";
   AppendTags(out, d.tags);
   if (d.timestamp != 0) out += ",\"timestamp\":" + std::to_string(d.timestamp);
@@ -263,6 +361,22 @@ struct Json {
     int64_t v = 0;
     std::from_chars(text.data(), text.data() + text.size(), v);
     return v;
+  }
+  // The numbers of an array.
+  std::vector<float> Floats() const {
+    std::vector<float> out;
+    out.reserve(items.size());
+    for (const Json& x : items) out.push_back(static_cast<float>(x.Number()));
+    return out;
+  }
+  // The members of an object member, or nothing if there is none.
+  template <typename F>
+  auto Map(std::string_view key, F read) const {
+    std::map<std::string, std::invoke_result_t<F, const Json&>> out;
+    if (const Json* v = Find(key); v != nullptr) {
+      for (size_t i = 0; i < v->keys.size(); ++i) out.emplace(v->keys[i], read(v->items[i]));
+    }
+    return out;
   }
 };
 
@@ -748,18 +862,38 @@ class Transport {
   std::vector<std::unique_ptr<Connection>> idle_;
 };
 
+// The part that a collection and a named vector have in common.
+template <typename T>
+void ReadSettings(const Json& json, T& out) {
+  const auto number = [&](const char* key) { return static_cast<uint32_t>(json.Integer(key)); };
+  out.dimension = number("dimension");
+  out.metric = json.String("metric");
+  out.hnsw_m = number("hnsw_m");
+  out.hnsw_ef_construction = number("hnsw_ef_construction");
+  out.hnsw_ef_search = number("hnsw_ef_search");
+  out.ivf_lists = number("ivf_lists");
+  out.ivf_probes = number("ivf_probes");
+}
+
 inline CollectionInfo ReadInfo(const Json& json) {
   CollectionInfo info;
   info.name = json.String("name");
-  info.dimension = static_cast<uint32_t>(json.Integer("dimension"));
-  info.metric = json.String("metric");
-  info.hnsw_m = static_cast<uint32_t>(json.Integer("hnsw_m"));
-  info.hnsw_ef_construction = static_cast<uint32_t>(json.Integer("hnsw_ef_construction"));
-  info.hnsw_ef_search = static_cast<uint32_t>(json.Integer("hnsw_ef_search"));
+  ReadSettings(json, info);
   info.max_vectors = json.Integer("max_vectors");
   info.memory_budget_bytes = json.Integer("memory_budget_bytes");
   info.max_qps = json.Integer("max_qps");
   info.storage_quota_bytes = json.Integer("storage_quota_bytes");
+  info.vectors = json.Map("vectors", [](const Json& v) {
+    VectorSettings settings;
+    ReadSettings(v, settings);
+    settings.index = v.String("index");
+    settings.encoding = v.String("encoding");
+    return settings;
+  });
+  if (!info.vectors.empty() || json.Find("index") != nullptr) {
+    info.index = json.String("index");
+    info.encoding = json.String("encoding");
+  }
   return info;
 }
 
@@ -771,6 +905,8 @@ class SettingsBuilder {
  public:
   // EfSearch of searches that give none. Default 64.
   T& HnswEfSearch(uint32_t ef) { return Set("hnsw_ef_search", ef); }
+  // Probes of searches that give none. Default a tenth of the lists, at least 8.
+  T& IvfProbes(uint32_t lists) { return Set("ivf_probes", lists); }
   // Most documents the collection may hold.
   T& MaxVectors(int64_t count) { return Set("max_vectors", count); }
   // Most memory for writes that are not on disk yet.
@@ -840,7 +976,6 @@ class Collection {
   }
 
   std::optional<Document> Get(const std::string& id) const {
-    using Kind = detail::Json::Kind;
     detail::Json json;
     try {
       json = transport_->Call("GET", Doc(id));
@@ -851,10 +986,8 @@ class Collection {
     Document d;
     d.id = json.String("id");
     d.metadata = json.String("metadata");
-    if (const auto* v = json.Find("vector"); v != nullptr && v->kind == Kind::kArray) {
-      d.vector.reserve(v->items.size());
-      for (const auto& x : v->items) d.vector.push_back(static_cast<float>(x.Number()));
-    }
+    if (const auto* v = json.Find("vector"); v != nullptr) d.vector = v->Floats();
+    d.vectors = json.Map("vectors", [](const detail::Json& v) { return v.Floats(); });
     if (const auto* v = json.Find("tags"); v != nullptr) {
       for (const auto& x : v->items) d.tags.push_back(x.text);
     }
@@ -872,27 +1005,18 @@ class Collection {
 
   // Starts a search: Query(vector).TopK(5).Run().
   client::Query Query(std::vector<float> vector) const;
+  // Starts a search in a named vector (server 1.7.0 or newer). Add others to find
+  // what is near in all of them: Query("title", t).Vector("image", i).Run().
+  client::Query Query(std::string name, std::vector<float> vector) const;
+  // Starts a search for documents near a stored one, which is not among the hits
+  // (server 1.7.0 or newer). Fails with status 404 if there is no such document.
+  client::Query Like(std::string id) const;
 
   // Query in one call: the nearest documents, best first.
   std::vector<Hit> Search(std::span<const float> vector, const SearchOptions& options = {}) const {
     std::string body = "{\"vector\":";
     detail::AppendVector(body, vector);
-    body += ",\"top_k\":" + std::to_string(options.top_k);
-    if (options.ef_search != 0) body += ",\"ef_search\":" + std::to_string(options.ef_search);
-    if (!options.tags.empty()) {
-      body += ",\"tags\":";
-      detail::AppendTags(body, options.tags);
-    }
-    const detail::Json answer = transport_->Call("POST", path_ + "/search", body + '}');
-    const detail::Json* found = answer.Find("hits");
-    if (found == nullptr) throw Error(0, "unexpected answer to a search");
-    std::vector<Hit> hits;
-    hits.reserve(found->items.size());
-    for (const detail::Json& hit : found->items) {
-      const detail::Json* score = hit.Find("score");
-      hits.push_back({hit.String("id"), score != nullptr ? score->Number() : 0.0});
-    }
-    return hits;
+    return Find(std::move(body), options);
   }
 
   // Seals recent writes and waits for their index.
@@ -939,11 +1063,39 @@ class Collection {
   friend class Client;
   friend class CollectionBuilder;
   friend class Configuration;
+  friend class client::Query;
   Collection(std::shared_ptr<detail::Transport> transport, const std::string& name)
       : transport_(std::move(transport)), path_("/v1/collections/" + detail::EscapePath(name)) {}
 
   std::string Doc(const std::string& id) const {
     return path_ + "/docs/" + detail::EscapePath(id);
+  }
+
+  // `body` has what to search for, and the options are still to come.
+  std::vector<Hit> Find(std::string body, const SearchOptions& options) const {
+    body += ",\"top_k\":" + std::to_string(options.top_k);
+    if (options.offset != 0) body += ",\"offset\":" + std::to_string(options.offset);
+    if (options.ef_search != 0) body += ",\"ef_search\":" + std::to_string(options.ef_search);
+    if (options.probes != 0) body += ",\"probes\":" + std::to_string(options.probes);
+    if (options.min_score) {
+      body += ",\"min_score\":";
+      detail::AppendNumber(body, *options.min_score, 17, "min_score");
+    }
+    if (!options.tags.empty()) {
+      body += ",\"tags\":";
+      detail::AppendTags(body, options.tags);
+    }
+    const detail::Json answer = transport_->Call("POST", path_ + "/search", body + '}');
+    const detail::Json* found = answer.Find("hits");
+    if (found == nullptr) throw Error(0, "unexpected answer to a search");
+    std::vector<Hit> hits;
+    hits.reserve(found->items.size());
+    for (const detail::Json& hit : found->items) {
+      const detail::Json* score = hit.Find("score");
+      hits.push_back({hit.String("id"), score != nullptr ? score->Number() : 0.0,
+                      hit.Map("scores", [](const detail::Json& v) { return v.Number(); })});
+    }
+    return hits;
   }
 
   std::shared_ptr<detail::Transport> transport_;
@@ -961,9 +1113,24 @@ class Query {
     options_.top_k = count;
     return *this;
   }
+  // Leaves out this many of the best, to get the next page.
+  Query& Offset(uint32_t count) {
+    options_.offset = count;
+    return *this;
+  }
+  // Only documents that score at least this much.
+  Query& MinScore(double score) {
+    options_.min_score = score;
+    return *this;
+  }
   // Higher finds more of the true neighbours and takes longer.
   Query& EfSearch(uint32_t ef) {
     options_.ef_search = ef;
+    return *this;
+  }
+  // Same as EfSearch for an "ivf" index: how many lists to read.
+  Query& Probes(uint32_t lists) {
+    options_.probes = lists;
     return *this;
   }
   // Only documents with this tag, and all others given.
@@ -972,20 +1139,96 @@ class Query {
     return *this;
   }
 
+  // Adds a named vector to search for.
+  Query& Vector(std::string name, std::vector<float> values) {
+    vectors_.insert_or_assign(std::move(name), std::move(values));
+    return *this;
+  }
+  // After Like: compares only this named vector, and all others given. Default
+  // all that the document has.
+  Query& Field(std::string name) {
+    fields_.push_back(std::move(name));
+    return *this;
+  }
+  // How much a named vector counts. Default 1.
+  Query& Weight(std::string name, double weight) {
+    weights_.insert_or_assign(std::move(name), weight);
+    return *this;
+  }
+  // How the scores in several named vectors become one: "rank" (default, by the
+  // position in each) or "score" (by their weighted mean).
+  Query& Fusion(std::string method) {
+    fusion_ = std::move(method);
+    return *this;
+  }
+
   // The nearest documents, best first.
-  std::vector<Hit> Run() const { return collection_.Search(vector_, options_); }
+  std::vector<Hit> Run() const {
+    std::string body = "{";
+    const auto member = [&body](std::string_view key) {
+      if (body.size() > 1) body += ',';
+      detail::AppendString(body, key);
+      body += ':';
+    };
+    if (vector_) {
+      member("vector");
+      detail::AppendVector(body, *vector_);
+    }
+    if (!vectors_.empty()) {
+      member("vectors");
+      detail::AppendVectors(body, vectors_);
+    }
+    if (like_) {
+      member("like");
+      detail::AppendString(body, *like_);
+    }
+    if (!fields_.empty()) {
+      member("fields");
+      detail::AppendTags(body, fields_);
+    }
+    if (!weights_.empty()) {
+      member("weights");
+      detail::AppendMembers(body, weights_, [](std::string& out, double weight) {
+        detail::AppendNumber(out, weight, 17, "weight");
+      });
+    }
+    if (!fusion_.empty()) {
+      member("fusion");
+      detail::AppendString(body, fusion_);
+    }
+    return collection_.Find(std::move(body), options_);
+  }
   std::future<std::vector<Hit>> RunAsync() const {
     return detail::Async([self = *this] { return self.Run(); });
   }
 
  private:
+  friend class Collection;
+  explicit Query(Collection collection) : collection_(std::move(collection)) {}
+
   Collection collection_;
-  std::vector<float> vector_;
+  // What to search for: one of these three.
+  std::optional<std::vector<float>> vector_;
+  NamedVectors vectors_;
+  std::optional<std::string> like_;
+  std::vector<std::string> fields_;
+  std::map<std::string, double> weights_;
+  std::string fusion_;
   SearchOptions options_;
 };
 
 inline Query Collection::Query(std::vector<float> vector) const {
   return client::Query(*this, std::move(vector));
+}
+inline Query Collection::Query(std::string name, std::vector<float> vector) const {
+  client::Query query(*this);
+  query.Vector(std::move(name), std::move(vector));
+  return query;
+}
+inline Query Collection::Like(std::string id) const {
+  client::Query query(*this);
+  query.like_ = std::move(id);
+  return query;
 }
 
 // Changes to a running collection, from Collection::Configure.
@@ -1015,9 +1258,30 @@ class CollectionBuilder : public detail::SettingsBuilder<CollectionBuilder> {
     dimension_ = dimension;
     return *this;
   }
-  // "cosine" (default), "l2" or "dot".
+  // "cosine" (default), "l2", "dot" or "l1", or for vectors of only 0 and 1
+  // "hamming" or "jaccard".
   CollectionBuilder& Metric(std::string metric) {
     metric_ = std::move(metric);
+    return *this;
+  }
+  // "hnsw" (default, fastest), "ivf" (least memory, quick to build) or "flat"
+  // (exact, reads every vector).
+  CollectionBuilder& Index(std::string index) {
+    index_ = std::move(index);
+    return *this;
+  }
+  // How vectors are stored: "float32" (default, exact), "float16", "int8" or
+  // "binary", each smaller and less precise.
+  CollectionBuilder& Encoding(std::string encoding) {
+    encoding_ = std::move(encoding);
+    return *this;
+  }
+  // Adds a named vector that documents can have, instead of Dimension, Metric,
+  // Index and Encoding (server 1.7.0 or newer):
+  // Vector("image", {.dimension = 512, .metric = "l2", .index = "ivf"}). Its HNSW
+  // and IVF settings default to those of the collection.
+  CollectionBuilder& Vector(std::string name, VectorSettings settings) {
+    vectors_.insert_or_assign(std::move(name), std::move(settings));
     return *this;
   }
   // Links per node of the search graph. Default 16. Fixed once the collection
@@ -1026,10 +1290,26 @@ class CollectionBuilder : public detail::SettingsBuilder<CollectionBuilder> {
   // Effort of building the search graph. Default 128. Fixed once the collection
   // exists.
   CollectionBuilder& HnswEfConstruction(uint32_t ef) { return Set("hnsw_ef_construction", ef); }
+  // Groups that an "ivf" index has per segment. Default the square root of the
+  // number of vectors. Fixed once the collection exists.
+  CollectionBuilder& IvfLists(uint32_t lists) { return Set("ivf_lists", lists); }
   // Creates the collection, or returns the existing one of that name unchanged.
   Collection Create() const {
-    std::string body = "{\"dimension\":" + std::to_string(dimension_) + ",\"metric\":";
-    detail::AppendString(body, metric_);
+    std::string body;
+    if (vectors_.empty()) {
+      body = "{\"dimension\":" + std::to_string(dimension_.value_or(0));
+    } else {
+      body = "{\"vectors\":";
+      detail::AppendMembers(body, vectors_, detail::AppendSettings);
+      if (dimension_) body += ",\"dimension\":" + std::to_string(*dimension_);
+    }
+    const std::string metric = metric_.value_or(vectors_.empty() ? "cosine" : "");
+    for (const auto& [key, name] :
+         {std::pair("metric", &metric), {"index", &index_}, {"encoding", &encoding_}}) {
+      if (name->empty()) continue;
+      body += std::string(",\"") + key + "\":";
+      detail::AppendString(body, *name);
+    }
     if (const std::string settings = Settings(); !settings.empty()) body += ',' + settings;
     collection_.transport_->Call("PUT", collection_.path_, body + '}');
     return collection_;
@@ -1043,8 +1323,11 @@ class CollectionBuilder : public detail::SettingsBuilder<CollectionBuilder> {
   explicit CollectionBuilder(Collection collection) : collection_(std::move(collection)) {}
 
   Collection collection_;
-  uint32_t dimension_ = 0;
-  std::string metric_ = "cosine";
+  std::optional<uint32_t> dimension_;
+  std::optional<std::string> metric_;
+  std::string index_;
+  std::string encoding_;
+  std::map<std::string, VectorSettings> vectors_;
 };
 
 class ClientBuilder;
@@ -1157,3 +1440,14 @@ class ClientBuilder {
 inline ClientBuilder Client::Builder() { return {}; }
 
 }  // namespace aster::client
+
+template <>
+struct std::tuple_size<aster::client::Hit> : std::integral_constant<size_t, 2> {};
+template <>
+struct std::tuple_element<0, aster::client::Hit> {
+  using type = std::string;
+};
+template <>
+struct std::tuple_element<1, aster::client::Hit> {
+  using type = double;
+};

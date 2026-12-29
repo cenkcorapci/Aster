@@ -124,6 +124,127 @@ class IntegrationTest {
     }
 
     @Test
+    fun pagesAndSimilarDocuments() = withCollection("kotlin-pages") { col ->
+        col.upsertAll(List(4) { document("d$it", floatArrayOf(it.toFloat(), 0f)) })
+        val origin = floatArrayOf(0f, 0f)
+        assertEquals(
+            listOf("d1", "d2"), col.search(origin) { offset = 1; topK = 2 }.map { it.id })
+        assertEquals(listOf("d0", "d1"), col.search(origin) { minScore = -1.5 }.map { it.id })
+        assertEquals(listOf("d1", "d2", "d3"), col.searchLike("d0").map { it.id })
+        assertEquals(emptyMap<String, Double>(), col.searchLike("d0").first().scores)
+        assertStatus(404) { col.searchLike("nobody") }
+    }
+
+    @Test
+    fun namedVectors() = runBlocking {
+        val col =
+            aster.createCollection("kotlin-named") {
+                vector("title", dimension = 2)
+                vector("image", dimension = 3, metric = Metric.L2) {
+                    index = Index.IVF
+                    encoding = Encoding.INT8
+                    ivfLists = 4
+                    ivfProbes = 2
+                }
+                vector("graph", dimension = 1) {
+                    hnswM = 8
+                    hnswEfConstruction = 50
+                    hnswEfSearch = 70
+                }
+                hnswM = 20
+            }
+        try {
+            val info = col.info()
+            assertEquals(6 to Metric.UNKNOWN, info.dimension to info.metric)
+            val expected =
+                mapOf(
+                    "title" to
+                        VectorInfo(
+                            2, Metric.COSINE, Index.HNSW, Encoding.FLOAT32, 20, 128, 64, 0, 0),
+                    "image" to
+                        VectorInfo(3, Metric.L2, Index.IVF, Encoding.INT8, 0, 0, 0, 4, 2),
+                    "graph" to
+                        VectorInfo(
+                            1, Metric.COSINE, Index.HNSW, Encoding.FLOAT32, 8, 50, 70, 0, 0),
+                )
+            assertEquals(expected, info.vectors)
+            assertTrue(info in aster.listCollections())
+            assertEquals(5, col.configure { ivfProbes = 5 }.vectors["image"]?.ivfProbes)
+
+            val near = mapOf("title" to floatArrayOf(1f, 0f), "image" to floatArrayOf(1f, 0f, 0f))
+            val title = document("title", near - "image") { timestamp = 7 }
+            col.upsertAll(listOf(title, document("image", near - "title")))
+            col.upsert(
+                "both",
+                mapOf("title" to floatArrayOf(1f, 0.2f), "image" to floatArrayOf(1f, 0f, 0.2f)),
+            ) {
+                tag("x")
+            }
+            col.upsert(
+                "far", mapOf("title" to floatArrayOf(-1f, 0f), "image" to floatArrayOf(-1f, 0f, 0f)))
+            assertEquals(title, col.get("title"))
+
+            assertEquals(
+                listOf("title", "both", "far"), col.search(near - "image").map { it.id })
+            val best = col.search(near).first()
+            assertEquals("both" to setOf("title", "image"), best.id to best.scores.keys)
+            val weighted =
+                col.search(near) {
+                    weight("image", 3.0)
+                    fusion = Fusion.SCORE
+                }
+            assertEquals(listOf("both", "image", "far", "title"), weighted.map { it.id })
+            val like =
+                col.searchLike("both") {
+                    fields("image")
+                    probes = 9
+                }
+            assertEquals(listOf("image", "far"), like.map { it.id })
+            assertStatus(400) { col.search(floatArrayOf(1f, 0f)) }
+        } finally {
+            col.drop()
+        }
+    }
+
+    @Test
+    fun metricsIndexesAndEncodings() = runBlocking {
+        val col =
+            aster.createCollection("kotlin-ivf", dimension = 2, metric = Metric.L1) {
+                index = Index.IVF
+                encoding = Encoding.FLOAT16
+                ivfLists = 2
+                ivfProbes = 1
+            }
+        try {
+            col.upsert("a", floatArrayOf(1f, 2f))
+            val info = col.info()
+            assertEquals(
+                listOf(Metric.L1, Index.IVF, Encoding.FLOAT16, 2, 1),
+                listOf(info.metric, info.index, info.encoding, info.ivfLists, info.ivfProbes))
+            assertEquals(2, col.configure { ivfProbes = 2 }.ivfProbes)
+            assertEquals(-1.0, col.search(floatArrayOf(1f, 1f)).single().score)
+        } finally {
+            col.drop()
+        }
+        for (metric in listOf(Metric.HAMMING, Metric.JACCARD)) {
+            val bits =
+                aster.createCollection("kotlin-bits", dimension = 2, metric = metric) {
+                    index = Index.FLAT
+                }
+            try {
+                bits.upsert("a", floatArrayOf(1f, 0f))
+                val info = bits.info()
+                assertEquals(
+                    listOf(metric, Index.FLAT, Encoding.BITS),
+                    listOf(info.metric, info.index, info.encoding))
+                assertEquals("a", bits.search(floatArrayOf(1f, 1f)).single().id)
+            } finally {
+                bits.drop()
+            }
+        }
+    }
+
+    @Test
     fun errors() = withCollection("kotlin-errors") { col ->
         assertStatus(400) { col.upsert("bad", floatArrayOf(1f)) }
         assertStatus(404) { aster.collection("kotlin-none").search(floatArrayOf(1f)) }

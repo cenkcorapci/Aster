@@ -9,6 +9,8 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <thread>
+#include <chrono>
 #include <vector>
 
 #include "aster/server/catalog.h"
@@ -323,6 +325,135 @@ TEST_F(VectorsHttp, CatalogFile) {
     std::ofstream(dir_ + "/CATALOG", std::ios::trunc) << bad << "\n";
     EXPECT_FALSE(Catalog::Open(options).ok()) << bad;
   }
+}
+
+// Releases before 1.7.0 must refuse settings they would lose.
+TEST_F(VectorsHttp, CatalogFileWithNewSettings) {
+  Ok("PUT", "c", R"({"dimension":8,"index":"flat","encoding":"int8"})");
+  std::string line;
+  std::getline(std::ifstream(dir_ + "/CATALOG"), line);
+  EXPECT_TRUE(line.starts_with("c\t8\text:cosine\t")) << line;
+  Restart();
+  const HttpResponse info = Call("GET", "c");
+  EXPECT_EQ(json::GetString(info.body, "encoding"), "int8");
+  EXPECT_EQ(json::GetString(info.body, "index"), "flat");
+}
+
+TEST_F(VectorsHttp, OwnSettingsWinOnCreate) {
+  Ok("PUT", "c", R"({"hnsw_ef_search":90,"ivf_probes":7,"vectors":{
+     "a":{"dimension":2,"hnsw_ef_search":70},"b":{"dimension":2},
+     "i":{"dimension":2,"index":"ivf","ivf_probes":3}}})");
+  const auto setting = [&](const char* vector, const char* key) {
+    const std::string body = Call("GET", "c").body;
+    return *json::Object(body).GetObject("vectors")->GetObject(vector)
+                ->GetNumber(key);
+  };
+  EXPECT_EQ(setting("a", "hnsw_ef_search"), 70);
+  EXPECT_EQ(setting("b", "hnsw_ef_search"), 90);
+  EXPECT_EQ(setting("i", "ivf_probes"), 3);
+  Ok("PATCH", "c", R"({"hnsw_ef_search":50})");
+  EXPECT_EQ(setting("a", "hnsw_ef_search"), 50);
+}
+
+TEST_F(VectorsHttp, RacingCreatesLeaveACollection) {
+  for (int round = 0; round < 25; ++round) {
+    const std::string name = "r" + std::to_string(round);
+    std::vector<std::thread> clients;
+    for (int i = 0; i < 6; ++i) {
+      clients.emplace_back([&] {
+        EXPECT_LT(Call("PUT", name, R"({"dimension":2})").status, 300);
+      });
+    }
+    for (std::thread& t : clients) t.join();
+    ASSERT_EQ(Call("GET", name).status, 200) << name;
+  }
+}
+
+TEST_F(VectorsHttp, InterruptedDropsFinishOnRestart) {
+  Ok("PUT", "gone", R"({"dimension":2})");
+  Ok("PUT", "gone/docs/secret", R"({"vector":[1,0]})");
+  Ok("POST", "gone/flush");
+  Ok("PUT", "kept", R"({"dimension":2})");
+  // As a crash leaves it, before or after the catalog was written.
+  for (const bool listed : {true, false}) {
+    std::ofstream(dir_ + "/gone/DROPPED").flush();
+    if (!listed) {
+      std::filesystem::create_directory(dir_ + "/gone");
+      std::ofstream(dir_ + "/gone/DROPPED").flush();
+    }
+    Restart();
+    EXPECT_EQ(Call("GET", "gone").status, 404);
+    EXPECT_FALSE(std::filesystem::exists(dir_ + "/gone"));
+    EXPECT_EQ(Call("GET", "kept").status, 200);
+  }
+  Ok("PUT", "gone", R"({"dimension":2})");
+  EXPECT_EQ(Hits("gone", R"({"vector":[1,0]})"), "");
+}
+
+TEST_F(VectorsHttp, NamesThatDifferInCaseShareNothing) {
+  Ok("PUT", "Foo", R"({"dimension":2})");
+  Ok("PUT", "Foo/docs/a", R"({"vector":[1,0]})");
+  if (Call("PUT", "foo", R"({"dimension":2})").status < 300) {
+    Ok("DELETE", "foo");  // this file system tells them apart
+  }
+  if (Call("PUT", "catalog", R"({"dimension":2})").status < 300) {
+    Ok("DELETE", "catalog");
+  }
+  Restart();
+  EXPECT_EQ(Hits("Foo", R"({"vector":[1,0]})"), "a");
+}
+
+TEST_F(VectorsHttp, OneProcessPerDataDirectory) {
+  Catalog::Options options;
+  options.data_dir = dir_;
+  EXPECT_FALSE(Catalog::Open(options).ok());
+  Restart();  // free again once closed
+}
+
+TEST_F(VectorsHttp, RefusesManyNamesAtOnce) {
+  Ok("PUT", "c", R"({"dimension":2})");
+  std::string names, list;
+  for (int i = 0; i < 100000; ++i) {
+    const std::string comma = i == 0 ? "" : ",";
+    names += comma + '"' + std::to_string(i) + "\":1";
+    list += comma + '"' + std::to_string(i) + '"';
+  }
+  const auto begin = std::chrono::steady_clock::now();
+  EXPECT_EQ(Call("POST", "c/search",
+                 R"({"like":"x","weights":{)" + names + "}}").status, 400);
+  EXPECT_EQ(Call("POST", "c/search",
+                 R"({"vectors":{)" + names + "}}").status, 400);
+  EXPECT_EQ(Call("POST", "c/search",
+                 R"({"like":"x","fields":[)" + list + "]}").status, 400);
+  EXPECT_EQ(Call("PUT", "d", R"({"vectors":{)" + names + "}}").status, 400);
+  EXPECT_LT(std::chrono::steady_clock::now() - begin, std::chrono::seconds(5));
+}
+
+TEST_F(VectorsHttp, AnswersAreUtf8) {
+  Ok("PUT", "c", R"({"dimension":2})");
+  EXPECT_EQ(Call("PUT", "c/docs/%FF", R"({"vector":[1,0]})").status, 400);
+  EXPECT_EQ(Call("PUT", "c/docs/a", "{\"vector\":[1,0],\"tags\":[\"\xC3\"]}")
+                .status, 400);
+  Ok("PUT", "c/docs/a", R"({"vector":[1,0],"tags":["\ud800","\ud83d\ude00"]})");
+  EXPECT_TRUE(json::IsUtf8(Call("GET", "c/docs/a").body));
+  EXPECT_EQ(json::Escape("a\xFF\xE2\x82" "b\xE2\x82\xAC"),
+            "a\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD" "b\xE2\x82\xAC");
+  for (const char* bad : {"\xC0\x80", "\xE0\x80\x80", "\xED\xA0\x80",
+                          "\xF4\x90\x80\x80", "12345678\x80", "\xF0\x9F\x98"}) {
+    EXPECT_FALSE(json::IsUtf8(bad));
+  }
+  EXPECT_TRUE(json::IsUtf8("12345678 \xF0\x9F\x98\x80 \xC3\xBC"));
+}
+
+TEST_F(VectorsHttp, RefusesMalformedJson) {
+  Ok("PUT", "c", R"({"dimension":2})");
+  for (const char* bad :
+       {R"({"vector":[1,0]} trailing)", R"({"vector":[1,0],"x":bogus})",
+        R"({"vector":[01,1]})",
+        R"({"vector":[1,-.5]})", R"({"vector":[1,2.]})", R"([1])", ""}) {
+    EXPECT_EQ(Call("POST", "c/search", bad).status, 400) << bad;
+  }
+  Ok("POST", "c/search", " {\"vector\":[-0.5,1E2],\"x\":[null,true]} \n");
 }
 
 TEST(JsonObject, ReadsOnlyItsOwnMembers) {

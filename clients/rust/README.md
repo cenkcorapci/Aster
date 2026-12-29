@@ -35,13 +35,51 @@ feature, which does bring in rustls:
 aster-client = { version = "1.6", features = ["tls"] }
 ```
 
+## More ways to search
+
+```rust
+products.like("sku-1").top_k(5).send()?; // near a stored document
+products.search(vector.clone()).offset(10).send()?; // next page
+products.search(vector).min_score(0.7).send()?; // only good matches
+```
+
+## Several vectors per document
+
+```rust
+use aster_client::{Encoding, Index, VectorConfig};
+
+let pictures = VectorConfig::new(512).metric(Metric::L2).index(Index::Ivf).encoding(Encoding::Int8);
+let shop = aster
+    .create_collection_with_vectors("shop")
+    .vector("title", VectorConfig::new(384))
+    .vector("image", pictures)
+    .send()?;
+
+let lamp = Document::with_vectors("sku-1").vector("title", title.clone());
+shop.upsert(&lamp.vector("image", image.clone())).send()?;
+
+let near = shop.search_in("title", title.clone()).vector("image", image);
+for hit in near.weight("title", 2.0).send()? {
+    println!("{} {} {:?}", hit.id, hit.score, hit.scores); // {"image": -0.2, "title": 0.93}
+}
+
+shop.search_in("title", title).send()?; // only one of them
+shop.like("sku-1").field("image").send()?;
+```
+
 ## Configure and manage
 
 ```rust
-use aster_client::Settings;
+use aster_client::{Encoding, Index, Settings};
 
 let settings = Settings::new().hnsw_m(32).hnsw_ef_construction(200).max_vectors(1_000_000);
-let products = aster.create_collection("products", 384).settings(settings).send()?;
+let products = aster
+    .create_collection("products", 384)
+    .metric(Metric::Cosine) // L2, Dot, L1, Hamming, Jaccard
+    .index(Index::Hnsw) // Ivf, Flat
+    .encoding(Encoding::Float32) // Float16, Int8, Binary
+    .settings(settings)
+    .send()?;
 
 let changes = Settings::new().max_vectors(2_000_000).hnsw_ef_search(128);
 products.configure(changes).send()?; // while it is in use
@@ -57,7 +95,8 @@ aster.flush_all().send()?;
 
 The settings and their limits are in the
 [client tutorial](https://github.com/cenkcorapci/Aster/blob/main/docs/tutorials/client-libraries.md#configuration-and-management).
-Changing a collection needs server 1.6.0 or newer.
+Changing a collection needs server 1.6.0 or newer; indexes, encodings, several vectors,
+`like`, `offset` and `min_score` need 1.7.0.
 
 ## API key and errors
 

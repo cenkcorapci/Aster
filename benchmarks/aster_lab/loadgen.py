@@ -1,10 +1,12 @@
-"""HTTP load generator. Standard library only: runs in a bare python image.
+"""Load generator for HTTP and for Cassandra's CQL protocol. Standard library only: runs in a bare python image.
 
 Usage: python loadgen.py SPEC.json   (writes the summary to SPEC.json.out)
 
 Spec keys:
   host, port     server address
-  requests       file of length-prefixed (u32 little-endian) raw HTTP requests
+  protocol       http (default) or cql: a request is then one or more frames of
+                 the native protocol v4, sent at once and answered in any order
+  requests       file of length-prefixed (u32 little-endian) raw requests
   concurrency    worker processes, one connection each
   mode           once   - send every request exactly once
                  closed - cycle through requests for `seconds`, one in flight
@@ -82,10 +84,54 @@ class Conn:
         return status, body
 
 
+class CqlConn(Conn):
+    STARTUP = (b"\x04\x00\x00\x00\x01\x00\x00\x00\x16"
+               b"\x00\x01\x00\x0bCQL_VERSION\x00\x053.0.0")
+
+    def _read(self, n):
+        while len(self.buf) < n:
+            chunk = self.sock.recv(1 << 20)
+            if not chunk:
+                raise ConnectionError("closed inside a frame")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def _frame(self):
+        head = self._read(9)
+        return head[4], self._read(int.from_bytes(head[5:9], "big"))
+
+    def roundtrip(self, raw):
+        """Returns (status, body of the last answer)."""
+        if self.sock is None:
+            self.sock = socket.create_connection(self.addr, self.timeout)
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.opened += 1
+            self.buf = b""
+            self.sock.sendall(self.STARTUP)
+            opcode, body = self._frame()
+            if opcode != 2:  # READY
+                raise ConnectionError(f"startup refused: {body!r}")
+        frames, pos = 0, 0
+        while pos < len(raw):
+            pos += 9 + int.from_bytes(raw[pos + 5 : pos + 9], "big")
+            frames += 1
+        self.sock.sendall(raw)
+        status, answer = 200, b""
+        for _ in range(frames):
+            opcode, body = self._frame()
+            if opcode == 0:  # ERROR
+                status, answer = 500, body
+            elif status == 200:
+                answer = body
+        return status, answer
+
+
 def worker(idx, spec, requests, barrier, queue):
     n, c = len(requests), spec["concurrency"]
     mode, capture = spec["mode"], spec.get("capture", False)
-    conn = Conn(spec["host"], spec["port"])
+    cql = spec.get("protocol") == "cql"
+    conn = (CqlConn if cql else Conn)(spec["host"], spec["port"])
     lat, errors, bodies = [], 0, {}
     clock = time.perf_counter
 
@@ -104,7 +150,7 @@ def worker(idx, spec, requests, barrier, queue):
             lat.pop()
             bodies.setdefault("error", body[:200].decode("utf-8", "replace"))
         elif capture:
-            bodies[i] = body.decode()
+            bodies[i] = body.decode("latin-1" if cql else "utf-8")
 
     barrier.wait()
     start = clock()

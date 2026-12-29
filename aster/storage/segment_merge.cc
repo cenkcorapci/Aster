@@ -215,6 +215,8 @@ Result<HnswGraph> SegmentMerge::BuildGraph(Range range, const Segment& output,
     ordinals.push_back(row);
     ++survivors[rows_[range.begin + row].input];
   }
+  // Without slots the builder takes every vector of the store as a node.
+  identity = identity && ordinals.size() == vectors->size();
   if (!identity) {
     node_slots.reserve(ordinals.size());
     for (uint32_t row : ordinals) node_slots.push_back(slots[row]);
