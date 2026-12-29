@@ -26,7 +26,7 @@ number of bugs and security problems. All eight clients support the new features
   `min_score` and `probes` in `SearchRequest`.
 - `serve` and `serve-rpc` stop cleanly on `SIGTERM` and `SIGINT`, so `docker stop` no
   longer waits ten seconds and then kills the server.
-- [Benchmark against Apache Cassandra](docs/benchmarks/cassandra.md).
+- The benchmark lab can measure Apache Cassandra.
 
 ### Changed
 - Ids, versions and metadata of sealed segments are read from the mapped file

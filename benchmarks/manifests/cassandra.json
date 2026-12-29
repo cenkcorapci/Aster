@@ -26,7 +26,7 @@
     {
       "name": "Aster 1.7.0",
       "adapter": "aster",
-      "image": "aster:lab-170"
+      "image": "ghcr.io/cenkcorapci/aster:1.7.0"
     },
     {
       "name": "Cassandra 5.0.9",
