@@ -68,8 +68,7 @@ Other ways to run it: [install from source](#install), [embed it in C++](#embed-
   collection and survive the loss of a node, with replication factor and consistency per
   collection.
 
-Aster does not split one collection over several nodes; the [status table](#feature-status)
-says what else is missing.
+The [status table](#feature-status) says what is missing.
 
 ## Performance at a glance
 
@@ -164,8 +163,9 @@ flowchart LR
 - **Vector search inside a C++ application**, without a separate service.
 - **Edge devices**, with the edge and tiny build profiles.
 
-Choose something else if you need collections larger than one machine, GPU
-search or rich metadata filtering. Aster filters by tags only.
+Choose something else if you need GPU search, or to find documents by their fields
+alone. Aster filters by tags during a search, and by
+[columns](docs/columns.md#refining) among its best candidates.
 
 ## Feature status
 

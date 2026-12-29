@@ -1,0 +1,2 @@
+aster-client==1.9.0
+fastembed==0.10.0
