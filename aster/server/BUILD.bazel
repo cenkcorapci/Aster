@@ -14,8 +14,10 @@ cc_library(
     name = "server",
     srcs = [
         "catalog.cc",
+        "collection_store.cc",
         "column_json.cc",
         "http_api.cc",
+        "partitioned_store.cc",
         "queries.cc",
     ],
     hdrs = [
@@ -23,6 +25,7 @@ cc_library(
         "collection_store.h",
         "column_json.h",
         "http_api.h",
+        "partitioned_store.h",
         "queries.h",
     ],
     target_compatible_with = select({

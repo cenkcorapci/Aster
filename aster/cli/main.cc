@@ -28,6 +28,7 @@
 #include "aster/rpc/handler.h"
 #include "aster/rpc/server.h"
 #include "aster/server/catalog.h"
+#include "aster/server/partitioned_store.h"
 #include "aster/server/http_api.h"
 #include "aster/cli/toml_config_loader.h"
 
@@ -236,7 +237,7 @@ aster::Result<std::unique_ptr<aster::CollectionStore>> OpenStore(
                            "catalog open failed: " + catalog.status().message());
     }
     return std::unique_ptr<aster::CollectionStore>(
-        std::move(catalog).value());
+        std::make_unique<aster::PartitionedStore>(std::move(catalog).value()));
   }
   aster::cluster::ClusterOptions options;
   options.key = api_key;
@@ -265,7 +266,8 @@ aster::Result<std::unique_ptr<aster::CollectionStore>> OpenStore(
   std::printf("cluster node %s of %zu, listening to the others on port %u\n",
               cluster.node_id->c_str(), cluster.nodes->size(),
               opened.value()->port());
-  return std::unique_ptr<aster::CollectionStore>(std::move(opened).value());
+  return std::unique_ptr<aster::CollectionStore>(
+      std::make_unique<aster::PartitionedStore>(std::move(opened).value()));
 }
 
 int RunServe(int argc, char** argv) {

@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "aster/server/http_api.h"
+#include "aster/server/partitioned_store.h"
 #include "gtest/gtest.h"
 
 namespace aster::cluster {
@@ -895,6 +896,51 @@ TEST_F(ClusterTest, ColumnsMatchesAndExpiry) {
   for (int node = 0; node < 4; ++node) {
     EXPECT_EQ(call(node, "GET", "c/docs/t" + std::to_string(node)).status, 404);
   }
+}
+
+TEST_F(ClusterTest, VirtualNodes) {
+  StartAll(4);
+  std::vector<std::unique_ptr<PartitionedStore>> stores;
+  for (auto& node : nodes_) {
+    stores.push_back(std::make_unique<PartitionedStore>(std::move(node)));
+  }
+  CollectionInfo info = Plain("c", 3);
+  info.virtual_nodes = 8;
+  info.index = IndexKind::kFlat;
+  ASSERT_TRUE(stores[0]->CreateCollection(info).ok());
+  const Timestamp now = Now();
+  std::vector<Row> rows(300);
+  for (size_t i = 0; i < rows.size(); ++i) {
+    rows[i].id = std::to_string(i);
+    rows[i].vector = {static_cast<float>(i), 1.0f};
+    rows[i].timestamp = now;
+  }
+  ASSERT_TRUE(stores[1]->Write("c", rows, {{}, now}).ok());
+  // Every node has a share: with three copies on a single set of nodes, one of
+  // the four would have none.
+  EXPECT_EQ(stores[2]->Describe("c").value().replicas.size(), 4u);
+  EXPECT_EQ(stores[2]->ListCollections().size(), 1u);
+  EXPECT_EQ(stores[3]->Statistics("c").value().vectors_estimate, 300u);
+  SearchRequest request;
+  request.vector = {100, 1};
+  request.top_k = 3;
+  stores[3].reset();  // a quorum of every part is left
+  for (int node = 0; node < 3; ++node) {
+    const auto& store = stores[static_cast<size_t>(node)];
+    ASSERT_TRUE(Eventually([&] {
+      const auto hits = store->Find("c", request, std::nullopt);
+      return hits.ok() && hits.value().size() == 3 &&
+             hits.value()[0].id == "100" && hits.value()[1].id == "101" &&
+             hits.value()[2].id == "99";
+    }));
+    EXPECT_TRUE(store->Read("c", "7", std::nullopt).value().has_value());
+  }
+  ASSERT_TRUE(stores[0]->Remove("c", "100", Now(), {}).ok());
+  EXPECT_EQ(stores[1]->Find("c", request, std::nullopt).value()[0].id, "101");
+  ASSERT_TRUE(stores[1]->DropCollection("c").ok());
+  EXPECT_TRUE(stores[2]->ListCollections().empty());
+  EXPECT_EQ(stores[0]->Read("c", "7", std::nullopt).status().code(),
+            StatusCode::kNotFound);
 }
 
 TEST_F(ClusterTest, StopsQueriesOnAllNodes) {

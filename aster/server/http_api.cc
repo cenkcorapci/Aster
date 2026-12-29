@@ -29,6 +29,7 @@
 #include "aster/query/refine.h"
 #include "aster/server/column_json.h"
 #include "aster/server/json.h"
+#include "aster/server/partitioned_store.h"
 
 namespace aster {
 namespace {
@@ -474,7 +475,8 @@ std::string DescribeCollection(const CollectionInfo& info) {
     AppendColumns(info.columns, &columns);
     os << ",\"columns\":" << columns;
   }
-  os << ",\"ttl_seconds\":" << info.ttl_seconds;
+  os << ",\"ttl_seconds\":" << info.ttl_seconds
+     << ",\"virtual_nodes\":" << info.virtual_nodes;
   os << ",\"max_vectors\":" << limits.max_vectors
      << ",\"memory_budget_bytes\":" << limits.memory_budget_bytes
      << ",\"max_qps\":" << limits.max_qps
@@ -1094,6 +1096,7 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
       for (const char* key :
            {"dimension", "metric", "encoding", "index", "vectors", "columns",
             "replication_factor", "write_consistency", "read_consistency",
+            "virtual_nodes",
             "storage_mode", "hnsw_m", "hnsw_ef_construction", "ivf_lists"}) {
         if (body.Has(key)) {
           return JsonStatus(400, std::string(key) +
@@ -1171,6 +1174,12 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
       // What a vector sets for itself stays.
       const std::vector<VectorInfo> vectors = info.vectors;
       settings.ApplyTo(&info);
+      constexpr int64_t kMaxNodes = PartitionedStore::kMaxVirtualNodes;
+      std::optional<uint32_t> virtual_nodes;
+      if (!ReadSetting(body, "virtual_nodes", 1, kMaxNodes, &virtual_nodes)) {
+        return BadSetting("virtual_nodes", 1, kMaxNodes);
+      }
+      info.virtual_nodes = virtual_nodes.value_or(1);
       info.vectors = vectors;
 #if ASTER_ENABLE_HNSW
       std::optional<uint32_t> m, ef_construction;

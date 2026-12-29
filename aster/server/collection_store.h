@@ -58,6 +58,9 @@ struct CollectionInfo {
   std::vector<ColumnInfo> columns;  // docs/columns.md
   // For how long documents live that do not say; 0 = forever.
   uint64_t ttl_seconds = 0;
+  // Into how many parts the documents are split; see partitioned_store.h.
+  uint32_t virtual_nodes = 1;
+  std::string epoch;  // names the parts
   StorageMode storage_mode = StorageMode::kHot;
   ResourceLimits resource_limits{};
   Replication replication{};
@@ -81,7 +84,13 @@ struct CollectionShape {
   VectorSchema vectors;
   ColumnSchema columns;
   uint64_t ttl_seconds = 0;
+  uint32_t virtual_nodes = 1;
+  std::string epoch;
 };
+
+// Replaces `like` in a request by the vector of that row.
+Status ResolveLike(const CollectionShape& shape, std::vector<float> vector,
+                   SearchRequest* request);
 
 // The longest ttl: 100 years.
 inline constexpr uint64_t kMaxTtlSeconds = uint64_t{100} * 366 * 86400;

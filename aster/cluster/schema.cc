@@ -547,11 +547,14 @@ Status ClusterCatalog::Rearrange(Record* record) const {
 }
 
 Status ClusterCatalog::CheckLevel(const CollectionInfo& info) const {
-  if (info.columns.empty() && info.ttl_seconds == 0) return Status::Ok();
+  if (info.columns.empty() && info.ttl_seconds == 0 &&
+      info.virtual_nodes == 1) {
+    return Status::Ok();
+  }
   for (const auto& peer : peers_) {
     if (peer->up() && peer->level() < 1) {
       return Status::Unavailable(
-          "columns and ttl need Aster 1.9 on every node; node " + peer->id() +
+          "columns, ttl and virtual nodes need Aster 1.9 on every node; node " + peer->id() +
           " has an older release");
     }
   }

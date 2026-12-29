@@ -57,6 +57,24 @@ VectorField ToField(const VectorInfo& vector, const CollectionInfo& info) {
   return field;
 }
 
+// Those of the Db: a part of a split collection gets its share, and a tenth more
+// for documents as they are not spread evenly. Every part sees all searches.
+ResourceLimits LimitsOf(const CollectionInfo& info) {
+  ResourceLimits limits = info.resource_limits;
+  const uint64_t n = info.virtual_nodes;
+  if (n <= 1) return limits;
+  const auto share = [n](uint64_t all) {
+    return all == 0 ? 0 : all / n + all / n / 10 + 1;
+  };
+  limits.max_vectors = share(limits.max_vectors);
+  limits.storage_quota_bytes = share(limits.storage_quota_bytes);
+  if (limits.memory_budget_bytes > 0) {
+    limits.memory_budget_bytes =
+        std::max<size_t>(limits.memory_budget_bytes / n, size_t{1} << 20);
+  }
+  return limits;
+}
+
 // The only vector of a collection without named ones.
 VectorInfo Unnamed(const CollectionInfo& info) {
   VectorInfo vector;
@@ -179,12 +197,14 @@ Result<std::unique_ptr<Catalog>> Catalog::Open(Options options) {
 }
 
 Status Catalog::ValidateName(const std::string& name) {
-  if (name.empty() || name.size() > 128) {
+  // Parts of split collections have '~' and more in their names.
+  const bool part = name.find('~') != std::string::npos;
+  if (name.empty() || name.size() > (part ? 160 : 128)) {
     return Status::InvalidArgument("invalid collection name");
   }
   for (char c : name) {
     const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                    (c >= '0' && c <= '9') || c == '_' || c == '-';
+                    (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '~';
     if (!ok) return Status::InvalidArgument("invalid collection name");
   }
   if (name == "CATALOG" || name == "." || name == "..") {
@@ -297,7 +317,7 @@ Result<CollectionShape> Catalog::ShapeOf(const CollectionInfo& info) {
   auto columns = ColumnSchema::Make(info.columns);
   if (!columns.ok()) return columns.status();
   return CollectionShape{std::move(vectors).value(), std::move(columns).value(),
-                         info.ttl_seconds};
+                         info.ttl_seconds, info.virtual_nodes, info.epoch};
 }
 
 Status Catalog::Check(CollectionInfo* info) {
@@ -325,7 +345,8 @@ Status Catalog::Check(CollectionInfo* info) {
   uint64_t dimension = info->dimension;
   if (!info->vectors.empty()) dimension = 0;
   for (const VectorInfo& vector : info->vectors) {
-    if (vector.name.size() > 64 || !ValidateName(vector.name).ok()) {
+    if (vector.name.size() > 64 || !ValidateName(vector.name).ok() ||
+        vector.name.find('~') != std::string::npos) {
       return Status::InvalidArgument("invalid vector name");
     }
     if (vector.dimension == 0) {
@@ -478,7 +499,7 @@ std::string CatalogLine(const CollectionInfo& info) {
   const bool extended = info.encoding != ImpliedEncoding(info.metric) ||
                         info.index != IndexKind::kHnsw || info.ivf_lists > 0 ||
                         info.ivf_probes > 0 || !info.columns.empty() ||
-                        info.ttl_seconds > 0;
+                        info.ttl_seconds > 0 || info.virtual_nodes > 1;
   out << info.name << '\t' << info.dimension << '\t'
       << (extended && !named ? kExtended : "")
       << (named ? "named" : Catalog::MetricToString(info.metric)) << '\t'
@@ -508,6 +529,9 @@ std::string CatalogLine(const CollectionInfo& info) {
         << v.ivf_lists << ':' << v.ivf_probes;
   }
   if (info.ttl_seconds > 0) out << "\t+ttl=" << info.ttl_seconds;
+  if (info.virtual_nodes > 1) {
+    out << "\t+virtual_nodes=" << info.virtual_nodes << ':' << info.epoch;
+  }
   for (const ColumnInfo& column : info.columns) {
     out << "\t+column=" << ColumnText(column);
   }
@@ -576,6 +600,15 @@ bool ParseCatalogLine(const std::string& line, CollectionInfo* info) {
       const std::string value = columns[i].substr(equals + 1);
       if (key == "ttl") {
         if (!ParseUnsigned(value, &info->ttl_seconds)) return false;
+      } else if (key == "virtual_nodes") {
+        const std::vector<std::string> parts = SplitAt(value, ':');
+        if (parts.size() != 2 ||
+            !ParseUnsigned(parts[0], &info->virtual_nodes) ||
+            info->virtual_nodes < 2 || info->virtual_nodes > 1024 ||
+            !Catalog::ValidateName(parts[1]).ok()) {
+          return false;
+        }
+        info->epoch = parts[1];
       } else if (key == "column") {
         if (!ParseColumnText(value, &info->columns.emplace_back())) return false;
       } else {
@@ -653,7 +686,11 @@ Result<std::shared_ptr<Db>> Catalog::OpenDb(const CollectionInfo& info) const {
   options.columns = info.columns;
   options.data_dir = CollectionDir(info.name);
   options.wal_sync = options_.wal_sync;
-  options.memtable_flush_bytes = options_.memtable_flush_bytes;
+  // The parts of a split collection share what a whole one gets.
+  constexpr size_t kMinFlushBytes = size_t{4} << 20;
+  options.memtable_flush_bytes =
+      std::max(options_.memtable_flush_bytes / info.virtual_nodes,
+               std::min(options_.memtable_flush_bytes, kMinFlushBytes));
   options.compaction_tier_threshold = options_.compaction_tier_threshold;
   options.max_segments_before_compact = options_.max_segments_before_compact;
   options.idle_compaction_ms = options_.idle_compaction_ms;
@@ -665,8 +702,8 @@ Result<std::shared_ptr<Db>> Catalog::OpenDb(const CollectionInfo& info) const {
   }
   options.storage_mode = info.storage_mode;
   options.object_store = options_.object_store;
-  options.resource_limits = info.resource_limits;
-  options.memory_budget_bytes = info.resource_limits.memory_budget_bytes;
+  options.resource_limits = LimitsOf(info);
+  options.memory_budget_bytes = options.resource_limits.memory_budget_bytes;
   try {
     auto db = Db::Open(options);
     if (!db.ok()) return db.status();
@@ -919,7 +956,7 @@ Result<CollectionInfo> Catalog::UpdateCollection(
     if (auto st = SetShape(updated); !st.ok()) return st;
   }
   // Without mu_: this waits for writes in progress.
-  if (auto st = db->SetResourceLimits(updated.resource_limits); !st.ok()) {
+  if (auto st = db->SetResourceLimits(LimitsOf(updated)); !st.ok()) {
     return st;
   }
   ApplySearchDefaults(updated, *db);
@@ -1174,7 +1211,11 @@ Status Catalog::Compact(const std::string& collection) {
 UsageStats Catalog::Usage() const {
   std::lock_guard lock(mu_);
   UsageStats u = usage_;
-  u.collections = infos_.size();
+  std::unordered_set<std::string_view> names;
+  for (const auto& [name, _] : infos_) {
+    names.insert(std::string_view(name).substr(0, name.find('~')));
+  }
+  u.collections = names.size();
   size_t vectors = 0;
   size_t segments = 0;
   size_t mem_rows = 0;

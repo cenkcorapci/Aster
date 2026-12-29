@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -16,6 +18,7 @@
 #include "aster/server/catalog.h"
 #include "aster/server/http_api.h"
 #include "aster/server/json.h"
+#include "aster/server/partitioned_store.h"
 
 namespace aster {
 namespace {
@@ -449,6 +452,168 @@ TEST_F(ColumnsHttp, QueriesCanBeStopped) {
   EXPECT_GE(stopped, 5);
   EXPECT_TRUE(listed);
   EXPECT_EQ(Raw("GET", "/v1/queries").body, R"({"queries":[]})");
+}
+
+TEST_F(ColumnsHttp, VirtualNodesGiveTheSameAnswers) {
+  api_.reset();
+  catalog_.reset();
+  std::unique_ptr<PartitionedStore> store;
+  const auto open = [&] {
+    store.reset();
+    Catalog::Options options;
+    options.data_dir = dir_;
+    auto catalog = Catalog::Open(options);
+    ASSERT_TRUE(catalog.ok()) << catalog.status().message();
+    store = std::make_unique<PartitionedStore>(std::move(catalog).value());
+    api_ = std::make_unique<ApiHandler>(store.get());
+  };
+  open();
+  const std::string config =
+      R"("vectors":{"a":{"dimension":2,"metric":"l2","index":"flat"},
+                    "b":{"dimension":1,"metric":"dot","index":"flat"}},
+         "columns":{"n":"int","g":"string","s":"sparse"}})";
+  Ok("PUT", "whole", "{" + config);
+  Ok("PUT", "split", R"({"virtual_nodes":7,)" + config);
+  EXPECT_NE(Call("GET", "split").body.find("\"virtual_nodes\":7"),
+            std::string::npos);
+  std::mt19937 rng(7);
+  const auto both = [&](const std::string& method, const std::string& path,
+                        const std::string& body = "") {
+    const HttpResponse whole = Call(method, "whole" + path, body);
+    const HttpResponse split = Call(method, "split" + path, body);
+    ASSERT_EQ(whole.status, split.status) << path << split.body;
+    ASSERT_EQ(whole.body, split.body) << path << body;
+  };
+  const auto number = [&](int n) { return std::to_string(rng() % n); };
+  // Fine enough that no two scores are the same.
+  const auto real = [&] {
+    return std::to_string(std::uniform_real_distribution<double>(0, 1000)(rng));
+  };
+  for (int round = 0; round < 40; ++round) {
+    std::string docs;
+    for (int i = 0; i < 20; ++i) {
+      const std::string id = std::to_string((rng() % 40) * 20 + i);
+      docs += (i > 0 ? "," : "") + std::string("{\"id\":\"") + id +
+              R"(","timestamp":)" + std::to_string(round + 1) +
+              R"(,"vectors":{"a":[)" + real() + "," + real() +
+              R"(],"b":[)" + real() + R"(]},"columns":{"n":)" +
+              number(50) + R"(,"g":"g)" + number(9) +
+              R"(","s":{"indices":[)" + number(5) + R"(],"values":[)" +
+              number(1000) + "]}}}";
+    }
+    both("POST", "/docs", "{\"docs\":[" + docs + "]}");
+    both("DELETE", "/docs/" + number(800) + "?timestamp=" +
+                       std::to_string(round + 1));
+    both("GET", "/docs/" + number(800));
+    const std::string a =
+        R"("vectors":{"a":[)" + real() + "," + real() + "]}";
+    both("POST", "/search", "{" + a + R"(,"top_k":15,"offset":3,"columns":["*"]})");
+    both("POST", "/search", "{" + a + R"(,"top_k":5,"min_score":-20000})");
+    // Weights of 16 bits make the same scores: compare without the order.
+    std::multiset<std::string> matched[2];
+    for (const int split : {0, 1}) {
+      const std::string body =
+          Call("POST", split != 0 ? "split/search" : "whole/search",
+               R"({"top_k":1000,"match":{"column":"s",
+                   "sparse":{"indices":[1,2],"values":[1,2]}}})").body;
+      const auto hits = json::GetObjectArray(body, "hits");
+      matched[split].insert(hits->begin(), hits->end());
+    }
+    ASSERT_EQ(matched[0], matched[1]);
+    ASSERT_FALSE(matched[0].empty());
+    both("POST", "/search", "{" + a +
+         R"(,"top_k":4,"refine":{"candidates":60,"where":{"n":{"lt":30}},
+             "group_by":"g","aggregate":{"sum":{"sum":"n"}}}})");
+    // With every document as a candidate, fused scores are the same as well.
+    both("POST", "/search", "{" + a.substr(0, a.size() - 1) + R"(,"b":[3]},
+             "top_k":1000,"fusion":"rank"})");
+    if (round % 10 == 5) {
+      both("POST", "/compact");
+      Ok("POST", "split/flush");
+      Ok("POST", "whole/flush");
+    }
+    if (round == 20) {
+      open();
+      both("GET", "/docs/1");
+    }
+  }
+  const std::string like = R"({"like":"5","top_k":500})";
+  Ok("PUT", "whole/docs/5", R"({"vectors":{"a":[1,1]},"timestamp":100})");
+  Ok("PUT", "split/docs/5", R"({"vectors":{"a":[1,1]},"timestamp":100})");
+  both("POST", "/search", like);
+  EXPECT_EQ(Raw("GET", "/v1/collections").body.find('~'), std::string::npos);
+  EXPECT_NE(Raw("GET", "/v1/usage").body.find("\"collections\":2,"),
+            std::string::npos);
+}
+
+TEST_F(ColumnsHttp, VirtualNodesSurviveCrashes) {
+  api_.reset();
+  catalog_.reset();
+  const auto names = [&] {
+    std::set<std::string> out;
+    for (const auto& e : std::filesystem::directory_iterator(dir_)) {
+      if (e.is_directory()) out.insert(e.path().filename().string());
+    }
+    return out;
+  };
+  const auto open = [&] {
+    Catalog::Options options;
+    options.data_dir = dir_;
+    return Catalog::Open(options).value();
+  };
+  {
+    PartitionedStore store(open());
+    api_ = std::make_unique<ApiHandler>(&store);
+    Ok("PUT", "c", R"({"dimension":1,"metric":"l2","virtual_nodes":4})");
+    EXPECT_EQ(names().size(), 4u);
+    for (const std::string& name : names()) {
+      // Parts are nobody's business.
+      if (name == "c") continue;
+      EXPECT_EQ(Call("GET", name).status, 404);
+      EXPECT_EQ(Call("POST", name + "/search", R"({"vector":[1]})").status, 404);
+      EXPECT_EQ(Call("PUT", name + "/docs/a", R"({"vector":[1]})").status, 404);
+      EXPECT_EQ(Call("DELETE", name).status, 404);
+    }
+    EXPECT_EQ(Call("PUT", "a~b~1", R"({"dimension":1})").status, 400);
+    Refused("PUT", "d", R"({"dimension":1,"virtual_nodes":65})", "64");
+    Refused("PATCH", "c", R"({"virtual_nodes":2})", "is fixed");
+  }
+  std::set<std::string> before = names();
+  {  // Creating it did not get to all parts.
+    auto catalog = open();
+    int dropped = 0;
+    for (const std::string& name : before) {
+      if (name != "c" && ++dropped < 3) {
+        ASSERT_TRUE(catalog->DropCollection(name).ok());
+      }
+    }
+  }
+  EXPECT_EQ(names().size(), 2u);
+  {
+    PartitionedStore store(open());
+    api_ = std::make_unique<ApiHandler>(&store);
+    EXPECT_EQ(Hits("c", R"({"vector":[1]})"), "");
+    for (int i = 0; i < 20; ++i) {
+      Ok("PUT", "c/docs/" + std::to_string(i),
+         "{\"vector\":[" + std::to_string(i) + "]}");
+    }
+    EXPECT_EQ(Hits("c", R"({"vector":[0],"top_k":4})"), "0,1,2,3");
+  }
+  EXPECT_EQ(names(), before);
+  {  // Dropping it did not get to all parts.
+    auto catalog = open();
+    ASSERT_TRUE(catalog->DropCollection("c").ok());
+  }
+  {
+    PartitionedStore store(open());
+    api_ = std::make_unique<ApiHandler>(&store);
+    Ok("PUT", "c", R"({"dimension":1,"metric":"l2","virtual_nodes":2})");
+    EXPECT_EQ(Hits("c", R"({"vector":[0]})"), "");
+    EXPECT_EQ(Raw("GET", "/v1/collections").body.find('~'), std::string::npos);
+    EXPECT_EQ(names().size(), 2u);
+    Ok("DELETE", "c");
+    EXPECT_TRUE(names().empty());
+  }
 }
 
 TEST(JsonValid, TakesJsonOnly) {

@@ -679,45 +679,13 @@ Result<std::vector<SearchHit>> ClusterCatalog::Find(
     auto row = ReadRow(collection, request.like, consistency);
     if (!row.ok()) return row.status();
     if (row.value().dead(WallMs() * 1000)) return Status::NotFound("document not found");
-    if (!request.vector.empty()) {
-      return Status::InvalidArgument("search by vector or like, not both");
-    }
     const auto shape = Shape(collection);
     if (!shape.ok()) return shape.status();
-    const VectorSchema& schema = shape.value()->vectors;
-    if (schema.none()) {
-      return Status::InvalidArgument("this collection has no vectors");
+    if (auto st = ResolveLike(*shape.value(), std::move(row.value().vector),
+                              &request);
+        !st.ok()) {
+      return st;
     }
-    if (!schema.named()) {
-      if (!request.fields.empty()) {
-        return Status::InvalidArgument(
-            "vectors of this collection have no names");
-      }
-      request.vector = std::move(row.value().vector);
-    } else {
-      const std::vector<FieldQuery> chosen = std::move(request.fields);
-      request.fields.clear();
-      NamedVectors vectors = schema.Split(row.value().vector);
-      if (chosen.empty()) {
-        for (auto& [name, vector] : vectors) {
-          request.fields.push_back({name, std::move(vector), 1.0f});
-        }
-      }
-      for (const FieldQuery& field : chosen) {
-        if (schema.IndexOf(field.field) == VectorSchema::kNone) {
-          return Status::InvalidArgument("unknown vector field: " +
-                                         field.field);
-        }
-        if (const auto it = vectors.find(field.field); it != vectors.end()) {
-          request.fields.push_back({field.field, it->second, field.weight});
-        }
-      }
-      if (request.fields.empty()) {
-        return Status::InvalidArgument("the document has none of these vectors");
-      }
-    }
-    request.exclude = std::move(request.like);
-    request.like.clear();
   }
   // Older nodes would not understand who asks. What else they do not know is
   // only in collections that they cannot have (CheckLevel).
