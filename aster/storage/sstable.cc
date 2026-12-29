@@ -27,6 +27,10 @@ constexpr uint32_t kFooterMagic = 0x41535446u;  // ASTF
 constexpr uint16_t kFormatVersion = 1;
 // Same layout, but the tag block may store rows as lists (§7.6).
 constexpr uint16_t kTagListVersion = 2;
+// Rows have named vectors, described in the vector block (§7.4). Tag blocks may
+// have lists as well.
+constexpr uint16_t kNamedVectorsVersion = 3;
+constexpr uint8_t kNamedVectorsEncoding = 255;
 constexpr size_t kHeaderBytes = 128;
 constexpr size_t kDirectoryBytes = 112;  // 7 * 16
 constexpr size_t kPreludeBytes = kHeaderBytes + kDirectoryBytes;  // 240
@@ -214,6 +218,28 @@ bool StoresTagLists(const TagIndex& tags) {
   return bitsets > kSmall && tags.PayloadBytes(true) < bitsets / 2;
 }
 
+// Reads the description of named vectors from the padding of a vector block.
+Result<VectorLayout> ParseLayout(std::string_view pad) {
+  size_t off = 0;
+  const uint32_t count = pad.size() < 4 ? 0 : ReadU32(pad, off);
+  if (count == 0 || count > VectorLayout::kMaxParts ||
+      pad.size() < 4 + size_t{count} * 8) {
+    return Status::Corruption("sstable vector layout damaged");
+  }
+  std::vector<VectorLayout::Part> parts(count);
+  for (VectorLayout::Part& part : parts) {
+    part.dimension = ReadU32(pad, off);
+    const uint32_t encoding = ReadU32(pad, off);
+    if (part.dimension == 0 || part.dimension > kMaxDimension ||
+        encoding > 255 ||
+        !IsKnownVectorEncoding(static_cast<uint8_t>(encoding))) {
+      return Status::Corruption("sstable vector layout damaged");
+    }
+    part.encoding = static_cast<VectorEncoding>(encoding);
+  }
+  return VectorLayout(std::move(parts));
+}
+
 // A block on its way to disk: u32 payload length, then the payload.
 struct Block {
   std::string head;
@@ -298,7 +324,11 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
     if (min_ts == 0 || timestamp < min_ts) min_ts = timestamp;
     if (timestamp > max_ts) max_ts = timestamp;
   }
-  const uint32_t dimension = live == 0 ? 0 : vectors.dimension;
+  const bool named = vectors.layout.named();
+  const VectorLayout layout =
+      named ? vectors.layout
+            : VectorLayout(options.vector_encoding, vectors.dimension);
+  const uint32_t dimension = live == 0 ? 0 : layout.dimension();
 
   BloomFilter bloom(64, 1, 0);
   if (rows.size() > 0) {
@@ -314,7 +344,9 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
   if (rows.size() > 0) blocks[4].View(rows.metadata_block());
   const bool has_tags = !rows.tag_index().empty();
   const bool tag_lists = StoresTagLists(rows.tag_index());
-  const uint16_t version = tag_lists ? kTagListVersion : kFormatVersion;
+  const uint16_t version = named       ? kNamedVectorsVersion
+                           : tag_lists ? kTagListVersion
+                                       : kFormatVersion;
   const size_t tag_bytes = rows.tag_index().PayloadBytes(tag_lists);
   if (tag_bytes > kMaxSstableFileBytes / 2) {
     return Status::InvalidArgument("tags exceed the sstable size limit");
@@ -323,13 +355,21 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
   // blocks[6]: tree, empty
 
   // Vector block image: [u32 payload_len][u32 pad][pad zeros][codes], padded
-  // so that codes start 32-aligned when the block does.
-  constexpr uint32_t kVectorPad = 24;
+  // so that codes start 32-aligned when the block does. The padding holds the
+  // layout of named vectors.
+  std::string vector_pad;
+  if (named) {
+    AppendU32(vector_pad, static_cast<uint32_t>(layout.parts().size()));
+    for (const VectorLayout::Part& part : layout.parts()) {
+      AppendU32(vector_pad, part.dimension);
+      AppendU32(vector_pad, static_cast<uint32_t>(part.encoding));
+    }
+  }
+  while (vector_pad.size() % 32 != 24) vector_pad.push_back('\0');
   const bool has_vectors = live > 0 && dimension > 0;
   const uint64_t codes_bytes =
-      has_vectors ? PackedPayloadBytes(options.vector_encoding, dimension, live)
-                  : 0;
-  const uint64_t vector_payload_bytes = 4 + kVectorPad + codes_bytes;
+      has_vectors ? uint64_t{layout.stride()} * live : 0;
+  const uint64_t vector_payload_bytes = 4 + vector_pad.size() + codes_bytes;
   if (vector_payload_bytes > kMaxSstableFileBytes ||
       rows.records().size() > kMaxSstableFileBytes ||
       rows.metadata_block().size() > kMaxSstableFileBytes) {
@@ -338,8 +378,8 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
   std::string vector_prefix;
   if (has_vectors) {
     AppendU32(vector_prefix, static_cast<uint32_t>(vector_payload_bytes));
-    AppendU32(vector_prefix, kVectorPad);
-    vector_prefix.append(kVectorPad, '\0');
+    AppendU32(vector_prefix, static_cast<uint32_t>(vector_pad.size()));
+    vector_prefix.append(vector_pad);
   }
   // Feeds the codes to `sink` in chunks.
   const auto stream_codes = [&](auto&& sink) -> Status {
@@ -414,7 +454,8 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
   AppendU32(prelude, has_tags ? kFlagHasTags : 0);  // HAS_TREE=0
   AppendU32(prelude, dimension);
   AppendU8(prelude, static_cast<uint8_t>(metric));
-  AppendU8(prelude, static_cast<uint8_t>(options.vector_encoding));
+  AppendU8(prelude, named ? kNamedVectorsEncoding
+                          : static_cast<uint8_t>(options.vector_encoding));
   AppendU16(prelude, 0);
   AppendU64(prelude, segment_id);
   AppendU64(prelude, rows.size());
@@ -489,7 +530,8 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
   const uint32_t magic = ReadU32(data, off);
   if (magic != kMagic) return Status::Corruption("bad sstable magic");
   const uint16_t version = ReadU16(data, off);
-  if (version != kFormatVersion && version != kTagListVersion) {
+  if (version != kFormatVersion && version != kTagListVersion &&
+      version != kNamedVectorsVersion) {
     return Status::Corruption("unsupported sstable version");
   }
   const uint16_t header_bytes = ReadU16(data, off);
@@ -500,11 +542,14 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
   const uint32_t dimension = ReadU32(data, off);
   const uint8_t metric_u8 = ReadU8(data, off);
   const uint8_t encoding_u8 = ReadU8(data, off);
-  if (!IsKnownVectorEncoding(encoding_u8)) {
+  const bool named = encoding_u8 == kNamedVectorsEncoding;
+  if (named ? version != kNamedVectorsVersion
+            : !IsKnownVectorEncoding(encoding_u8)) {
     return Status::Corruption("unsupported vector encoding");
   }
   const VectorEncoding vector_encoding =
-      static_cast<VectorEncoding>(encoding_u8);
+      named ? VectorEncoding::kFloat32
+            : static_cast<VectorEncoding>(encoding_u8);
   ReadU16(data, off);  // reserved0
   const uint64_t segment_id = ReadU64(data, off);
   const uint64_t row_count = ReadU64(data, off);
@@ -635,14 +680,23 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
   if (!vector_payload.value().empty() && live_row_count > 0 && dimension > 0) {
     const std::string_view vp = vector_payload.value();
     size_t vo = 0;
+    if (vp.size() < 4) return Status::Corruption("sstable vectors truncated");
     const uint32_t pad = ReadU32(vp, vo);
-    vo += pad;
-    if (vo > vp.size()) {
+    if (pad > vp.size() - vo) {
       return Status::Corruption("sstable vector pad overrun");
     }
+    VectorLayout layout(vector_encoding, dimension);
+    if (named) {
+      auto parsed = ParseLayout(vp.substr(vo, pad));
+      if (!parsed.ok()) return parsed.status();
+      layout = std::move(parsed).value();
+      if (layout.dimension() != dimension) {
+        return Status::Corruption("sstable vector layout damaged");
+      }
+    }
+    vo += pad;
     const size_t packed_bytes = vp.size() - vo;
-    const uint64_t expect =
-        PackedPayloadBytes(vector_encoding, dimension, live_row_count);
+    const uint64_t expect = uint64_t{layout.stride()} * live_row_count;
     if (packed_bytes != expect) {
       return Status::Corruption("sstable vector payload size mismatch");
     }
@@ -657,8 +711,7 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
       // Keep the MappedFile alive via shared_ptr erase to void.
       std::shared_ptr<void> keep = file;
       packed = CompactVectorStore::FromMappedPayload(
-          vector_encoding, dimension, live_row_count, packed_span,
-          std::move(keep));
+          layout, live_row_count, packed_span, std::move(keep));
       const size_t vec_off =
           static_cast<size_t>(reinterpret_cast<const char*>(packed_ptr) -
                               data.data());
@@ -669,8 +722,8 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
       }
     } else {
       std::vector<uint8_t> raw(packed_span.begin(), packed_span.end());
-      packed = CompactVectorStore::FromPayload(vector_encoding, dimension,
-                                               live_row_count, std::move(raw));
+      packed = CompactVectorStore::FromPayload(layout, live_row_count,
+                                               std::move(raw));
     }
     if (!packed.ok()) return packed.status();
     reader->packed_vectors_ =

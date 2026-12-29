@@ -120,6 +120,15 @@ Status EncodeOne(VectorEncoding enc, VectorView src, uint8_t* out) {
       }
       return Status::Ok();
     }
+    case VectorEncoding::kBits: {
+      std::memset(out, 0, (dim + 7) / 8);
+      for (uint32_t i = 0; i < dim; ++i) {
+        if (src[i] > 0.0f) {
+          out[i / 8] = static_cast<uint8_t>(out[i / 8] | (1u << (i % 8)));
+        }
+      }
+      return Status::Ok();
+    }
   }
   return Status::InvalidArgument("unknown vector encoding");
 }
@@ -156,6 +165,12 @@ Status DecodeOne(VectorEncoding enc, uint32_t dim, const uint8_t* packed,
       }
       return Status::Ok();
     }
+    case VectorEncoding::kBits: {
+      for (uint32_t i = 0; i < dim; ++i) {
+        out[i] = static_cast<float>((packed[i / 8] >> (i % 8)) & 1u);
+      }
+      return Status::Ok();
+    }
   }
   return Status::InvalidArgument("unknown vector encoding");
 }
@@ -172,12 +187,14 @@ const char* VectorEncodingName(VectorEncoding enc) {
       return "int8_sq";
     case VectorEncoding::kBinaryRabitq:
       return "binary_rabitq";
+    case VectorEncoding::kBits:
+      return "bits";
   }
   return "unknown";
 }
 
 bool IsKnownVectorEncoding(uint8_t raw) {
-  return raw <= static_cast<uint8_t>(VectorEncoding::kBinaryRabitq);
+  return raw <= static_cast<uint8_t>(VectorEncoding::kBits);
 }
 
 uint64_t BytesPerVector(VectorEncoding enc, uint32_t dim) {
@@ -190,12 +207,77 @@ uint64_t BytesPerVector(VectorEncoding enc, uint32_t dim) {
       return static_cast<uint64_t>(dim) + 4u;
     case VectorEncoding::kBinaryRabitq:
       return static_cast<uint64_t>((dim + 7u) / 8u) + 4u;
+    case VectorEncoding::kBits:
+      return static_cast<uint64_t>((dim + 7u) / 8u);
   }
   return 0;
 }
 
 uint64_t PackedPayloadBytes(VectorEncoding enc, uint32_t dim, uint64_t count) {
   return BytesPerVector(enc, dim) * count;
+}
+
+VectorLayout::VectorLayout(VectorEncoding encoding, uint32_t dimension)
+    : parts_{{dimension, encoding, 0, 0}},
+      dimension_(dimension),
+      stride_(StrideFor(encoding, dimension)) {}
+
+VectorLayout::VectorLayout(std::vector<Part> parts)
+    : named_(true), parts_(std::move(parts)), stride_(sizeof(uint32_t)) {
+  for (Part& part : parts_) {
+    part.first = dimension_;
+    part.offset = stride_;
+    dimension_ += part.dimension;
+    stride_ += (StrideFor(part.encoding, part.dimension) + 3) & ~size_t{3};
+  }
+}
+
+bool VectorLayout::Has(VectorView joined, const Part& part) {
+  return !std::isnan(joined[part.first]);
+}
+
+bool VectorLayout::Has(const uint8_t* codes, size_t part) const {
+  return !named_ || (codes[part / 8] >> (part % 8) & 1) != 0;
+}
+
+Status VectorLayout::Encode(VectorView joined, uint8_t* out) const {
+  if (joined.size() != dimension_) {
+    return Status::InvalidArgument("inconsistent vector dimension");
+  }
+  if (!named_) return EncodeOne(parts_[0].encoding, joined, out);
+  std::memset(out, 0, stride_);
+  for (size_t i = 0; i < parts_.size(); ++i) {
+    const Part& part = parts_[i];
+    if (!Has(joined, part)) continue;
+    out[i / 8] = static_cast<uint8_t>(out[i / 8] | (1u << (i % 8)));
+    if (auto st = EncodeOne(part.encoding,
+                            joined.subspan(part.first, part.dimension),
+                            out + part.offset);
+        !st.ok()) {
+      return st;
+    }
+  }
+  return Status::Ok();
+}
+
+Status VectorLayout::Decode(const uint8_t* codes,
+                            std::span<float> joined) const {
+  if (joined.size() < dimension_) {
+    return Status::InvalidArgument("decode buffer too small");
+  }
+  for (size_t i = 0; i < parts_.size(); ++i) {
+    const Part& part = parts_[i];
+    float* out = joined.data() + part.first;
+    if (!Has(codes, i)) {
+      std::fill_n(out, part.dimension,
+                  std::numeric_limits<float>::quiet_NaN());
+    } else if (auto st = DecodeOne(part.encoding, part.dimension,
+                                   codes + part.offset, out);
+               !st.ok()) {
+      return st;
+    }
+  }
+  return Status::Ok();
 }
 
 uint16_t Float32ToFloat16Bits(float value) {
@@ -298,6 +380,7 @@ Result<CompactVectorStore> CompactVectorStore::Encode(VectorEncoding enc,
   CompactVectorStore store;
   store.encoding_ = enc;
   store.dim_ = dim;
+  store.layout_ = VectorLayout(enc, dim);
   store.count_ = count;
   store.stride_ = StrideFor(enc, dim);
   store.owned_.assign(store.stride_ * count, 0);
@@ -338,16 +421,16 @@ Result<CompactVectorStore> CompactVectorStore::FromPayload(
   if (!IsKnownVectorEncoding(static_cast<uint8_t>(enc))) {
     return Status::InvalidArgument("unknown vector encoding");
   }
-  const size_t stride = StrideFor(enc, dim);
-  const uint64_t need = stride * count;
-  if (payload.size() != need) {
+  return FromPayload(VectorLayout(enc, dim), count, std::move(payload));
+}
+
+Result<CompactVectorStore> CompactVectorStore::FromPayload(
+    const VectorLayout& layout, uint64_t count, std::vector<uint8_t> payload) {
+  if (payload.size() != layout.stride() * count) {
     return Status::Corruption("compact vector payload size mismatch");
   }
   CompactVectorStore store;
-  store.encoding_ = enc;
-  store.dim_ = dim;
-  store.count_ = static_cast<size_t>(count);
-  store.stride_ = stride;
+  store.SetLayout(layout, count);
   store.owned_ = std::move(payload);
   store.payload_ptr_ = store.owned_.data();
   store.payload_size_ = store.owned_.size();
@@ -360,8 +443,14 @@ Result<CompactVectorStore> CompactVectorStore::FromMappedPayload(
   if (!IsKnownVectorEncoding(static_cast<uint8_t>(enc))) {
     return Status::InvalidArgument("unknown vector encoding");
   }
-  const size_t stride = StrideFor(enc, dim);
-  const uint64_t need = stride * count;
+  return FromMappedPayload(VectorLayout(enc, dim), count, payload,
+                           std::move(keep_alive));
+}
+
+Result<CompactVectorStore> CompactVectorStore::FromMappedPayload(
+    const VectorLayout& layout, uint64_t count,
+    std::span<const uint8_t> payload, std::shared_ptr<void> keep_alive) {
+  const uint64_t need = layout.stride() * count;
   if (payload.size() != need) {
     return Status::Corruption("compact vector payload size mismatch");
   }
@@ -369,30 +458,47 @@ Result<CompactVectorStore> CompactVectorStore::FromMappedPayload(
     return Status::InvalidArgument("mapped payload requires keep_alive");
   }
   CompactVectorStore store;
-  store.encoding_ = enc;
-  store.dim_ = dim;
-  store.count_ = static_cast<size_t>(count);
-  store.stride_ = stride;
+  store.SetLayout(layout, count);
   store.payload_ptr_ = payload.data();
   store.payload_size_ = payload.size();
   store.keep_alive_ = std::move(keep_alive);
   return store;
 }
 
+void CompactVectorStore::SetLayout(const VectorLayout& layout, uint64_t count) {
+  layout_ = layout;
+  encoding_ = layout.named() ? VectorEncoding::kFloat32
+                             : layout.parts()[0].encoding;
+  dim_ = layout.dimension();
+  count_ = static_cast<size_t>(count);
+  stride_ = layout.stride();
+}
+
+std::shared_ptr<const CompactVectorStore> CompactVectorStore::PartOf(
+    std::shared_ptr<const CompactVectorStore> whole, size_t part) {
+  if (whole == nullptr || !whole->layout_.named()) return whole;
+  const VectorLayout::Part& p = whole->layout_.parts()[part];
+  auto view = std::make_shared<CompactVectorStore>();
+  view->SetLayout(VectorLayout(p.encoding, p.dimension), whole->count_);
+  view->stride_ = whole->stride_;
+  view->payload_ptr_ = whole->payload_ptr_ + p.offset;
+  view->payload_size_ = view->layout_.stride() * whole->count_;
+  view->keep_alive_ = std::const_pointer_cast<CompactVectorStore>(whole);
+  return view;
+}
+
 Result<CompactVectorStore> CompactVectorStore::PinToHeap() const {
-  if (!is_file_backed()) {
-    // Already heap-owned — return a deep copy so callers can detach mapping.
-    return FromPayload(encoding_, dim_, count_,
-                       std::vector<uint8_t>(payload_ptr_,
-                                            payload_ptr_ + payload_size_));
+  std::vector<uint8_t> copy(code_bytes() * count_);
+  for (size_t i = 0; i < count_; ++i) {
+    std::memcpy(copy.data() + i * code_bytes(), payload_ptr_ + i * stride_,
+                code_bytes());
   }
-  std::vector<uint8_t> copy(payload_ptr_, payload_ptr_ + payload_size_);
-  return FromPayload(encoding_, dim_, count_, std::move(copy));
+  return FromPayload(layout_, count_, std::move(copy));
 }
 
 std::span<const uint8_t> CompactVectorStore::PackedAt(size_t index) const {
   if (index >= count_ || payload_ptr_ == nullptr) return {};
-  return std::span<const uint8_t>(payload_ptr_ + index * stride_, stride_);
+  return std::span<const uint8_t>(payload_ptr_ + index * stride_, code_bytes());
 }
 
 float ScorePacked(Metric metric, VectorEncoding enc, uint32_t dim,
@@ -449,6 +555,7 @@ float ScorePacked(Metric metric, VectorEncoding enc, uint32_t dim,
       return Score(metric, query, scratch);
     }
     case VectorEncoding::kFloat16:
+    case VectorEncoding::kBits:
       break;
   }
   thread_local std::vector<float> scratch;
@@ -482,7 +589,10 @@ const std::vector<float>& CompactVectorStore::InverseNorms() const {
 
 Status CompactVectorStore::Decode(size_t index, std::span<float> out) const {
   if (index >= count_) return Status::InvalidArgument("vector index OOB");
-  return DecodeVector(encoding_, dim_, PackedAt(index), out);
+  if (out.size() < dim_) {
+    return Status::InvalidArgument("decode buffer too small");
+  }
+  return layout_.Decode(payload_ptr_ + index * stride_, out);
 }
 
 Result<std::vector<float>> CompactVectorStore::Decode(size_t index) const {

@@ -90,6 +90,22 @@ uint32_t HammingPortable(const uint8_t* a, const uint8_t* b, size_t bytes) {
   return sum;
 }
 
+uint32_t CommonBitsPortable(const uint8_t* a, const uint8_t* b, size_t bytes) {
+  uint32_t sum = 0;
+  size_t i = 0;
+  for (; i + 8 <= bytes; i += 8) {
+    uint64_t x, y;
+    std::memcpy(&x, a + i, 8);
+    std::memcpy(&y, b + i, 8);
+    sum += static_cast<uint32_t>(__builtin_popcountll(x & y));
+  }
+  for (; i < bytes; ++i) {
+    sum += static_cast<uint32_t>(
+        __builtin_popcount(static_cast<unsigned>(a[i] & b[i])));
+  }
+  return sum;
+}
+
 inline float LoadF16(const uint8_t* codes, size_t i) {
   return Float16BitsToFloat32(static_cast<uint16_t>(
       codes[2 * i] | (static_cast<uint16_t>(codes[2 * i + 1]) << 8)));
@@ -478,6 +494,23 @@ __attribute__((target("popcnt"))) uint32_t HammingPopcnt(const uint8_t* a,
   return sum;
 }
 
+__attribute__((target("popcnt"))) uint32_t CommonBitsPopcnt(
+    const uint8_t* a, const uint8_t* b, size_t bytes) {
+  uint32_t sum = 0;
+  size_t i = 0;
+  for (; i + 8 <= bytes; i += 8) {
+    uint64_t x, y;
+    std::memcpy(&x, a + i, 8);
+    std::memcpy(&y, b + i, 8);
+    sum += static_cast<uint32_t>(__builtin_popcountll(x & y));
+  }
+  for (; i < bytes; ++i) {
+    sum += static_cast<uint32_t>(
+        __builtin_popcount(static_cast<unsigned>(a[i] & b[i])));
+  }
+  return sum;
+}
+
 #endif  // ASTER_CODES_X86
 
 struct Kernels {
@@ -491,6 +524,8 @@ struct Kernels {
   float (*f16_dot)(const float*, const uint8_t*, size_t) = &F16DotScalar;
   uint32_t (*hamming)(const uint8_t*, const uint8_t*, size_t) =
       &HammingPortable;
+  uint32_t (*common)(const uint8_t*, const uint8_t*, size_t) =
+      &CommonBitsPortable;
 };
 
 Kernels SelectKernels() {
@@ -511,7 +546,10 @@ Kernels SelectKernels() {
   }
 #elif defined(ASTER_CODES_X86)
   __builtin_cpu_init();
-  if (__builtin_cpu_supports("popcnt")) k.hamming = &HammingPopcnt;
+  if (__builtin_cpu_supports("popcnt")) {
+    k.hamming = &HammingPopcnt;
+    k.common = &CommonBitsPopcnt;
+  }
   if (__builtin_cpu_supports("avx2")) {
     k.dot_norm = &DotNormAvx2;
     k.dot = &DotAvx2;
@@ -596,6 +634,10 @@ float Float16Dot(const float* query, const uint8_t* codes, size_t n) {
 
 uint32_t HammingDistance(const uint8_t* a, const uint8_t* b, size_t bytes) {
   return Active().hamming(a, b, bytes);
+}
+
+uint32_t CommonBits(const uint8_t* a, const uint8_t* b, size_t bytes) {
+  return Active().common(a, b, bytes);
 }
 
 const char* Int8KernelName() { return Active().int8_name; }

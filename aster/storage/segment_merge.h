@@ -50,9 +50,9 @@ class SegmentMerge {
     size_t end = 0;
   };
 
-  // Splits the output into ranges of at most about `max_bytes` each when
-  // stored with `encoding`.
-  std::vector<Range> Split(uint64_t max_bytes, VectorEncoding encoding) const;
+  // Splits the output into ranges of at most about `max_bytes` each when a
+  // row's vectors take `vector_bytes`.
+  std::vector<Range> Split(uint64_t max_bytes, uint64_t vector_bytes) const;
 
   // The rows of a range, encoded.
   Result<std::shared_ptr<const RowTable>> Rows(Range range,
@@ -61,18 +61,19 @@ class SegmentMerge {
   std::vector<uint32_t> LiveSlots(Range range) const;
   // Vector of a surviving live row.
   std::vector<float> VectorOf(size_t row) const;
-  Status AppendCodes(size_t row, VectorEncoding encoding,
+  Status AppendCodes(size_t row, const VectorLayout& layout,
                      std::string* out) const;
   // Codes of the range's live rows in one heap store.
   Result<std::shared_ptr<const CompactVectorStore>> Pack(
       Range range, VectorEncoding encoding) const;
 
 #if ASTER_ENABLE_HNSW
-  // Graph for `output`, the packed segment made from `range`. Continues from
+  // Graph for a field of `output`, the packed segment made from `range`. Continues from
   // the input graph that covers most of it when at most `max_removed` of that
   // graph's nodes did not survive (negative: always starts from scratch).
   Result<HnswGraph> BuildGraph(Range range, const Segment& output,
-                               HnswBuilder& builder, double max_removed) const;
+                               HnswBuilder& builder, double max_removed,
+                               size_t field = 0) const;
 #endif
 
  private:

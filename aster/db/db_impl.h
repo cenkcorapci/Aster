@@ -17,6 +17,7 @@
 // manifest_mu_, write_mu_, wal_sync_mu_, background_mu_, view_mu_. The others
 // are only ever held on their own.
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -67,11 +68,23 @@ class Db::Impl {
   ResourceLimits resource_limits() const;
   Status SetResourceLimits(const ResourceLimits& limits);
   const std::string& data_dir() const { return options_.data_dir; }
+  // Whether the options make sense; nothing can be stored otherwise.
+  const Status& setup() const { return setup_; }
+  const VectorSchema& schema() const { return schema_; }
+  void SetSearchDefaults(size_t field, uint32_t ef_search, uint32_t probes) {
+    if (field >= schema_.fields().size()) return;
+    if (ef_search > 0) ef_search_[field] = ef_search;
+    if (probes > 0) probes_[field] = probes;
+  }
 
  private:
   // A memtable and the rotated WAL files that can rebuild it.
   struct Stage {
-    explicit Stage(Metric metric) : rows(metric) {}
+    explicit Stage(const VectorSchema& schema)
+        : rows(schema.named()
+                   ? ConcurrentMemtable(schema.LayoutFor(0).parts(),
+                                        schema.metrics())
+                   : ConcurrentMemtable(schema.metrics()[0])) {}
     ConcurrentMemtable rows;
     std::vector<std::string> wal_files;
     // steady_clock ticks of the first write; 0 while empty.
@@ -136,8 +149,23 @@ class Db::Impl {
                                 uint64_t hash);
   static Located FindNewest(const View& view, const RowId& id);
   Status AdmitSearch() const;
-  std::vector<SearchHit> SearchView(const View& view,
-                                    const SearchRequest& request) const;
+  // A vector to search a field for.
+  struct Target {
+    size_t field = 0;
+    std::vector<float> vector;
+    float weight = 1.0f;
+  };
+  // What a request asks for; empty when that cannot match anything.
+  Result<std::vector<Target>> ResolveTargets(const View& view,
+                                             const SearchRequest& request) const;
+  std::vector<SearchHit> SearchField(const View& view, const Target& target,
+                                     uint32_t top_k,
+                                     const SearchRequest& request) const;
+  // Candidates of every target, ranked by request.fusion.
+  std::vector<SearchHit> SearchFields(const View& view,
+                                      const std::vector<Target>& targets,
+                                      uint32_t top_k,
+                                      const SearchRequest& request) const;
   std::vector<bool> FarSegments(const View& view, VectorView query) const;
 
   // --- Flush, compaction, index builds (db_maintenance.cc) ---
@@ -168,7 +196,8 @@ class Db::Impl {
   void CompactLater();
   // Writes rows into a new segment. `append_codes` as in SstableVectors.
   Result<std::shared_ptr<const Segment>> MakeSegment(
-      uint64_t id, std::shared_ptr<const RowTable> rows, uint32_t dimension,
+      uint64_t id, std::shared_ptr<const RowTable> rows,
+      const VectorLayout& layout,
       const std::function<Status(size_t, std::string*)>& append_codes);
   // Hides, in either segment, the rows for which the other has a newer
   // version. On equal versions `older` wins.
@@ -177,8 +206,23 @@ class Db::Impl {
   // Builds and installs the graph of a segment whose build the caller began.
   Status BuildIndex(const std::shared_ptr<const Segment>& segment);
 #if ASTER_ENABLE_HNSW
-  HnswBuilder NewBuilder(const std::atomic<bool>& cancel) const;
-  Status InstallIndex(const Segment& segment, Result<HnswGraph> graph);
+  HnswBuilder NewBuilder(const VectorField& field,
+                         const std::atomic<bool>& cancel) const;
+  // Makes the graph of one HNSW field.
+  using BuildGraph =
+      std::function<Result<HnswGraph>(size_t field, HnswBuilder& builder)>;
+  // Builds, stores and installs the indexes of a segment whose build the caller
+  // began.
+  Status InstallIndexes(const Segment& segment, const BuildGraph& build_graph,
+                        const std::atomic<bool>& cancel);
+  Result<std::unique_ptr<VectorIndex>> MakeIndex(
+      const Segment& segment, size_t field, const BuildGraph& build_graph,
+      const std::atomic<bool>& cancel) const;
+  // Writes an index file through `write` unless the Db is in memory.
+  Status StoreIndex(
+      const std::string& name,
+      const std::function<Status(
+          const std::function<Status(std::string_view)>& sink)>& write) const;
 #endif
 
   // Starts a background thread on its first use: an idle Db, one of many in a
@@ -197,8 +241,13 @@ class Db::Impl {
       uint64_t id, const std::string& path) const;
   Status RecoverSegments();
 #if ASTER_ENABLE_HNSW
-  // Graph of a segment, with layer 0 mapped unless the policy pins it.
-  Result<HnswGraph> LoadGraph(uint64_t id) const;
+  // The index of a segment's field from its file, mapped unless the policy pins
+  // it.
+  Result<std::unique_ptr<VectorIndex>> LoadIndex(const Segment& segment,
+                                                 size_t field) const;
+  // Installs the indexes of a segment whose build the caller began, from its
+  // files.
+  Status LoadIndexes(const Segment& segment) const;
 #endif
   Status RecoverWal();
   void RemoveOrphans() const;
@@ -207,7 +256,7 @@ class Db::Impl {
   void DeleteAfterPublish(const std::vector<std::string>& paths);
   Status PublishManifest();
   Status MirrorObject(const std::string& name) const;
-  Status PinHnswUpperLayers(uint64_t segment_id) const;
+  Status PinHnswUpperLayers(const std::string& name) const;
   Status ApplyObjectStorePolicy() const;
 
   bool durable() const { return !options_.data_dir.empty(); }
@@ -216,9 +265,15 @@ class Db::Impl {
   uint64_t max_segment_bytes() const;
   std::string PathTo(const std::string& name) const;
   static std::string SegmentName(uint64_t id);
-  static std::string HnswName(uint64_t id);
+  // Empty for fields without an index.
+  std::string IndexName(uint64_t id, size_t field) const;
+  std::vector<std::string> IndexNames(uint64_t id) const;
   std::string WalPath() const { return PathTo("WAL"); }
 
+  Status setup_;
+  VectorSchema schema_;
+  std::array<std::atomic<uint32_t>, VectorLayout::kMaxParts> ef_search_{};
+  std::array<std::atomic<uint32_t>, VectorLayout::kMaxParts> probes_{};
   Options options_;  // storage_mode and limits live in the members below
   std::atomic<StorageMode> storage_mode_;
 

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -22,11 +23,23 @@ using Version = uint64_t;
 // Non-owning view over a dense float32 vector.
 using VectorView = std::span<const float>;
 
-enum class Metric {
-  kL2,
-  kDot,
-  kCosine,
+enum class Metric : uint8_t {
+  kL2,       // Euclidean distance, squared
+  kDot,      // dot product
+  kCosine,   // cosine similarity
+  kL1,       // sum of absolute differences
+  kHamming,  // number of differing positions of bit vectors
+  kJaccard,  // shared set bits / all set bits of bit vectors
 };
+
+// Metrics over vectors of zeros and ones, stored with one bit per dimension.
+inline constexpr bool IsBitMetric(Metric m) {
+  return m == Metric::kHamming || m == Metric::kJaccard;
+}
+// Metrics whose score is a negated distance; the others are similarities.
+inline constexpr bool IsDistance(Metric m) {
+  return m == Metric::kL2 || m == Metric::kL1 || m == Metric::kHamming;
+}
 
 // A single row, matching the data model in docs/design.md.
 struct Row {
@@ -67,19 +80,57 @@ inline bool NewerThan(const Row& a, const Row& b) {
   return NewerThan(StampOf(a), StampOf(b));
 }
 
+struct FieldScore {
+  std::string field;
+  float score = 0.0f;
+};
+
 // One approximate-nearest-neighbor hit.
 struct SearchHit {
   RowId id;
   float score = 0.0f;  // higher is better, regardless of metric
+  // Searches over several vector fields only: the row's score in each searched
+  // field that it has a vector in.
+  std::vector<FieldScore> field_scores = {};
+};
+
+// How a search over several vector fields ranks rows. Every candidate is
+// scored in every searched field, whichever of them found it.
+enum class Fusion : uint8_t {
+  // Weighted sum of 1 / (60 + rank in the field). Needs no tuning, as it does
+  // not depend on the scale of the scores.
+  kRank,
+  // Weighted mean of the scores, each mapped to 0..1 (NormalizedScore).
+  kScore,
+};
+
+// One vector field taking part in a search.
+struct FieldQuery {
+  std::string field;
+  std::vector<float> vector;  // left empty with SearchRequest::like
+  float weight = 1.0f;
 };
 
 struct SearchRequest {
+  // What to search near: `vector`, for rows with a single unnamed vector;
+  // `fields`, for rows with named vectors; or `like`, a stored row, which is
+  // not returned itself. With `like`, `fields` may choose and weight fields;
+  // by default every field that row has is searched.
   std::vector<float> vector;
   uint32_t top_k = 10;
   // Per-query recall/latency knob.
   // 0 means "collection/index default" (HNSW uses HnswParams::ef_search_default).
   uint32_t ef_search = 0;
   std::set<std::string> tags;          // post-filter; empty = no filter
+  std::vector<FieldQuery> fields;
+  Fusion fusion = Fusion::kRank;
+  RowId like;
+  // Same as ef_search for IVF indexes: how many lists to read. 0 = default.
+  uint32_t probes = 0;
+  // Leaves out this many of the best hits.
+  uint32_t offset = 0;
+  // Leaves out hits scoring lower.
+  std::optional<float> min_score;
 };
 
 }  // namespace aster

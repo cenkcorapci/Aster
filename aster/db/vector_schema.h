@@ -1,0 +1,52 @@
+#pragma once
+
+#include <map>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "aster/core/status.h"
+#include "aster/core/types.h"
+#include "aster/index/vector_encoding.h"
+#include "aster/index/vector_field.h"
+
+namespace aster {
+
+// A row's vectors by field name.
+using NamedVectors = std::map<std::string, std::vector<float>>;
+
+// The vectors rows have: a single one without a name, or named ones, of which
+// each row has at least one. The engine stores named vectors joined into
+// Row::vector, in field order, with NaN for those a row does not have.
+class VectorSchema {
+ public:
+  VectorSchema() = default;
+  // `unnamed` counts when `named` is empty. Its dimension may be 0: unknown.
+  static Result<VectorSchema> Make(VectorField unnamed,
+                                   std::vector<VectorField> named);
+
+  bool named() const { return named_; }
+  const std::vector<VectorField>& fields() const { return fields_; }
+  const std::vector<Metric>& metrics() const { return metrics_; }
+  static constexpr size_t kNone = static_cast<size_t>(-1);
+  size_t IndexOf(std::string_view name) const;
+  // How rows are packed. `dimension` matters when that of the schema is 0.
+  VectorLayout LayoutFor(uint32_t dimension) const;
+  // The vector of a field within a joined one; empty if the row has none.
+  VectorView PartOf(VectorView joined, size_t field) const;
+
+  Status Join(const NamedVectors& vectors, std::vector<float>* joined) const;
+  NamedVectors Split(VectorView joined) const;
+  // Whether a live row can be stored.
+  Status Check(VectorView joined) const;
+  // Whether `vector` can be stored in, or compared to, a field.
+  Status CheckField(size_t field, VectorView vector) const;
+
+ private:
+  bool named_ = false;
+  std::vector<VectorField> fields_;
+  std::vector<Metric> metrics_;
+  VectorLayout layout_;
+};
+
+}  // namespace aster

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cstring>
 #include <exception>
@@ -37,6 +38,8 @@ constexpr size_t kMaxBatchDocs = 10'000;
 constexpr int64_t kMaxHnswM = 1024;
 constexpr int64_t kMaxEfConstruction = 10'000;
 constexpr int64_t kMaxEfSearch = 100'000;
+constexpr int64_t kMaxIvfLists = 65'536;
+constexpr int64_t kMaxOffset = 10'000;
 constexpr int kSocketTimeoutSec = 30;  // one recv or send without progress
 
 bool ConstantTimeEqual(const std::string& a, const std::string& b) {
@@ -118,19 +121,87 @@ Timestamp NowMicros() {
           .count());
 }
 
-// Reads vector, tags, metadata and timestamp (default: `now`) of a document.
-// False when the vector is missing or malformed.
-bool ParseDocument(const std::string& body, Timestamp now, Row* row) {
-  auto vec = json::GetFloatArray(body, "vector");
-  if (!vec) return false;
-  row->vector = std::move(*vec);
-  if (auto tags = json::GetStringArray(body, "tags")) {
+// Reads the vectors of a document or search by name. False when they are
+// malformed.
+bool ParseNamedVectors(const json::Object& vectors, NamedVectors* out) {
+  for (const auto& [name, text] : vectors.members()) {
+    auto vector = json::ParseFloatArray(text);
+    if (!vector || !out->emplace(name, std::move(*vector)).second) return false;
+  }
+  return !out->empty();
+}
+
+// Finds out what a collection's vectors are, once and only if needed.
+class SchemaOf {
+ public:
+  SchemaOf(const Catalog* catalog, const std::string& collection)
+      : catalog_(catalog), collection_(collection) {}
+  Status Get(const VectorSchema** out) {
+    if (schema_ == nullptr) {
+      auto schema = catalog_->Schema(collection_);
+      if (!schema.ok()) return schema.status();
+      schema_ = std::move(schema).value();
+    }
+    *out = schema_.get();
+    return Status::Ok();
+  }
+
+ private:
+  const Catalog* catalog_;
+  const std::string& collection_;
+  std::shared_ptr<const VectorSchema> schema_;
+};
+
+// Reads vector or vectors, tags, metadata and timestamp (default: `now`) of a
+// document.
+Status ParseDocument(const json::Object& doc, Timestamp now, SchemaOf& schema,
+                     Row* row) {
+  if (doc.Has("vectors")) {
+    if (doc.Has("vector")) {
+      return Status::InvalidArgument("give either vector or vectors");
+    }
+    const auto object = doc.GetObject("vectors");
+    NamedVectors vectors;
+    if (!object || !ParseNamedVectors(*object, &vectors)) {
+      return Status::InvalidArgument(
+          "vectors must be an object of number arrays");
+    }
+    const VectorSchema* known = nullptr;
+    if (auto st = schema.Get(&known); !st.ok()) return st;
+    if (auto st = known->Join(vectors, &row->vector); !st.ok()) return st;
+  } else {
+    auto vector = doc.GetFloatArray("vector");
+    if (!vector) return Status::InvalidArgument("vector required");
+    row->vector = std::move(*vector);
+  }
+  if (doc.Has("tags")) {
+    const auto tags = doc.GetStringArray("tags");
+    if (!tags) return Status::InvalidArgument("tags must be strings");
     row->tags.insert(tags->begin(), tags->end());
   }
-  if (auto meta = json::GetString(body, "metadata")) row->metadata = *meta;
-  const auto ts = json::GetInt(body, "timestamp");
-  row->timestamp = ts ? static_cast<Timestamp>(*ts) : now;
-  return true;
+  if (doc.Has("metadata")) {
+    auto metadata = doc.GetString("metadata");
+    if (!metadata) return Status::InvalidArgument("metadata must be a string");
+    row->metadata = std::move(*metadata);
+  }
+  row->timestamp = now;
+  if (doc.Has("timestamp")) {
+    const auto timestamp = doc.GetInt("timestamp");
+    if (!timestamp || *timestamp < 0) {
+      return Status::InvalidArgument("timestamp must be a whole number >= 0");
+    }
+    row->timestamp = static_cast<Timestamp>(*timestamp);
+  }
+  return Status::Ok();
+}
+
+void AppendVector(std::string* out, VectorView vector) {
+  *out += '[';
+  for (size_t i = 0; i < vector.size(); ++i) {
+    if (i > 0) *out += ',';
+    json::AppendFloat(out, vector[i]);
+  }
+  *out += ']';
 }
 
 std::string Lower(std::string_view s) {
@@ -141,13 +212,14 @@ std::string Lower(std::string_view s) {
   return out;
 }
 
-// Reads an optional integer setting. False when it is not within [min, max].
+// Reads an optional integer setting. False when it is not one within
+// [min, max].
 template <typename T>
-bool ReadSetting(const std::string& body, const char* key, int64_t min,
+bool ReadSetting(const json::Object& body, const char* key, int64_t min,
                  int64_t max, std::optional<T>* out) {
-  const auto value = json::GetInt(body, key);
-  if (!value) return true;
-  if (*value < min || *value > max) return false;
+  if (!body.Has(key)) return true;
+  const auto value = body.GetInt(key);
+  if (!value || *value < min || *value > max) return false;
   *out = static_cast<T>(*value);
   return true;
 }
@@ -161,7 +233,7 @@ HttpResponse BadSetting(const char* key, int64_t min, int64_t max) {
 // Reads the settings that can change while a collection is in use, for both
 // creating and changing one. Returns the answer for an invalid one. `any` tells
 // whether there was one.
-std::optional<HttpResponse> ParseChanges(const std::string& body,
+std::optional<HttpResponse> ParseChanges(const json::Object& body,
                                          CollectionChanges* changes,
                                          bool* any = nullptr) {
   constexpr int64_t kMax64 = std::numeric_limits<int64_t>::max();
@@ -180,13 +252,18 @@ std::optional<HttpResponse> ParseChanges(const std::string& body,
                    &changes->storage_quota_bytes)) {
     return BadSetting("storage_quota_bytes", 0, kMax64);
   }
-  if (auto isolation = json::GetString(body, "isolation")) {
-    changes->isolation = IsolationLevelFromString(*isolation);
+  if (body.Has("isolation")) {
+    changes->isolation =
+        IsolationLevelFromString(body.GetString("isolation").value_or(""));
     if (!changes->isolation) return JsonStatus(400, "unknown isolation");
+  }
+  if (!ReadSetting(body, "ivf_probes", 1, kMaxIvfLists,
+                   &changes->ivf_probes)) {
+    return BadSetting("ivf_probes", 1, kMaxIvfLists);
   }
   bool found = changes->max_vectors || changes->memory_budget_bytes ||
                changes->max_qps || changes->storage_quota_bytes ||
-               changes->isolation;
+               changes->isolation || changes->ivf_probes;
 #if ASTER_ENABLE_HNSW
   // The second name is the older one.
   for (const char* key : {"hnsw_ef_search", "hnsw_ef_search_default"}) {
@@ -201,35 +278,232 @@ std::optional<HttpResponse> ParseChanges(const std::string& body,
   return std::nullopt;
 }
 
+// Reads metric, encoding and index of a vector and, if it is a named one, its
+// dimension and parameters. Returns the answer for an invalid one.
+std::optional<HttpResponse> ParseVectorInfo(const json::Object& body,
+                                            VectorInfo* out) {
+  const std::string prefix = out->name.empty() ? "" : out->name + ": ";
+  const auto fail = [&](const std::string& what) {
+    return JsonStatus(400, prefix + what);
+  };
+  const auto dimension = body.GetInt("dimension");
+  if (!dimension || *dimension <= 0) return fail("dimension required");
+  if (*dimension > static_cast<int64_t>(Catalog::kMaxDimension)) {
+    return fail("dimension too large");
+  }
+  out->dimension = static_cast<uint32_t>(*dimension);
+  if (body.Has("metric")) {
+    const std::string name = body.GetString("metric").value_or("?");
+    const auto metric = Catalog::MetricFromString(name.empty() ? "cosine" : name);
+    if (!metric.ok()) return fail(metric.status().message());
+    out->metric = metric.value();
+  }
+  if (body.Has("encoding")) {
+    const auto encoding =
+        Catalog::EncodingFromString(body.GetString("encoding").value_or(""));
+    if (!encoding.ok()) return fail(encoding.status().message());
+    out->encoding = encoding.value();
+  }
+  if (body.Has("index")) {
+    const auto index =
+        Catalog::IndexFromString(body.GetString("index").value_or(""));
+    if (!index.ok()) return fail(index.status().message());
+    out->index = index.value();
+  }
+  if (out->name.empty()) return std::nullopt;
+  const struct {
+    const char* key;
+    int64_t min, max;
+    uint32_t* value;
+  } settings[] = {
+      {"hnsw_m", 2, kMaxHnswM, &out->hnsw_m},
+      {"hnsw_ef_construction", 1, kMaxEfConstruction,
+       &out->hnsw_ef_construction},
+      {"hnsw_ef_search", 1, kMaxEfSearch, &out->hnsw_ef_search_default},
+      {"ivf_lists", 1, kMaxIvfLists, &out->ivf_lists},
+      {"ivf_probes", 1, kMaxIvfLists, &out->ivf_probes},
+  };
+  for (const auto& setting : settings) {
+    std::optional<uint32_t> value;
+    if (!ReadSetting(body, setting.key, setting.min, setting.max, &value)) {
+      return fail(std::string(setting.key) + " must be between " +
+                  std::to_string(setting.min) + " and " +
+                  std::to_string(setting.max));
+    }
+    *setting.value = value.value_or(0);
+  }
+  return std::nullopt;
+}
+
+// Metric, encoding and index of a vector, as members of an object.
+void DescribeVector(std::ostream& os, Metric metric, VectorEncoding encoding,
+                    IndexKind index) {
+  os << "\"metric\":\"" << Catalog::MetricToString(metric)
+     << "\",\"encoding\":\"" << Catalog::EncodingToString(encoding)
+     << "\",\"index\":\"" << Catalog::IndexToString(index) << "\"";
+}
+
 // The configuration in effect, with the names that PUT and PATCH take.
 std::string DescribeCollection(const CollectionInfo& info) {
   const ResourceLimits& limits = info.resource_limits;
   std::ostringstream os;
   os << "{\"name\":\"" << json::Escape(info.name)
-     << "\",\"dimension\":" << info.dimension << ",\"metric\":\""
-     << Catalog::MetricToString(info.metric) << "\",\"storage_mode\":\""
-     << Lower(ToString(info.storage_mode)) << "\"";
-#if ASTER_ENABLE_HNSW
-  const HnswParams defaults;
+     << "\",\"dimension\":" << info.dimension;
   const auto or_default = [](uint32_t value, uint32_t fallback) {
     return value > 0 ? value : fallback;
   };
-  os << ",\"hnsw_m\":" << or_default(info.hnsw_m, defaults.m)
-     << ",\"hnsw_ef_construction\":"
-     << or_default(info.hnsw_ef_construction, defaults.ef_construction)
-     << ",\"hnsw_ef_search\":"
-     << or_default(info.hnsw_ef_search_default, defaults.ef_search_default);
-  // The name before 1.6.0.
-  if (info.hnsw_ef_search_default > 0) {
-    os << ",\"hnsw_ef_search_default\":" << info.hnsw_ef_search_default;
+  const auto ivf = [&](uint32_t lists, uint32_t probes) {
+    // Without a number, that depends on how many vectors there are.
+    if (lists > 0) os << ",\"ivf_lists\":" << lists;
+    if (probes > 0) os << ",\"ivf_probes\":" << probes;
+  };
+  const HnswParams defaults;
+  if (info.vectors.empty()) {
+    os << ',';
+    DescribeVector(os, info.metric, info.encoding, info.index);
+  } else {
+    os << ",\"vectors\":{";
+    for (size_t i = 0; i < info.vectors.size(); ++i) {
+      const VectorInfo& v = info.vectors[i];
+      os << (i > 0 ? "," : "") << '"' << json::Escape(v.name)
+         << "\":{\"dimension\":" << v.dimension << ',';
+      DescribeVector(os, v.metric, v.encoding, v.index);
+      if (v.index == IndexKind::kHnsw) {
+        os << ",\"hnsw_m\":"
+           << or_default(v.hnsw_m, or_default(info.hnsw_m, defaults.m))
+           << ",\"hnsw_ef_construction\":"
+           << or_default(v.hnsw_ef_construction,
+                         or_default(info.hnsw_ef_construction,
+                                    defaults.ef_construction))
+           << ",\"hnsw_ef_search\":"
+           << or_default(v.hnsw_ef_search_default,
+                         or_default(info.hnsw_ef_search_default,
+                                    defaults.ef_search_default));
+      } else if (v.index == IndexKind::kIvf) {
+        ivf(or_default(v.ivf_lists, info.ivf_lists),
+            or_default(v.ivf_probes, info.ivf_probes));
+      }
+      os << '}';
+    }
+    os << '}';
   }
-#endif
+  os << ",\"storage_mode\":\"" << Lower(ToString(info.storage_mode)) << "\"";
+  if (info.vectors.empty()) {
+    os << ",\"hnsw_m\":" << or_default(info.hnsw_m, defaults.m)
+       << ",\"hnsw_ef_construction\":"
+       << or_default(info.hnsw_ef_construction, defaults.ef_construction)
+       << ",\"hnsw_ef_search\":"
+       << or_default(info.hnsw_ef_search_default, defaults.ef_search_default);
+    // The name before 1.6.0.
+    if (info.hnsw_ef_search_default > 0) {
+      os << ",\"hnsw_ef_search_default\":" << info.hnsw_ef_search_default;
+    }
+    ivf(info.ivf_lists, info.ivf_probes);
+  }
   os << ",\"max_vectors\":" << limits.max_vectors
      << ",\"memory_budget_bytes\":" << limits.memory_budget_bytes
      << ",\"max_qps\":" << limits.max_qps
      << ",\"storage_quota_bytes\":" << limits.storage_quota_bytes
      << ",\"isolation\":\"" << Lower(ToString(limits.isolation)) << "\"}";
   return os.str();
+}
+
+// Reads what to search for and how. InvalidArgument when it makes no sense.
+Status ParseSearch(const json::Object& body, SearchRequest* out) {
+  const auto bad = [](const char* what) {
+    return Status::InvalidArgument(what);
+  };
+  const auto whole = [&](const char* key, int64_t min, int64_t max,
+                         uint32_t* value) {
+    if (!body.Has(key)) return Status::Ok();
+    const auto got = body.GetInt(key);
+    if (!got || *got < min || *got > max) {
+      return Status::InvalidArgument(std::string(key) + " out of range");
+    }
+    *value = static_cast<uint32_t>(*got);
+    return Status::Ok();
+  };
+  for (const Status& st :
+       {whole("top_k", 1, kMaxTopK, &out->top_k),
+        whole("ef_search", 0, kMaxEfSearch, &out->ef_search),
+        whole("probes", 0, kMaxIvfLists, &out->probes),
+        whole("offset", 0, kMaxOffset, &out->offset)}) {
+    if (!st.ok()) return st;
+  }
+  if (body.Has("min_score")) {
+    const auto score = body.GetNumber("min_score");
+    if (!score) return bad("min_score must be a number");
+    out->min_score = static_cast<float>(*score);
+  }
+  if (body.Has("tags")) {
+    const auto tags = body.GetStringArray("tags");
+    if (!tags) return bad("tags must be strings");
+    out->tags.insert(tags->begin(), tags->end());
+  }
+
+  if (int{body.Has("vector")} + int{body.Has("vectors")} +
+          int{body.Has("like")} != 1) {
+    return bad("vector required (or vectors, or like; only one of them)");
+  }
+  if (body.Has("vector")) {
+    auto vector = body.GetFloatArray("vector");
+    if (!vector) return bad("vector must be an array of numbers");
+    out->vector = std::move(*vector);
+  } else if (body.Has("vectors")) {
+    const auto object = body.GetObject("vectors");
+    NamedVectors vectors;
+    if (!object || !ParseNamedVectors(*object, &vectors)) {
+      return bad("vectors must be an object of number arrays");
+    }
+    for (auto& [name, vector] : vectors) {
+      out->fields.push_back({name, std::move(vector), 1.0f});
+    }
+  } else {
+    auto id = body.GetString("like");
+    if (!id || !ValidDocId(*id)) return bad("like must be a document id");
+    out->like = std::move(*id);
+  }
+  if (body.Has("fields")) {
+    const auto names = body.GetStringArray("fields");
+    if (!names || names->empty()) {
+      return bad("fields must be names of vectors");
+    }
+    if (out->like.empty()) {
+      return bad("fields goes with like; vectors already names them");
+    }
+    for (const std::string& name : *names) {
+      out->fields.push_back({name, {}, 1.0f});
+    }
+  }
+  if (body.Has("weights")) {
+    const auto weights = body.GetObject("weights");
+    if (!weights) return bad("weights must be an object of numbers");
+    // With like alone, the weights tell the fields.
+    const bool names = out->fields.empty() && !out->like.empty();
+    for (const auto& [name, text] : weights->members()) {
+      const auto weight = json::ParseNumber(text);
+      if (!weight || *weight < 0 || *weight > 1e6) {
+        return bad("weights must be numbers from 0 to 1000000");
+      }
+      if (names) out->fields.push_back({name, {}, 1.0f});
+      const auto field = std::find_if(
+          out->fields.begin(), out->fields.end(),
+          [&n = name](const FieldQuery& f) { return f.field == n; });
+      if (field == out->fields.end()) {
+        return Status::InvalidArgument("weight of a vector not searched: " +
+                                       name);
+      }
+      field->weight = static_cast<float>(*weight);
+    }
+  }
+  if (body.Has("fusion")) {
+    const std::string fusion = body.GetString("fusion").value_or("");
+    if (fusion != "rank" && fusion != "score") {
+      return bad("fusion must be rank or score");
+    }
+    out->fusion = fusion == "rank" ? Fusion::kRank : Fusion::kScore;
+  }
+  return Status::Ok();
 }
 
 // Decodes %XX escapes (invalid escapes are kept verbatim). '+' is left as-is
@@ -426,15 +700,17 @@ bool SendResponse(int fd, const HttpResponse& resp, bool keep_alive) {
 ApiHandler::ApiHandler(Catalog* catalog, std::string expected_api_key)
     : catalog_(catalog), expected_api_key_(std::move(expected_api_key)) {}
 
+bool ApiHandler::Authorized(const HttpRequest& req) const {
+  return expected_api_key_.empty() ||
+         ConstantTimeEqual(req.api_key, expected_api_key_);
+}
+
 HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
   if (req.method == "GET" && req.path == "/health") {
     return {200, "application/json", "{\"ok\":true}"};
   }
 
-  if (!expected_api_key_.empty() &&
-      !ConstantTimeEqual(req.api_key, expected_api_key_)) {
-    return JsonStatus(401, "unauthorized");
-  }
+  if (!Authorized(req)) return JsonStatus(401, "unauthorized");
 
   if (req.method == "GET" && req.path == "/metrics") {
     const auto u = catalog_->Usage();
@@ -513,16 +789,18 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
       return {200, "application/json", DescribeCollection(*info)};
     }
     if (req.method == "PATCH") {
-      for (const char* key : {"dimension", "metric", "storage_mode", "hnsw_m",
-                              "hnsw_ef_construction"}) {
-        if (json::GetInt(req.body, key) || json::GetString(req.body, key)) {
+      const json::Object body(req.body);
+      for (const char* key :
+           {"dimension", "metric", "encoding", "index", "vectors",
+            "storage_mode", "hnsw_m", "hnsw_ef_construction", "ivf_lists"}) {
+        if (body.Has(key)) {
           return JsonStatus(400, std::string(key) +
                                      " is fixed when a collection is created");
         }
       }
       CollectionChanges changes;
       bool any = false;
-      if (auto error = ParseChanges(req.body, &changes, &any)) return *error;
+      if (auto error = ParseChanges(body, &changes, &any)) return *error;
       if (!any) return JsonStatus(400, "no setting to change");
       auto updated = catalog_->UpdateCollection(name, changes);
       if (!updated.ok()) return FromStatus(updated.status());
@@ -531,20 +809,39 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
     if (req.method == "PUT") {
       CollectionInfo info;
       info.name = name;
-      auto dim = json::GetInt(req.body, "dimension");
-      if (!dim || *dim <= 0) return JsonStatus(400, "dimension required");
-      if (*dim > static_cast<int64_t>(Catalog::kMaxDimension)) {
-        return JsonStatus(400, "dimension too large");
+      const json::Object body(req.body);
+      if (body.Has("vectors")) {
+        for (const char* key : {"dimension", "metric", "encoding", "index"}) {
+          if (body.Has(key)) {
+            return JsonStatus(400, std::string(key) +
+                                       " belongs to each of the vectors");
+          }
+        }
+        const auto vectors = body.GetObject("vectors");
+        if (!vectors || vectors->members().empty()) {
+          return JsonStatus(400, "vectors must be an object of vector settings");
+        }
+        for (const auto& [vector_name, text] : vectors->members()) {
+          if (vector_name.empty()) {
+            return JsonStatus(400, "invalid vector name");
+          }
+          VectorInfo vector;
+          vector.name = vector_name;
+          if (auto error = ParseVectorInfo(json::Object(text), &vector)) {
+            return *error;
+          }
+          info.vectors.push_back(std::move(vector));
+        }
+      } else {
+        VectorInfo vector;
+        if (auto error = ParseVectorInfo(body, &vector)) return *error;
+        info.dimension = vector.dimension;
+        info.metric = vector.metric;
+        info.encoding = vector.encoding;
+        info.index = vector.index;
       }
-      info.dimension = static_cast<uint32_t>(*dim);
-      auto metric_s = json::GetString(req.body, "metric");
-      const std::string metric_name =
-          metric_s.has_value() && !metric_s->empty() ? *metric_s : "cosine";
-      auto metric = Catalog::MetricFromString(metric_name);
-      if (!metric.ok()) return FromStatus(metric.status());
-      info.metric = metric.value();
-      if (auto sm = json::GetString(req.body, "storage_mode")) {
-        const std::string& mode = *sm;
+      if (body.Has("storage_mode")) {
+        const std::string mode = body.GetString("storage_mode").value_or("");
         if (mode == "hot" || mode == "HOT") {
           info.storage_mode = StorageMode::kHot;
         } else if (mode == "warm" || mode == "WARM") {
@@ -556,20 +853,25 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
         }
       }
       CollectionChanges settings;
-      if (auto error = ParseChanges(req.body, &settings)) return *error;
+      if (auto error = ParseChanges(body, &settings)) return *error;
       settings.ApplyTo(&info);
 #if ASTER_ENABLE_HNSW
       std::optional<uint32_t> m, ef_construction;
-      if (!ReadSetting(req.body, "hnsw_m", 2, kMaxHnswM, &m)) {
+      if (!ReadSetting(body, "hnsw_m", 2, kMaxHnswM, &m)) {
         return BadSetting("hnsw_m", 2, kMaxHnswM);
       }
-      if (!ReadSetting(req.body, "hnsw_ef_construction", 1, kMaxEfConstruction,
+      if (!ReadSetting(body, "hnsw_ef_construction", 1, kMaxEfConstruction,
                        &ef_construction)) {
         return BadSetting("hnsw_ef_construction", 1, kMaxEfConstruction);
       }
       info.hnsw_m = m.value_or(0);
       info.hnsw_ef_construction = ef_construction.value_or(0);
 #endif
+      std::optional<uint32_t> lists;
+      if (!ReadSetting(body, "ivf_lists", 1, kMaxIvfLists, &lists)) {
+        return BadSetting("ivf_lists", 1, kMaxIvfLists);
+      }
+      info.ivf_lists = lists.value_or(0);
       auto st = catalog_->CreateCollection(info);
       if (!st.ok()) {
         const std::string& msg = st.message();
@@ -602,9 +904,12 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
       if (!stats) return JsonStatus(404, "collection not found");
       std::ostringstream os;
       os << "{\"name\":\"" << json::Escape(name)
-         << "\",\"dimension\":" << stats->dimension << ",\"metric\":\""
-         << Catalog::MetricToString(stats->metric)
-         << "\",\"vectors_estimate\":" << stats->vectors_estimate
+         << "\",\"dimension\":" << stats->dimension;
+      if (stats->vectors.empty()) {
+        os << ",\"metric\":\"" << Catalog::MetricToString(stats->metric)
+           << "\"";
+      }
+      os << ",\"vectors_estimate\":" << stats->vectors_estimate
          << ",\"segment_count\":" << stats->segments
          << ",\"memtable_rows\":" << stats->memtable_rows
          << ",\"write_memory_bytes\":" << stats->write_memory_bytes
@@ -614,7 +919,7 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
       return {200, "application/json", os.str()};
     }
     if (action == "docs" && req.method == "POST") {
-      const auto docs = json::GetObjectArray(req.body, "docs");
+      const auto docs = json::Object(req.body).GetObjectArray("docs");
       if (!docs) return JsonStatus(400, "docs must be an array of objects");
       if (docs->size() > kMaxBatchDocs) {
         return JsonStatus(400, "too many docs in one batch");
@@ -623,15 +928,20 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
       std::vector<Row> rows;
       rows.reserve(docs->size());
       std::unordered_set<std::string> ids;
+      SchemaOf schema(catalog_, name);
       for (size_t i = 0; i < docs->size(); ++i) {
-        const auto fail = [i](const char* what) {
+        const auto fail = [i](const std::string& what) {
           return JsonStatus(400, "docs[" + std::to_string(i) + "]: " + what);
         };
+        const json::Object doc((*docs)[i]);
         Row row;
-        if (auto id = json::GetString((*docs)[i], "id")) row.id = std::move(*id);
+        if (auto id = doc.GetString("id")) row.id = std::move(*id);
         if (!ValidDocId(row.id)) return fail("invalid document id");
         if (!ids.insert(row.id).second) return fail("duplicate document id");
-        if (!ParseDocument((*docs)[i], now, &row)) return fail("vector required");
+        if (auto st = ParseDocument(doc, now, schema, &row); !st.ok()) {
+          return st.code() == StatusCode::kInvalidArgument ? fail(st.message())
+                                                           : FromStatus(st);
+        }
         rows.push_back(std::move(row));
       }
       const size_t n = rows.size();
@@ -669,24 +979,9 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
       return {200, "application/json", "{\"status\":\"compacted\"}"};
     }
     if (action == "search" && req.method == "POST") {
-      auto vec = json::GetFloatArray(req.body, "vector");
-      if (!vec) return JsonStatus(400, "vector required");
       SearchRequest search;
-      search.vector = std::move(*vec);
-      if (auto k = json::GetInt(req.body, "top_k")) {
-        if (*k <= 0 || *k > static_cast<int64_t>(kMaxTopK)) {
-          return JsonStatus(400, "top_k out of range");
-        }
-        search.top_k = static_cast<uint32_t>(*k);
-      }
-      if (auto ef = json::GetInt(req.body, "ef_search")) {
-        if (*ef < 0 || *ef > kMaxEfSearch) {
-          return JsonStatus(400, "ef_search out of range");
-        }
-        search.ef_search = static_cast<uint32_t>(*ef);
-      }
-      if (auto tags = json::GetStringArray(req.body, "tags")) {
-        search.tags.insert(tags->begin(), tags->end());
+      if (auto st = ParseSearch(json::Object(req.body), &search); !st.ok()) {
+        return FromStatus(st);
       }
       const auto t0 = std::chrono::steady_clock::now();
       auto hits = catalog_->Search(name, search);
@@ -700,17 +995,24 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
           .Observe(ms);
       if (!hits.ok()) return FromStatus(hits.status());
       MetricsRegistry::Instance().Counter("searches_total").Inc();
-      std::ostringstream os;
-      os << "{\"hits\":[";
-      bool first = true;
-      for (const auto& h : hits.value()) {
-        if (!first) os << ',';
-        first = false;
-        os << "{\"id\":\"" << json::Escape(h.id) << "\",\"score\":" << h.score
-           << "}";
+      std::string out = "{\"hits\":[";
+      for (const SearchHit& hit : hits.value()) {
+        if (out.back() == '}') out += ',';
+        out += "{\"id\":\"" + json::Escape(hit.id) + "\",\"score\":";
+        json::AppendFloat(&out, hit.score + 0.0f);  // no "-0"
+        if (!hit.field_scores.empty()) {
+          out += ",\"scores\":{";
+          for (const FieldScore& field : hit.field_scores) {
+            if (out.back() != '{') out += ',';
+            out += '"' + json::Escape(field.field) + "\":";
+            json::AppendFloat(&out, field.score + 0.0f);
+          }
+          out += '}';
+        }
+        out += '}';
       }
-      os << "]}";
-      return {200, "application/json", os.str()};
+      out += "]}";
+      return {200, "application/json", std::move(out)};
     }
     return JsonStatus(404, "not found");
   }
@@ -727,28 +1029,40 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
       MetricsRegistry::Instance().Counter("gets_total").Inc();
       if (!row.value()) return JsonStatus(404, "document not found");
       const Row& r = *row.value();
-      std::ostringstream os;
-      os << "{\"id\":\"" << json::Escape(r.id) << "\",\"vector\":[";
-      for (size_t i = 0; i < r.vector.size(); ++i) {
-        if (i) os << ',';
-        os << r.vector[i];
+      auto schema = catalog_->Schema(name);
+      if (!schema.ok()) return FromStatus(schema.status());
+      std::string out = "{\"id\":\"" + json::Escape(r.id) + "\",";
+      if (schema.value()->named()) {
+        out += "\"vectors\":{";
+        for (const auto& [field, vector] : schema.value()->Split(r.vector)) {
+          if (out.back() != '{') out += ',';
+          out += '"' + json::Escape(field) + "\":";
+          AppendVector(&out, vector);
+        }
+        out += '}';
+      } else {
+        out += "\"vector\":";
+        AppendVector(&out, r.vector);
       }
-      os << "],\"tags\":[";
-      bool first = true;
-      for (const auto& t : r.tags) {
-        if (!first) os << ',';
-        first = false;
-        os << '"' << json::Escape(t) << '"';
+      out += ",\"tags\":[";
+      for (const std::string& tag : r.tags) {
+        if (out.back() != '[') out += ',';
+        out += '"' + json::Escape(tag) + '"';
       }
-      os << "],\"timestamp\":" << r.timestamp << ",\"metadata\":\""
-         << json::Escape(r.metadata) << "\"}";
-      return {200, "application/json", os.str()};
+      out += "],\"timestamp\":" + std::to_string(r.timestamp) +
+             ",\"metadata\":\"" + json::Escape(r.metadata) + "\"}";
+      return {200, "application/json", std::move(out)};
     }
     if (req.method == "PUT") {
       Row row;
       row.id = id;
-      if (!ParseDocument(req.body, NowMicros(), &row)) {
-        return JsonStatus(400, "vector required");
+      {
+        SchemaOf schema(catalog_, name);
+        if (auto st = ParseDocument(json::Object(req.body), NowMicros(), schema,
+                                    &row);
+            !st.ok()) {
+          return FromStatus(st);
+        }
       }
       const auto t0 = std::chrono::steady_clock::now();
       auto st = catalog_->Upsert(name, std::move(row));
@@ -762,16 +1076,22 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
       return {200, "application/json", "{\"status\":\"ok\"}"};
     }
     if (req.method == "DELETE") {
-      Timestamp ts = 0;
-      if (auto q = QueryParam(req.query, "timestamp"); !q.empty()) {
-        ts = static_cast<Timestamp>(std::stoull(q));
-      } else if (auto body_ts = json::GetInt(req.body, "timestamp")) {
-        ts = static_cast<Timestamp>(*body_ts);
-      } else {
-        ts = static_cast<Timestamp>(
-            std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::system_clock::now().time_since_epoch())
-                .count());
+      Timestamp ts = NowMicros();
+      const std::string param = QueryParam(req.query, "timestamp");
+      const json::Object body(req.body);
+      if (!param.empty() || body.Has("timestamp")) {
+        int64_t given = -1;
+        if (param.empty()) {
+          given = body.GetInt("timestamp").value_or(-1);
+        } else if (const auto [end, error] = std::from_chars(
+                       param.data(), param.data() + param.size(), given);
+                   error != std::errc() || end != param.data() + param.size()) {
+          given = -1;
+        }
+        if (given < 0) {
+          return JsonStatus(400, "timestamp must be a whole number >= 0");
+        }
+        ts = static_cast<Timestamp>(given);
       }
       const auto t0 = std::chrono::steady_clock::now();
       auto st = catalog_->Delete(name, id, ts);
@@ -888,6 +1208,12 @@ void HttpServer::HandleClient(int fd) {
     if (!ParseHead(std::string_view(in).substr(0, head_end), &head)) return;
     if (head.has_transfer_encoding) {
       SendResponse(fd, JsonStatus(411, "Content-Length required"), false);
+      return;
+    }
+    // Strangers do not get to fill the memory with a body.
+    if (head.body_bytes > kMaxHeaderBytes &&
+        !handler_.Authorized(head.request)) {
+      SendResponse(fd, JsonStatus(401, "unauthorized"), false);
       return;
     }
     const size_t body_begin = head_end + 4;

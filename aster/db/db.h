@@ -44,6 +44,8 @@
 #include "aster/core/version.h"
 #include "aster/db/resource_limits.h"
 #include "aster/db/storage_mode.h"
+#include "aster/db/vector_schema.h"
+#include "aster/index/vector_field.h"
 #include "aster/storage/memtable.h"
 #include "aster/storage/segment.h"
 #include "aster/storage/storage_policy.h"
@@ -78,6 +80,13 @@ class Db {
     // Sealed-segment vector packing (RAM + SSTable). Memtable/WAL stay
     // float32. See docs/vector-encoding.md.
     VectorEncoding vector_encoding = VectorEncoding::kFloat32;
+    // How sealed segments are searched (docs/indexing.md).
+    IndexKind index = IndexKind::kHnsw;
+    IvfParams ivf_params{};
+    // Named vectors, for rows with several. Replaces dimension, metric,
+    // vector_encoding, index, hnsw_params and ivf_params. Fill Row::vector with
+    // JoinVectors(). Fixed for the life of the data_dir.
+    std::vector<VectorField> vectors;
     // Residency of sealed vectors / HNSW layers (default: cold mmap vectors).
     // See aster/storage/storage_policy.h and docs/vector-encoding.md.
     StoragePolicy storage_policy{};
@@ -176,6 +185,11 @@ class Db {
   // the batch; earlier rows stay applied.
   Status UpsertBatch(std::vector<Row> rows);
 
+  // Stores a row's named vectors in row->vector, and reads them back from it.
+  // Every row needs at least one of them.
+  Status JoinVectors(const NamedVectors& vectors, Row* row) const;
+  NamedVectors SplitVectors(const Row& row) const;
+
   // Tombstone delete; needs a timestamp newer than the live row to win LWW.
   Status Delete(const RowId& id, Timestamp timestamp);
 
@@ -191,6 +205,9 @@ class Db {
   // Top-k over memtable + segments; higher score is always better. Exact
   // except in segments whose HNSW graph is READY. A non-empty request.tags
   // keeps only rows with all of these tags and is always answered exactly.
+  // A request over several vector fields ranks rows by request.fusion.
+  // NotFound when request.like names no live row, InvalidArgument when the
+  // request does not suit the vectors rows have.
   // Enforces max_qps when configured; returns ResourceExhausted on exceed.
   // Prefer this overload when callers need Status (Catalog / RPC).
   Result<std::vector<SearchHit>> TrySearch(const SearchRequest& request) const;
@@ -245,6 +262,13 @@ class Db {
   // Online quota / isolation update (docs/design.md: limits are safe
   // online). Also syncs Options::memory_budget_bytes from the limits struct.
   Status SetResourceLimits(ResourceLimits limits);
+
+  // How hard searches of a field try when the request does not say: ef_search
+  // for graphs, lists read for IVF. 0 keeps the current value.
+  void SetSearchDefaults(size_t field, uint32_t ef_search, uint32_t probes);
+
+  // What the vectors of rows are. Immutable after construction.
+  const VectorSchema& vector_schema() const;
 
   // Immutable after construction.
   const std::string& data_dir() const;

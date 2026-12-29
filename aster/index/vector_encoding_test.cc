@@ -45,7 +45,9 @@ TEST(VectorEncoding, NamesAndKnown) {
                "binary_rabitq");
   EXPECT_TRUE(IsKnownVectorEncoding(0));
   EXPECT_TRUE(IsKnownVectorEncoding(3));
-  EXPECT_FALSE(IsKnownVectorEncoding(4));
+  EXPECT_STREQ(VectorEncodingName(VectorEncoding::kBits), "bits");
+  EXPECT_TRUE(IsKnownVectorEncoding(4));
+  EXPECT_FALSE(IsKnownVectorEncoding(5));
   EXPECT_FALSE(IsKnownVectorEncoding(255));
 }
 

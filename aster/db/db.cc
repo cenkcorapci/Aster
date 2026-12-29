@@ -7,16 +7,39 @@
 namespace aster {
 
 Db::Impl::Impl(Options options)
-    : options_(std::move(options)),
-      storage_mode_(options_.storage_mode),
-      active_(std::make_shared<Stage>(options_.metric)) {
+    : options_(std::move(options)), storage_mode_(options_.storage_mode) {
+  VectorField unnamed;
+  unnamed.dimension = options_.dimension;
+  unnamed.metric = options_.metric;
+  unnamed.encoding = options_.vector_encoding;
+  unnamed.index = options_.index;
+  unnamed.ivf = options_.ivf_params;
 #if ASTER_ENABLE_HNSW
   // Accuracy profiles map onto concrete HNSW params deterministically.
   if (options_.accuracy_profile.has_value()) {
     options_.hnsw_params =
         HnswParamsFromAccuracyProfile(*options_.accuracy_profile);
+    for (VectorField& field : options_.vectors) {
+      field.hnsw = options_.hnsw_params;
+    }
   }
+  unnamed.hnsw = options_.hnsw_params;
 #endif
+  auto schema = VectorSchema::Make(unnamed, options_.vectors);
+  if (schema.ok()) {
+    schema_ = std::move(schema).value();
+  } else {
+    setup_ = schema.status();
+    schema_ = VectorSchema::Make({}, {}).value();
+  }
+  active_ = std::make_shared<Stage>(schema_);
+  for (size_t i = 0; i < schema_.fields().size(); ++i) {
+    const VectorField& field = schema_.fields()[i];
+#if ASTER_ENABLE_HNSW
+    ef_search_[i] = field.hnsw.ef_search_default;
+#endif
+    probes_[i] = field.ivf.probes;
+  }
   auto view = std::make_shared<View>();
   view->active = active_;
   view_ = std::move(view);
@@ -43,6 +66,7 @@ Result<std::unique_ptr<Db>> Db::Open(Options options) {
     return Status::InvalidArgument("Open requires data_dir");
   }
   auto impl = std::make_unique<Impl>(std::move(options));
+  if (auto st = impl->setup(); !st.ok()) return st;
   if (auto st = impl->Recover(); !st.ok()) return st;
   impl->StartThreads();
   return std::unique_ptr<Db>(new Db(std::move(impl)));
@@ -51,6 +75,14 @@ Result<std::unique_ptr<Db>> Db::Open(Options options) {
 Status Db::Upsert(Row row) { return impl_->Write({&row, 1}); }
 
 Status Db::UpsertBatch(std::vector<Row> rows) { return impl_->Write(rows); }
+
+Status Db::JoinVectors(const NamedVectors& vectors, Row* row) const {
+  return impl_->schema().Join(vectors, &row->vector);
+}
+
+NamedVectors Db::SplitVectors(const Row& row) const {
+  return impl_->schema().Split(row.vector);
+}
 
 Status Db::Delete(const RowId& id, Timestamp timestamp) {
   Row tombstone;
@@ -121,6 +153,12 @@ ResourceLimits Db::resource_limits() const { return impl_->resource_limits(); }
 Status Db::SetResourceLimits(ResourceLimits limits) {
   return impl_->SetResourceLimits(limits);
 }
+
+void Db::SetSearchDefaults(size_t field, uint32_t ef_search, uint32_t probes) {
+  impl_->SetSearchDefaults(field, ef_search, probes);
+}
+
+const VectorSchema& Db::vector_schema() const { return impl_->schema(); }
 
 const std::string& Db::data_dir() const { return impl_->data_dir(); }
 

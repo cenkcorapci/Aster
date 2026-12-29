@@ -10,6 +10,10 @@ namespace aster {
 namespace rpc {
 namespace {
 
+// As in the HTTP API.
+constexpr int32_t kMaxTopK = 1000;
+constexpr int32_t kMaxEfSearch = 100'000;
+
 [[noreturn]] void ThrowStatus(const Status& st) {
   AsterError err;
   err.__set_code(static_cast<int32_t>(st.code()));
@@ -148,6 +152,9 @@ void AsterHandler::upsert(const std::string& collection, const Document& doc,
   if (doc.__isset.metadata) row.metadata = doc.metadata;
   if (doc.__isset.tags) row.tags = doc.tags;
   if (doc.__isset.timestampMicros) {
+    if (doc.timestampMicros < 0) {
+      ThrowStatus(Status::InvalidArgument("timestampMicros must be >= 0"));
+    }
     row.timestamp = static_cast<Timestamp>(doc.timestampMicros);
   } else {
     row.timestamp = NowMicros();
@@ -162,6 +169,11 @@ void AsterHandler::get(Document& _return, const std::string& collection,
   if (!got.ok()) ThrowStatus(got.status());
   if (!got.value().has_value()) {
     ThrowStatus(Status::NotFound("document not found"));
+  }
+  const auto schema = catalog_->Schema(collection);
+  if (schema.ok() && schema.value()->named()) {
+    ThrowStatus(Status::InvalidArgument(
+        "collections with named vectors need the HTTP API"));
   }
   const Row& row = *got.value();
   _return.__set_id(row.id);
@@ -179,8 +191,16 @@ void AsterHandler::remove(const std::string& collection, const std::string& id,
 void AsterHandler::search(SearchResponse& _return, const SearchRequest& req) {
   ::aster::SearchRequest local;
   local.vector = DecodeVector(req.vector);
-  local.top_k = req.__isset.topK ? static_cast<uint32_t>(req.topK) : 10u;
+  if (req.__isset.topK) {
+    if (req.topK <= 0 || req.topK > kMaxTopK) {
+      ThrowStatus(Status::InvalidArgument("topK out of range"));
+    }
+    local.top_k = static_cast<uint32_t>(req.topK);
+  }
   if (req.__isset.efSearch) {
+    if (req.efSearch < 0 || req.efSearch > kMaxEfSearch) {
+      ThrowStatus(Status::InvalidArgument("efSearch out of range"));
+    }
     local.ef_search = static_cast<uint32_t>(req.efSearch);
   }
   if (req.__isset.tags) local.tags = req.tags;

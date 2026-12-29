@@ -20,6 +20,7 @@ enum class VectorEncoding : uint8_t {
   kFloat16 = 1,
   kInt8Sq = 2,        // per-vector scalar int8 + f32 scale
   kBinaryRabitq = 3,  // 1-bit RaBitQ-style codes + f32 scale
+  kBits = 4,          // vectors of 0 and 1, one bit each; set when above 0
 };
 
 const char* VectorEncodingName(VectorEncoding enc);
@@ -31,6 +32,51 @@ uint64_t PackedPayloadBytes(VectorEncoding enc, uint32_t dim, uint64_t count);
 
 // Bytes for a single vector's codes (excluding shared headers).
 uint64_t BytesPerVector(VectorEncoding enc, uint32_t dim);
+
+// How the vectors of one row are packed. Usually that is a single vector, whose
+// codes are stored as they are. Rows with named vectors have one part per
+// field: their float vectors are joined end to end, NaN standing for one the row
+// does not have, and their codes are preceded by a u32 mask of the parts
+// present. Codes of each part start 4-byte aligned; those of a missing one are
+// zero.
+class VectorLayout {
+ public:
+  static constexpr size_t kMaxParts = 16;
+  struct Part {
+    uint32_t dimension = 0;
+    VectorEncoding encoding = VectorEncoding::kFloat32;
+    uint32_t first = 0;  // position of the part in the joined float vector
+    size_t offset = 0;   // and of its codes among the row's
+
+    bool operator==(const Part&) const = default;
+  };
+
+  VectorLayout() = default;
+  VectorLayout(VectorEncoding encoding, uint32_t dimension);
+  // Named vectors. `parts` needs dimension and encoding only.
+  explicit VectorLayout(std::vector<Part> parts);
+
+  bool named() const { return named_; }
+  const std::vector<Part>& parts() const { return parts_; }
+  uint32_t dimension() const { return dimension_; }  // of all parts together
+  size_t stride() const { return stride_; }          // bytes per row
+
+  // `out` must have room for stride() bytes.
+  Status Encode(VectorView joined, uint8_t* out) const;
+  Status Decode(const uint8_t* codes, std::span<float> joined) const;
+  // Whether the row with these codes has a vector for the part.
+  bool Has(const uint8_t* codes, size_t part) const;
+  // The same for a joined float vector.
+  static bool Has(VectorView joined, const Part& part);
+
+  bool operator==(const VectorLayout&) const = default;
+
+ private:
+  bool named_ = false;
+  std::vector<Part> parts_;
+  uint32_t dimension_ = 0;
+  size_t stride_ = 0;
+};
 
 // Encode one vector into `out` (must have capacity BytesPerVector).
 // Returns bytes written.
@@ -79,6 +125,25 @@ class CompactVectorStore {
       VectorEncoding enc, uint32_t dim, uint64_t count,
       std::span<const uint8_t> payload, std::shared_ptr<void> keep_alive);
 
+  // The same for rows packed by any layout. Without `keep_alive` the payload is
+  // copied.
+  static Result<CompactVectorStore> FromPayload(const VectorLayout& layout,
+                                                uint64_t count,
+                                                std::vector<uint8_t> payload);
+  static Result<CompactVectorStore> FromMappedPayload(
+      const VectorLayout& layout, uint64_t count,
+      std::span<const uint8_t> payload, std::shared_ptr<void> keep_alive);
+
+  // One part of every row, viewed in `whole`, which it keeps alive. That is
+  // `whole` itself unless its layout has named parts. Rows without the part
+  // read as zeros; see Has().
+  static std::shared_ptr<const CompactVectorStore> PartOf(
+      std::shared_ptr<const CompactVectorStore> whole, size_t part);
+  const VectorLayout& layout() const { return layout_; }
+  bool Has(size_t index, size_t part) const {
+    return layout_.Has(payload_ptr_ + index * stride_, part);
+  }
+
   // Materialise a heap copy (for Residency::kPinned).
   Result<CompactVectorStore> PinToHeap() const;
 
@@ -112,9 +177,10 @@ class CompactVectorStore {
   std::span<const uint8_t> PayloadSpan() const {
     return {payload_ptr_, payload_size_};
   }
-  // Codes of vector i start at data() + i * stride().
+  // Codes of vector i are the code_bytes() at data() + i * stride().
   const uint8_t* data() const { return payload_ptr_; }
   size_t stride() const { return stride_; }
+  size_t code_bytes() const { return layout_.stride(); }
 
   // 1 / |v| for every decoded vector (0 for a zero vector), computed on first
   // use and shared by every index over this store. Cosine search over float
@@ -122,6 +188,8 @@ class CompactVectorStore {
   const std::vector<float>& InverseNorms() const;
 
  private:
+  void SetLayout(const VectorLayout& layout, uint64_t count);
+
   struct NormCache {
     std::once_flag once;
     std::vector<float> inverse;
@@ -129,8 +197,9 @@ class CompactVectorStore {
 
   VectorEncoding encoding_ = VectorEncoding::kFloat32;
   uint32_t dim_ = 0;
+  VectorLayout layout_;
   size_t count_ = 0;
-  size_t stride_ = 0;  // bytes per vector
+  size_t stride_ = 0;  // from one vector to the next
   std::vector<uint8_t> owned_;
   const uint8_t* payload_ptr_ = nullptr;
   size_t payload_size_ = 0;

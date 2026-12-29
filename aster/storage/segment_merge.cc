@@ -115,10 +115,9 @@ SegmentMerge::SegmentMerge(
 }
 
 std::vector<SegmentMerge::Range> SegmentMerge::Split(
-    uint64_t max_bytes, VectorEncoding encoding) const {
+    uint64_t max_bytes, uint64_t vector_bytes) const {
   // Id, metadata and tag blocks have their own overhead per row.
   constexpr uint64_t kRowOverhead = 64;
-  const uint64_t vector_bytes = BytesPerVector(encoding, dimension_);
   std::vector<Range> ranges;
   size_t begin = 0;
   uint64_t bytes = 0;
@@ -168,9 +167,9 @@ std::vector<float> SegmentMerge::VectorOf(size_t row) const {
   return inputs_[rows_[row].input]->MaterializeRow(rows_[row].ordinal).vector;
 }
 
-Status SegmentMerge::AppendCodes(size_t row, VectorEncoding encoding,
+Status SegmentMerge::AppendCodes(size_t row, const VectorLayout& layout,
                                  std::string* out) const {
-  return inputs_[rows_[row].input]->AppendCodes(rows_[row].ordinal, encoding,
+  return inputs_[rows_[row].input]->AppendCodes(rows_[row].ordinal, layout,
                                                 out);
 }
 
@@ -179,12 +178,13 @@ Result<std::shared_ptr<const CompactVectorStore>> SegmentMerge::Pack(
   std::vector<uint8_t> payload;
   payload.reserve(static_cast<size_t>(PackedPayloadBytes(
       encoding, dimension_, range.end - range.begin)));
+  const VectorLayout layout(encoding, dimension_);
   std::string codes;
   uint64_t count = 0;
   for (size_t i = range.begin; i < range.end; ++i) {
     if (IsTombstone(i)) continue;
     codes.clear();
-    if (auto st = AppendCodes(i, encoding, &codes); !st.ok()) return st;
+    if (auto st = AppendCodes(i, layout, &codes); !st.ok()) return st;
     payload.insert(payload.end(), codes.begin(), codes.end());
     ++count;
   }
@@ -198,22 +198,32 @@ Result<std::shared_ptr<const CompactVectorStore>> SegmentMerge::Pack(
 #if ASTER_ENABLE_HNSW
 Result<HnswGraph> SegmentMerge::BuildGraph(Range range, const Segment& output,
                                            HnswBuilder& builder,
-                                           double max_removed) const {
-  const CompactVectorStore& vectors = *output.packed_vectors();
-  const std::vector<uint32_t>& slots = *output.ShareLiveSlots();
-  std::vector<uint32_t> ordinals(vectors.size());
+                                           double max_removed,
+                                           size_t field) const {
+  const auto vectors = output.FieldVectors(field);
+  const auto field_slots = output.FieldSlots(field);
+  const std::vector<uint32_t>& slots = *field_slots;
+  // Nodes are the rows that have a vector, in order.
+  std::vector<uint32_t> ordinals;
+  std::vector<uint32_t> node_slots;
   std::vector<size_t> survivors(inputs_.size());
-  for (size_t i = range.begin; i < range.end; ++i) {
-    const uint32_t slot = slots[i - range.begin];
-    if (slot == kNoSlot) continue;
-    ordinals[slot] = static_cast<uint32_t>(i - range.begin);
-    ++survivors[rows_[i].input];
+  ordinals.reserve(vectors->size());
+  bool identity = true;
+  for (uint32_t row = 0; row < slots.size(); ++row) {
+    if (slots[row] == kNoSlot) continue;
+    identity = identity && slots[row] == ordinals.size();
+    ordinals.push_back(row);
+    ++survivors[rows_[range.begin + row].input];
+  }
+  if (!identity) {
+    node_slots.reserve(ordinals.size());
+    for (uint32_t row : ordinals) node_slots.push_back(slots[row]);
   }
 
   const HnswGraph* base = nullptr;
   uint32_t base_input = 0;
   for (uint32_t i = 0; i < inputs_.size() && max_removed >= 0.0; ++i) {
-    const VectorIndex* index = inputs_[i]->hnsw_index();
+    const VectorIndex* index = inputs_[i]->hnsw_index(field);
     const HnswGraph* graph = index != nullptr ? index->graph() : nullptr;
     if (graph == nullptr || survivors[i] == 0) continue;
     const double removed =
@@ -224,20 +234,22 @@ Result<HnswGraph> SegmentMerge::BuildGraph(Range range, const Segment& output,
       base_input = i;
     }
   }
-  if (base == nullptr) return builder.Build(vectors, std::move(ordinals));
+  if (base == nullptr) {
+    return builder.Build(*vectors, std::move(ordinals), node_slots);
+  }
 
-  std::vector<uint32_t> slot_of_row(inputs_[base_input]->row_count(),
+  std::vector<uint32_t> node_of_row(inputs_[base_input]->row_count(),
                                     HnswBuilder::kRemoved);
-  for (size_t i = range.begin; i < range.end; ++i) {
-    if (rows_[i].input == base_input && slots[i - range.begin] != kNoSlot) {
-      slot_of_row[rows_[i].ordinal] = slots[i - range.begin];
-    }
+  for (uint32_t node = 0; node < ordinals.size(); ++node) {
+    const Source& source = rows_[range.begin + ordinals[node]];
+    if (source.input == base_input) node_of_row[source.ordinal] = node;
   }
-  std::vector<uint32_t> base_slots(base->node_count());
-  for (uint32_t node = 0; node < base_slots.size(); ++node) {
-    base_slots[node] = slot_of_row[base->RowOrdinal(node)];
+  std::vector<uint32_t> base_nodes(base->node_count());
+  for (uint32_t node = 0; node < base_nodes.size(); ++node) {
+    base_nodes[node] = node_of_row[base->RowOrdinal(node)];
   }
-  return builder.Extend(*base, base_slots, vectors, std::move(ordinals));
+  return builder.Extend(*base, base_nodes, *vectors, std::move(ordinals),
+                        node_slots);
 }
 #endif  // ASTER_ENABLE_HNSW
 

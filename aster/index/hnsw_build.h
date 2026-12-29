@@ -38,21 +38,24 @@ class HnswBuilder {
   Result<HnswGraph> Build(const std::vector<std::vector<float>>& vectors,
                           const std::vector<uint32_t>& row_ordinals);
 
-  // Builds over packed codes, compared as if decoded: node i is slot i.
+  // Builds over packed codes, compared as if decoded: node i is slot i or,
+  // with `slots`, slot slots[i].
   Result<HnswGraph> Build(const CompactVectorStore& vectors,
-                          std::vector<uint32_t> row_ordinals);
+                          std::vector<uint32_t> row_ordinals,
+                          std::span<const uint32_t> slots = {});
 
   // Same result shape as Build(vectors, row_ordinals), but starts from `base`,
-  // a graph over some of these vectors: node b of `base` is slot base_slots[b],
-  // or kRemoved when its vector is gone. Removed nodes are unlinked and their
-  // neighbors reconnected; only slots not covered by `base` are inserted. Much
-  // cheaper than Build when `base` covers most slots. Falls back to Build when
-  // `base` was made with another M.
+  // a graph over some of these vectors: node b of `base` is node base_nodes[b]
+  // of the new graph, or kRemoved when its vector is gone. Removed nodes are
+  // unlinked and their neighbors reconnected; only nodes not covered by `base`
+  // are inserted. Much cheaper than Build when `base` covers most nodes. Falls
+  // back to Build when `base` was made with another M.
   static constexpr uint32_t kRemoved = 0xFFFFFFFFu;
   Result<HnswGraph> Extend(const HnswGraph& base,
-                           std::span<const uint32_t> base_slots,
+                           std::span<const uint32_t> base_nodes,
                            const CompactVectorStore& vectors,
-                           std::vector<uint32_t> row_ordinals);
+                           std::vector<uint32_t> row_ordinals,
+                           std::span<const uint32_t> slots = {});
 
   // Makes a running Build or Extend return kUnavailable soon after `*cancel`
   // becomes true. `cancel` must outlive the call.

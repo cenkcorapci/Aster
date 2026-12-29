@@ -33,6 +33,8 @@ float Float16Dot(const float* query, const uint8_t* codes, size_t n);
 
 // Number of differing bits.
 uint32_t HammingDistance(const uint8_t* a, const uint8_t* b, size_t bytes);
+// Number of bits set in both.
+uint32_t CommonBits(const uint8_t* a, const uint8_t* b, size_t bytes);
 
 // Name of the int8 backend in use: "scalar", "neon", "neon-dotprod", "avx2" or
 // "avx512-vnni". For logs, benchmarks and tests.

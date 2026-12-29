@@ -18,16 +18,14 @@ constexpr uint32_t kNoSlot = 0xFFFFFFFFu;
 
 }  // namespace
 
-Segment::Segment(uint64_t id, Metric metric,
-                 std::shared_ptr<const RowTable> rows,
-                 std::unique_ptr<VectorIndex> index, VectorEncoding encoding,
+Segment::Segment(uint64_t id, std::shared_ptr<const RowTable> rows,
+                 std::vector<Field> fields, VectorEncoding encoding,
                  std::shared_ptr<const CompactVectorStore> packed,
                  std::shared_ptr<const std::vector<uint32_t>> live_slots)
     : id_(id),
-      metric_(metric),
       rows_(std::move(rows)),
       id_filter_(rows_->size()),
-      index_(std::move(index)),
+      fields_(std::move(fields)),
       vector_encoding_(encoding),
       packed_(std::move(packed)),
       live_slots_(std::move(live_slots)) {
@@ -54,9 +52,11 @@ std::shared_ptr<const Segment> Segment::Build(uint64_t id, Metric metric,
 
 std::shared_ptr<const Segment> Segment::Build(
     uint64_t id, Metric metric, std::shared_ptr<const RowTable> rows) {
-  auto index = BuildExactIndex(metric, rows);
+  std::vector<Field> fields(1);
+  fields[0].metric = metric;
+  fields[0].exact = BuildExactIndex(metric, rows);
   return std::shared_ptr<const Segment>(
-      new Segment(id, metric, std::move(rows), std::move(index),
+      new Segment(id, std::move(rows), std::move(fields),
                   VectorEncoding::kFloat32, nullptr, nullptr));
 }
 
@@ -104,18 +104,49 @@ Result<std::shared_ptr<const Segment>> Segment::BuildFromPacked(
     std::shared_ptr<const CompactVectorStore> packed,
     std::shared_ptr<const std::vector<uint32_t>> live_slots,
     VectorEncoding encoding) {
+  if (packed && packed->encoding() != encoding) {
+    return Status::InvalidArgument("unexpected vector encoding");
+  }
+  return BuildFromPacked(id, std::vector<Metric>{metric}, std::move(rows),
+                         std::move(packed), std::move(live_slots));
+}
+
+Result<std::shared_ptr<const Segment>> Segment::BuildFromPacked(
+    uint64_t id, const std::vector<Metric>& metrics,
+    std::shared_ptr<const RowTable> rows,
+    std::shared_ptr<const CompactVectorStore> packed,
+    std::shared_ptr<const std::vector<uint32_t>> live_slots) {
   if (!rows) return Status::InvalidArgument("rows required");
   if (!packed) return Status::InvalidArgument("packed store required");
   if (!live_slots) return Status::InvalidArgument("live_slots required");
   if (live_slots->size() != rows->size()) {
     return Status::InvalidArgument("live_slots size mismatch");
   }
-  if (!IsKnownVectorEncoding(static_cast<uint8_t>(encoding))) {
-    return Status::InvalidArgument("unknown vector encoding");
+  const size_t parts =
+      packed->layout().named() ? packed->layout().parts().size() : 1;
+  if (parts != metrics.size()) {
+    return Status::Corruption("segment has other vectors than expected");
   }
-  auto index = BuildExactIndex(metric, rows, packed, live_slots);
+  std::vector<Field> fields(parts);
+  for (size_t i = 0; i < parts; ++i) {
+    Field& field = fields[i];
+    field.metric = metrics[i];
+    field.vectors = CompactVectorStore::PartOf(packed, i);
+    field.slots = live_slots;
+    std::shared_ptr<std::vector<uint32_t>> some;  // when rows lack the vector
+    for (size_t row = 0; row < live_slots->size(); ++row) {
+      const uint32_t slot = (*live_slots)[row];
+      if (slot >= packed->size() || packed->Has(slot, i)) continue;
+      if (!some) some = std::make_shared<std::vector<uint32_t>>(*live_slots);
+      (*some)[row] = kNoSlot;
+    }
+    if (some) field.slots = std::move(some);
+    field.exact =
+        BuildExactIndex(metrics[i], rows, field.vectors, field.slots);
+  }
+  const VectorEncoding encoding = packed->encoding();
   return std::shared_ptr<const Segment>(
-      new Segment(id, metric, std::move(rows), std::move(index), encoding,
+      new Segment(id, std::move(rows), std::move(fields), encoding,
                   std::move(packed), std::move(live_slots)));
 }
 
@@ -126,8 +157,17 @@ bool Segment::TryBeginIndexBuild() const {
 }
 
 void Segment::CompleteIndexBuild(std::unique_ptr<VectorIndex> hnsw) const {
+  std::vector<std::unique_ptr<VectorIndex>> indexes(1);
+  indexes[0] = std::move(hnsw);
+  CompleteIndexBuild(std::move(indexes));
+}
+
+void Segment::CompleteIndexBuild(
+    std::vector<std::unique_ptr<VectorIndex>> indexes) const {
   if (index_state() != SegState::kBuilding) return;
-  hnsw_index_ = std::move(hnsw);
+  for (size_t i = 0; i < fields_.size() && i < indexes.size(); ++i) {
+    fields_[i].index = std::move(indexes[i]);
+  }
   index_state_.store(SegState::kReady, std::memory_order_release);
 }
 
@@ -189,9 +229,9 @@ std::vector<Row> Segment::MaterializedRows() const {
   return out;
 }
 
-Status Segment::AppendCodes(uint32_t ordinal, VectorEncoding encoding,
+Status Segment::AppendCodes(uint32_t ordinal, const VectorLayout& layout,
                             std::string* out) const {
-  if (packed_ != nullptr && packed_->encoding() == encoding &&
+  if (packed_ != nullptr && packed_->layout() == layout &&
       (*live_slots_)[ordinal] != kNoSlot) {
     const auto codes = packed_->PackedAt((*live_slots_)[ordinal]);
     out->append(reinterpret_cast<const char*>(codes.data()), codes.size());
@@ -204,13 +244,9 @@ Status Segment::AppendCodes(uint32_t ordinal, VectorEncoding encoding,
     vector = decoded;
   }
   const size_t begin = out->size();
-  const size_t bytes = static_cast<size_t>(
-      BytesPerVector(encoding, static_cast<uint32_t>(vector.size())));
-  out->resize(begin + bytes);
-  auto encoded = EncodeVector(
-      encoding, vector,
-      {reinterpret_cast<uint8_t*>(out->data()) + begin, bytes});
-  return encoded.ok() ? Status::Ok() : encoded.status();
+  out->resize(begin + layout.stride());
+  return layout.Encode(vector,
+                       reinterpret_cast<uint8_t*>(out->data()) + begin);
 }
 
 const std::vector<float>& Segment::Centroid() const {
@@ -257,18 +293,21 @@ std::optional<Row> Segment::Get(const RowId& row_id) const {
 std::vector<RowHit> Segment::SearchRows(VectorView query, uint32_t top_k,
                                         uint32_t ef_search,
                                         const std::set<std::string>& tags,
-                                        const RowMask* hidden) const {
+                                        const RowMask* hidden,
+                                        size_t field) const {
+  if (field >= fields_.size()) return {};  // nothing but tombstones
+  const Field& searched = fields_[field];
   if (!tags.empty()) {
     // Tag predicate: score only bitmap-matching ordinals so non-matches never
     // consume fetch_k slots (docs/indexing.md §7).
-    return ExactSearchOrdinals(metric_, *rows_, packed_.get(),
-                               live_slots_.get(),
+    return ExactSearchOrdinals(searched.metric, *rows_, searched.vectors.get(),
+                               searched.slots.get(),
                                tag_index().Matching(tags).ordinals(), query,
                                top_k, hidden);
   }
   // docs/indexing.md §4.2: READY → HNSW; otherwise exact scan.
-  const VectorIndex* index = hnsw_index();
-  if (index == nullptr) index = index_.get();
+  const VectorIndex* index = hnsw_index(field);
+  if (index == nullptr) index = searched.exact.get();
   return index->SearchRows(query, top_k, ef_search, hidden);
 }
 

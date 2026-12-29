@@ -122,6 +122,9 @@ struct Int8Scorer {
       case Metric::kCosine:
         *slack = residual * inverse_query_norm + rounding;
         break;
+      default:
+        *slack = 0.0f;
+        break;
     }
     return Combine(r, scale);
   }
@@ -144,6 +147,8 @@ struct Int8Scorer {
         return norm2 > 0.0f && scale > 0.0f
                    ? query_scale * inverse_query_norm * dot / std::sqrt(norm2)
                    : 0.0f;
+      default:
+        break;
     }
     return 0.0f;
   }
@@ -175,6 +180,8 @@ struct Int8FloatScorer {
         return Int8FloatDot(query, codes, dim) * inverse_query_norm /
                std::sqrt(static_cast<float>(norm2));
       }
+      default:
+        break;
     }
     return 0.0f;
   }
@@ -221,6 +228,8 @@ struct BinaryScorer {
       case Metric::kCosine:
         return scale > 0.0f ? signs * inverse_query_norm / std::sqrt(dim)
                             : 0.0f;
+      default:
+        break;
     }
     return 0.0f;
   }
@@ -229,7 +238,33 @@ struct BinaryScorer {
   }
 };
 
-// Fallback for payloads the float32 kernels cannot read in place.
+// Bit query against bit codes.
+struct BitScorer {
+  static constexpr bool kApproximate = false;
+  const uint8_t* query;
+  const uint8_t* base;
+  size_t stride;
+  size_t bytes;
+  bool jaccard;
+
+  static float Compare(const uint8_t* a, const uint8_t* b, size_t bytes,
+                       bool jaccard) {
+    const auto differing = static_cast<float>(HammingDistance(a, b, bytes));
+    if (!jaccard) return -differing;
+    const auto common = static_cast<float>(CommonBits(a, b, bytes));
+    const float all = common + differing;
+    return all > 0.0f ? common / all : 1.0f;
+  }
+  float operator()(uint32_t slot) const {
+    return Compare(query, base + slot * stride, bytes, jaccard);
+  }
+  void Prefetch(uint32_t slot) const {
+    PrefetchBytes(base + slot * stride, bytes);
+  }
+};
+
+// Fallback for payloads the float32 kernels cannot read in place, and for L1
+// distance over compressed codes.
 struct DecodeScorer {
   static constexpr bool kApproximate = false;
   const CompactVectorStore* store;
@@ -269,14 +304,14 @@ class PackedQuery {
   template <typename Fn>
   decltype(auto) Visit(Fn&& fn) const {
     using namespace packed_internal;
+    if (decode_) return fn(DecodeScorer{store_, original_.data(), metric_});
     switch (store_->encoding()) {
       case VectorEncoding::kFloat32:
         if (!direct_float32_) break;
         return fn(Float32Scorer{
-            metric_ == Metric::kL2 ? L2SquaredKernel() : DotKernel(),
-            query_.data(), store_->data(), store_->stride(),
-            store_->dimension(), metric_ == Metric::kL2 ? -1.0f : 1.0f,
-            inverse_});
+            KernelFor(metric_), query_.data(), store_->data(),
+            store_->stride(), store_->dimension(),
+            IsDistance(metric_) ? -1.0f : 1.0f, inverse_});
       case VectorEncoding::kFloat16:
         return fn(Float16Scorer{query_.data(), store_->data(),
                                 store_->stride(), store_->dimension(), metric_,
@@ -290,9 +325,13 @@ class PackedQuery {
                                            store_->dimension() + 8)});
       case VectorEncoding::kBinaryRabitq:
         return fn(BinaryScorer{table_.data(), store_->data(),
-                               store_->stride(), store_->stride() - 4,
+                               store_->stride(), store_->code_bytes() - 4,
                                static_cast<float>(store_->dimension()),
                                metric_, query_norm2_, inverse_query_norm_});
+      case VectorEncoding::kBits:
+        return fn(BitScorer{bits_.data(), store_->data(), store_->stride(),
+                            store_->code_bytes(),
+                            metric_ == Metric::kJaccard});
     }
     return fn(DecodeScorer{store_, original_.data(), metric_});
   }
@@ -310,10 +349,12 @@ class PackedQuery {
   bool ok_ = false;
   bool direct_float32_ = false;
   bool round_query_ = false;
+  bool decode_ = false;
   const float* inverse_ = nullptr;
   std::vector<float> normalized_;
   std::vector<int8_t> codes_;
   std::vector<float> table_;
+  std::vector<uint8_t> bits_;
   float query_scale_ = 0.0f;
   float query_norm2_ = 0.0f;
   float inverse_query_norm_ = 0.0f;
@@ -335,15 +376,17 @@ class PackedPairs {
   struct FloatPairs {
     FloatKernel kernel;
     const float* rows;
+    size_t stride;  // in floats
     size_t dim;
     float sign;
     const float* inverse;
     float operator()(uint32_t a, uint32_t b) const {
-      const float raw = kernel(rows + a * dim, rows + b * dim, dim);
+      const float raw = kernel(rows + a * stride, rows + b * stride, dim);
       return inverse != nullptr ? raw * inverse[a] * inverse[b] : raw * sign;
     }
     void Prefetch(uint32_t b) const {
-      packed_internal::PrefetchBytes(rows + b * dim, dim * sizeof(float));
+      packed_internal::PrefetchBytes(rows + b * stride,
+                                     dim * sizeof(float));
     }
   };
 
@@ -351,6 +394,7 @@ class PackedPairs {
   struct CodePairs {
     const uint8_t* base;
     size_t stride;
+    size_t bytes;  // of the codes, without the scale
     size_t dim;
     const float* weight;
     const float* norm2;  // L2 only
@@ -360,7 +404,7 @@ class PackedPairs {
       float dot;
       if constexpr (kBinary) {
         dot = static_cast<float>(dim) -
-              2.0f * static_cast<float>(HammingDistance(x, y, stride - 4));
+              2.0f * static_cast<float>(HammingDistance(x, y, bytes));
       } else {
         dot = static_cast<float>(Int8Dot(reinterpret_cast<const int8_t*>(x),
                                          reinterpret_cast<const int8_t*>(y),
@@ -374,19 +418,45 @@ class PackedPairs {
     }
   };
 
+  struct BitPairs {
+    const uint8_t* base;
+    size_t stride;
+    size_t bytes;
+    bool jaccard;
+    float operator()(uint32_t a, uint32_t b) const {
+      return packed_internal::BitScorer::Compare(
+          base + a * stride, base + b * stride, bytes, jaccard);
+    }
+    void Prefetch(uint32_t b) const {
+      packed_internal::PrefetchBytes(base + b * stride, bytes);
+    }
+  };
+
+  // Slow, but needs no float copy of the segment.
+  struct DecodedPairs {
+    const CompactVectorStore* store;
+    Metric metric;
+    float operator()(uint32_t a, uint32_t b) const;
+    void Prefetch(uint32_t) const {}
+  };
+
   template <typename Fn>
   decltype(auto) Visit(Fn&& fn) const {
     if (rows_ != nullptr) {
       return fn(FloatPairs{
-          metric_ == Metric::kL2 ? L2SquaredKernel() : DotKernel(), rows_, dim_,
-          metric_ == Metric::kL2 ? -1.0f : 1.0f,
+          KernelFor(metric_), rows_, row_stride_, dim_,
+          IsDistance(metric_) ? -1.0f : 1.0f,
           metric_ == Metric::kCosine ? weight_.data() : nullptr});
     }
+    if (bits_) {
+      return fn(BitPairs{base_, stride_, bytes_, metric_ == Metric::kJaccard});
+    }
+    if (decode_) return fn(DecodedPairs{store_, metric_});
     const float* norm2 = metric_ == Metric::kL2 ? norm2_.data() : nullptr;
     if (binary_) {
-      return fn(CodePairs<true>{base_, stride_, dim_, weight_.data(), norm2});
+      return fn(CodePairs<true>{base_, stride_, bytes_, dim_, weight_.data(), norm2});
     }
-    return fn(CodePairs<false>{base_, stride_, dim_, weight_.data(), norm2});
+    return fn(CodePairs<false>{base_, stride_, bytes_, dim_, weight_.data(), norm2});
   }
 
  private:
@@ -395,10 +465,15 @@ class PackedPairs {
   Metric metric_;
   size_t dim_ = 0;
   const float* rows_ = nullptr;
+  size_t row_stride_ = 0;
   std::vector<float> decoded_;
   const uint8_t* base_ = nullptr;
   size_t stride_ = 0;
+  size_t bytes_ = 0;
   bool binary_ = false;
+  bool bits_ = false;
+  bool decode_ = false;
+  const CompactVectorStore* store_ = nullptr;
   std::vector<float> weight_;  // per vector: code scale, or 1/|v| for cosine
   std::vector<float> norm2_;   // per vector |v|^2, L2 over codes only
 };

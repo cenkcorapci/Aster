@@ -1,28 +1,78 @@
 #include "aster/server/catalog.h"
 
 #include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <sstream>
 #include <string>
-#include <sys/stat.h>
+#include <system_error>
 #include <thread>
-#include <unistd.h>
+#include <utility>
+
+#include "aster/storage/atomic_file.h"
 
 namespace aster {
 namespace {
 
+uint32_t FirstSet(uint32_t a, uint32_t b, uint32_t c) {
+  return a > 0 ? a : b > 0 ? b : c;
+}
+
+// A vector with the settings in effect for it.
+VectorField ToField(const VectorInfo& vector, const CollectionInfo& info) {
+  VectorField field;
+  field.name = vector.name;
+  field.dimension = vector.dimension;
+  field.metric = vector.metric;
+  field.encoding = vector.encoding;
+  field.index = vector.index;
 #if ASTER_ENABLE_HNSW
-void ApplyHnswParams(const CollectionInfo& info, Db::Options& db_opt) {
-  if (info.hnsw_m > 0) db_opt.hnsw_params.m = info.hnsw_m;
-  if (info.hnsw_ef_construction > 0) {
-    db_opt.hnsw_params.ef_construction = info.hnsw_ef_construction;
-  }
-  if (info.hnsw_ef_search_default > 0) {
-    db_opt.hnsw_params.ef_search_default = info.hnsw_ef_search_default;
+  HnswParams& hnsw = field.hnsw;
+  hnsw.m = FirstSet(vector.hnsw_m, info.hnsw_m, hnsw.m);
+  hnsw.ef_construction =
+      FirstSet(vector.hnsw_ef_construction, info.hnsw_ef_construction,
+               hnsw.ef_construction);
+  hnsw.ef_search_default =
+      FirstSet(vector.hnsw_ef_search_default, info.hnsw_ef_search_default,
+               hnsw.ef_search_default);
+#endif
+  field.ivf.lists = FirstSet(vector.ivf_lists, info.ivf_lists, 0);
+  field.ivf.probes = FirstSet(vector.ivf_probes, info.ivf_probes, 0);
+  return field;
+}
+
+// The only vector of a collection without named ones.
+VectorInfo Unnamed(const CollectionInfo& info) {
+  VectorInfo vector;
+  vector.dimension = info.dimension;
+  vector.metric = info.metric;
+  vector.encoding = info.encoding;
+  vector.index = info.index;
+  return vector;
+}
+
+std::vector<std::string> SplitAt(const std::string& s, char separator) {
+  std::vector<std::string> out;
+  size_t begin = 0;
+  for (;;) {
+    const size_t end = s.find(separator, begin);
+    out.push_back(s.substr(begin, end - begin));
+    if (end == std::string::npos) return out;
+    begin = end + 1;
   }
 }
-#endif
+
+template <typename T>
+bool ParseUnsigned(const std::string& s, T* out) {
+  const auto [end, error] =
+      std::from_chars(s.data(), s.data() + s.size(), *out);
+  return error == std::errc() && end == s.data() + s.size() && !s.empty();
+}
 
 bool EnsureDir(const std::string& path) {
   if (path.empty()) return false;
@@ -43,7 +93,8 @@ void RemoveTree(const std::string& path) {
     if (name == "." || name == "..") continue;
     const std::string child = path + "/" + name;
     struct stat st {};
-    if (::stat(child.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+    // Not stat(): what a link points to is not ours.
+    if (::lstat(child.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
       RemoveTree(child);
     } else {
       ::remove(child.c_str());
@@ -92,6 +143,12 @@ std::string Catalog::MetricToString(Metric m) {
       return "dot";
     case Metric::kCosine:
       return "cosine";
+    case Metric::kL1:
+      return "l1";
+    case Metric::kHamming:
+      return "hamming";
+    case Metric::kJaccard:
+      return "jaccard";
   }
   return "cosine";
 }
@@ -100,11 +157,253 @@ Result<Metric> Catalog::MetricFromString(const std::string& s) {
   if (s == "l2" || s == "L2") return Metric::kL2;
   if (s == "dot" || s == "DOT") return Metric::kDot;
   if (s == "cosine" || s == "COSINE") return Metric::kCosine;
+  if (s == "l1" || s == "L1") return Metric::kL1;
+  if (s == "hamming" || s == "HAMMING") return Metric::kHamming;
+  if (s == "jaccard" || s == "JACCARD") return Metric::kJaccard;
   return Status::InvalidArgument("unknown metric");
+}
+
+std::string Catalog::EncodingToString(VectorEncoding e) {
+  switch (e) {
+    case VectorEncoding::kFloat32:
+      return "float32";
+    case VectorEncoding::kFloat16:
+      return "float16";
+    case VectorEncoding::kInt8Sq:
+      return "int8";
+    case VectorEncoding::kBinaryRabitq:
+      return "binary";
+    case VectorEncoding::kBits:
+      return "bits";
+  }
+  return "float32";
+}
+
+Result<VectorEncoding> Catalog::EncodingFromString(const std::string& s) {
+  for (const auto e :
+       {VectorEncoding::kFloat32, VectorEncoding::kFloat16,
+        VectorEncoding::kInt8Sq, VectorEncoding::kBinaryRabitq,
+        VectorEncoding::kBits}) {
+    if (EncodingToString(e) == s) return e;
+  }
+  return Status::InvalidArgument("unknown encoding");
+}
+
+std::string Catalog::IndexToString(IndexKind k) {
+  switch (k) {
+    case IndexKind::kHnsw:
+      return "hnsw";
+    case IndexKind::kIvf:
+      return "ivf";
+    case IndexKind::kFlat:
+      return "flat";
+  }
+  return "hnsw";
+}
+
+Result<IndexKind> Catalog::IndexFromString(const std::string& s) {
+  for (const auto k : {IndexKind::kHnsw, IndexKind::kIvf, IndexKind::kFlat}) {
+    if (IndexToString(k) == s) return k;
+  }
+  return Status::InvalidArgument("unknown index");
+}
+
+Status Catalog::CheckVectors(CollectionInfo* info) {
+  std::vector<VectorField> named;
+  uint64_t dimension = info->dimension;
+  if (!info->vectors.empty()) dimension = 0;
+  for (const VectorInfo& vector : info->vectors) {
+    if (vector.name.size() > 64 || !ValidateName(vector.name).ok()) {
+      return Status::InvalidArgument("invalid vector name");
+    }
+    if (vector.dimension == 0) {
+      return Status::InvalidArgument(vector.name + ": dimension must be > 0");
+    }
+    if (vector.dimension > kMaxDimension) {
+      return Status::InvalidArgument(vector.name + ": dimension too large");
+    }
+    dimension += vector.dimension;
+    named.push_back(ToField(vector, *info));
+  }
+  if (dimension == 0) return Status::InvalidArgument("dimension must be > 0");
+  if (info->vectors.empty() && dimension > kMaxDimension) {
+    return Status::InvalidArgument("dimension too large");
+  }
+  auto schema = VectorSchema::Make(ToField(Unnamed(*info), *info), named);
+  if (!schema.ok()) return schema.status();
+  info->dimension = static_cast<uint32_t>(dimension);
+  if (info->vectors.empty()) {
+    info->encoding = schema.value().fields()[0].encoding;
+  }
+  for (size_t i = 0; i < info->vectors.size(); ++i) {
+    info->vectors[i].encoding = schema.value().fields()[i].encoding;
+  }
+  return Status::Ok();
 }
 
 std::string Catalog::CollectionDir(const std::string& name) const {
   return options_.data_dir + "/" + name;
+}
+
+namespace {
+
+// One line of the CATALOG file; see the comment at Catalog.
+std::string CatalogLine(const CollectionInfo& info) {
+  std::ostringstream out;
+  const bool named = !info.vectors.empty();
+  out << info.name << '\t' << info.dimension << '\t'
+      << (named ? "named" : Catalog::MetricToString(info.metric)) << '\t'
+      << ToString(info.storage_mode) << '\t'
+      << info.resource_limits.max_vectors << '\t'
+      << info.resource_limits.memory_budget_bytes << '\t'
+      << info.resource_limits.max_qps << '\t'
+      << info.resource_limits.storage_quota_bytes << '\t'
+      << ToString(info.resource_limits.isolation);
+#if ASTER_ENABLE_HNSW
+  out << '\t' << info.hnsw_m << '\t' << info.hnsw_ef_construction << '\t'
+      << info.hnsw_ef_search_default;
+#else
+  out << "\t0\t0\t0";
+#endif
+  if (named || info.encoding != VectorEncoding::kFloat32 ||
+      info.index != IndexKind::kHnsw || info.ivf_lists > 0 ||
+      info.ivf_probes > 0) {
+    out << '\t' << Catalog::EncodingToString(info.encoding) << '\t'
+        << Catalog::IndexToString(info.index) << '\t' << info.ivf_lists << '\t'
+        << info.ivf_probes;
+  }
+  for (const VectorInfo& v : info.vectors) {
+    out << '\t' << v.name << ':' << v.dimension << ':'
+        << Catalog::MetricToString(v.metric) << ':'
+        << Catalog::EncodingToString(v.encoding) << ':'
+        << Catalog::IndexToString(v.index) << ':' << v.hnsw_m << ':'
+        << v.hnsw_ef_construction << ':' << v.hnsw_ef_search_default << ':'
+        << v.ivf_lists << ':' << v.ivf_probes;
+  }
+  out << '\n';
+  return out.str();
+}
+
+bool ParseCatalogLine(const std::string& line, CollectionInfo* info) {
+  const std::vector<std::string> columns = SplitAt(line, '\t');
+  const size_t n = columns.size();
+  // Groups of columns were added over time.
+  if (n < 3 || (n > 4 && n < 9)) return false;
+  info->name = columns[0];
+  if (!ParseUnsigned(columns[1], &info->dimension)) return false;
+  const bool named = columns[2] == "named";
+  if (!named) {
+    const auto metric = Catalog::MetricFromString(columns[2]);
+    if (!metric.ok()) return false;
+    info->metric = metric.value();
+  }
+  if (n > 3) {
+    const auto mode = StorageModeFromString(columns[3]);
+    if (!mode) return false;
+    info->storage_mode = *mode;
+  }
+  if (n > 4) {
+    ResourceLimits& limits = info->resource_limits;
+    const auto isolation = IsolationLevelFromString(columns[8]);
+    if (!ParseUnsigned(columns[4], &limits.max_vectors) ||
+        !ParseUnsigned(columns[5], &limits.memory_budget_bytes) ||
+        !ParseUnsigned(columns[6], &limits.max_qps) ||
+        !ParseUnsigned(columns[7], &limits.storage_quota_bytes) || !isolation) {
+      return false;
+    }
+    limits.isolation = *isolation;
+  }
+#if ASTER_ENABLE_HNSW
+  uint32_t* const hnsw[] = {&info->hnsw_m, &info->hnsw_ef_construction,
+                            &info->hnsw_ef_search_default};
+  for (size_t i = 0; i < 3 && 9 + i < n; ++i) {
+    if (!columns[9 + i].empty() && !ParseUnsigned(columns[9 + i], hnsw[i])) {
+      return false;
+    }
+  }
+#endif
+  if (n > 12) {
+    if (n < 16) return false;
+    const auto encoding = Catalog::EncodingFromString(columns[12]);
+    const auto index = Catalog::IndexFromString(columns[13]);
+    if (!encoding.ok() || !index.ok() ||
+        !ParseUnsigned(columns[14], &info->ivf_lists) ||
+        !ParseUnsigned(columns[15], &info->ivf_probes)) {
+      return false;
+    }
+    info->encoding = encoding.value();
+    info->index = index.value();
+  }
+  for (size_t i = 16; i < n; ++i) {
+    const std::vector<std::string> parts = SplitAt(columns[i], ':');
+    if (parts.size() != 10) return false;
+    const auto metric = Catalog::MetricFromString(parts[2]);
+    const auto encoding = Catalog::EncodingFromString(parts[3]);
+    const auto index = Catalog::IndexFromString(parts[4]);
+    if (!metric.ok() || !encoding.ok() || !index.ok()) return false;
+    VectorInfo v;
+    v.name = parts[0];
+    v.metric = metric.value();
+    v.encoding = encoding.value();
+    v.index = index.value();
+    if (!ParseUnsigned(parts[1], &v.dimension) ||
+        !ParseUnsigned(parts[5], &v.hnsw_m) ||
+        !ParseUnsigned(parts[6], &v.hnsw_ef_construction) ||
+        !ParseUnsigned(parts[7], &v.hnsw_ef_search_default) ||
+        !ParseUnsigned(parts[8], &v.ivf_lists) ||
+        !ParseUnsigned(parts[9], &v.ivf_probes)) {
+      return false;
+    }
+    info->vectors.push_back(std::move(v));
+  }
+  return named == !info->vectors.empty();
+}
+
+}  // namespace
+
+Result<std::shared_ptr<Db>> Catalog::OpenDb(const CollectionInfo& info) const {
+  Db::Options options;
+  if (info.vectors.empty()) {
+    const VectorField field = ToField(Unnamed(info), info);
+    options.dimension = field.dimension;
+    options.metric = field.metric;
+    options.vector_encoding = field.encoding;
+    options.index = field.index;
+    options.ivf_params = field.ivf;
+#if ASTER_ENABLE_HNSW
+    options.hnsw_params = field.hnsw;
+#endif
+  }
+  for (const VectorInfo& vector : info.vectors) {
+    options.vectors.push_back(ToField(vector, info));
+  }
+  options.data_dir = CollectionDir(info.name);
+  options.wal_sync = options_.wal_sync;
+  options.memtable_flush_bytes = options_.memtable_flush_bytes;
+  options.compaction_tier_threshold = options_.compaction_tier_threshold;
+  options.max_segments_before_compact = options_.max_segments_before_compact;
+  options.idle_compaction_ms = options_.idle_compaction_ms;
+  options.storage_mode = info.storage_mode;
+  options.object_store = options_.object_store;
+  options.resource_limits = info.resource_limits;
+  options.memory_budget_bytes = info.resource_limits.memory_budget_bytes;
+  auto db = Db::Open(options);
+  if (!db.ok()) return db.status();
+  return std::shared_ptr<Db>(std::move(db.value()));
+}
+
+void Catalog::ApplySearchDefaults(const CollectionInfo& info, Db& db) {
+  const auto apply = [&](size_t i, const VectorField& field) {
+    uint32_t ef_search = 0;
+#if ASTER_ENABLE_HNSW
+    ef_search = field.hnsw.ef_search_default;
+#endif
+    db.SetSearchDefaults(i, ef_search, field.ivf.probes);
+  };
+  if (info.vectors.empty()) apply(0, ToField(Unnamed(info), info));
+  for (size_t i = 0; i < info.vectors.size(); ++i) {
+    apply(i, ToField(info.vectors[i], info));
+  }
 }
 
 Status Catalog::Load() {
@@ -115,169 +414,33 @@ Status Catalog::Load() {
   std::string line;
   while (std::getline(in, line)) {
     if (line.empty()) continue;
-    const size_t t1 = line.find('\t');
-    const size_t t2 =
-        t1 == std::string::npos ? std::string::npos : line.find('\t', t1 + 1);
-    if (t1 == std::string::npos || t2 == std::string::npos) {
+    CollectionInfo info;
+    if (!ParseCatalogLine(line, &info)) {
       return Status::Corruption("bad CATALOG line");
     }
-    const size_t t3 = line.find('\t', t2 + 1);
-    CollectionInfo info;
-    info.name = line.substr(0, t1);
-    info.dimension =
-        static_cast<uint32_t>(std::stoul(line.substr(t1 + 1, t2 - t1 - 1)));
-    const std::string metric_s =
-        t3 == std::string::npos ? line.substr(t2 + 1)
-                                : line.substr(t2 + 1, t3 - t2 - 1);
-    auto metric = MetricFromString(metric_s);
-    if (!metric.ok()) return metric.status();
-    info.metric = metric.value();
-    if (t3 != std::string::npos) {
-      // Optional: storage_mode [\t max_vectors \t memory \t max_qps
-      //                        \t storage_quota \t isolation]
-      std::string rest = line.substr(t3 + 1);
-      const size_t lim0 = rest.find('\t');
-      const std::string mode_s =
-          lim0 == std::string::npos ? rest : rest.substr(0, lim0);
-      auto mode = StorageModeFromString(mode_s);
-      if (!mode.has_value()) {
-        return Status::Corruption("bad CATALOG storage mode");
-      }
-      info.storage_mode = *mode;
-      if (lim0 != std::string::npos) {
-        // Parse five resource-limit fields.
-        std::string lim = rest.substr(lim0 + 1);
-        std::string fields[5];
-        size_t start = 0;
-        for (int i = 0; i < 5; ++i) {
-          const size_t tab = lim.find('\t', start);
-          fields[i] = (tab == std::string::npos)
-                          ? lim.substr(start)
-                          : lim.substr(start, tab - start);
-          if (tab == std::string::npos) {
-            start = lim.size();
-            if (i < 4) {
-              return Status::Corruption("bad CATALOG resource limits");
-            }
-            break;
-          }
-          start = tab + 1;
-        }
-        try {
-          info.resource_limits.max_vectors =
-              static_cast<uint64_t>(std::stoull(fields[0]));
-          info.resource_limits.memory_budget_bytes =
-              static_cast<size_t>(std::stoull(fields[1]));
-          info.resource_limits.max_qps =
-              static_cast<uint32_t>(std::stoul(fields[2]));
-          info.resource_limits.storage_quota_bytes =
-              static_cast<uint64_t>(std::stoull(fields[3]));
-        } catch (...) {
-          return Status::Corruption("bad CATALOG resource limits");
-        }
-        auto iso = IsolationLevelFromString(fields[4]);
-        if (!iso.has_value()) {
-          return Status::Corruption("bad CATALOG isolation level");
-        }
-        info.resource_limits.isolation = *iso;
-#if ASTER_ENABLE_HNSW
-        if (start < lim.size()) {
-          std::string hnsw_rest = lim.substr(start);
-          std::string hnsw_fields[3];
-          size_t hs = 0;
-          for (int i = 0; i < 3; ++i) {
-            const size_t tab =
-                (i == 2) ? std::string::npos : hnsw_rest.find('\t', hs);
-            hnsw_fields[i] = (tab == std::string::npos)
-                                 ? hnsw_rest.substr(hs)
-                                 : hnsw_rest.substr(hs, tab - hs);
-            if (tab == std::string::npos && i < 2) break;
-            hs = tab + 1;
-          }
-          try {
-            if (!hnsw_fields[0].empty()) {
-              info.hnsw_m = static_cast<uint32_t>(std::stoul(hnsw_fields[0]));
-            }
-            if (!hnsw_fields[1].empty()) {
-              info.hnsw_ef_construction =
-                  static_cast<uint32_t>(std::stoul(hnsw_fields[1]));
-            }
-            if (!hnsw_fields[2].empty()) {
-              info.hnsw_ef_search_default =
-                  static_cast<uint32_t>(std::stoul(hnsw_fields[2]));
-            }
-          } catch (...) {
-            return Status::Corruption("bad CATALOG hnsw params");
-          }
-        }
-#endif
-      }
-    }
-
     if (auto st = ValidateName(info.name); !st.ok()) return st;
-    if (info.dimension > kMaxDimension) {
-      return Status::Corruption("catalog dimension out of range");
-    }
 
     // Lifecycle phase 1: created-but-not-configured placeholders are durable,
     // but their underlying Db is opened only during ConfigureCollection().
-    if (info.dimension == 0) {
-      infos_[info.name] = info;
-      continue;
+    if (info.dimension > 0) {
+      if (auto st = CheckVectors(&info); !st.ok()) {
+        return Status::Corruption("bad CATALOG line: " + st.message());
+      }
+      auto db = OpenDb(info);
+      if (!db.ok()) return db.status();
+      dbs_[info.name] = std::move(db).value();
     }
-
-    Db::Options db_opt;
-    db_opt.dimension = info.dimension;
-    db_opt.metric = info.metric;
-    db_opt.data_dir = CollectionDir(info.name);
-    db_opt.wal_sync = options_.wal_sync;
-    db_opt.memtable_flush_bytes = options_.memtable_flush_bytes;
-    db_opt.compaction_tier_threshold = options_.compaction_tier_threshold;
-    db_opt.max_segments_before_compact = options_.max_segments_before_compact;
-    db_opt.idle_compaction_ms = options_.idle_compaction_ms;
-    db_opt.storage_mode = info.storage_mode;
-    db_opt.object_store = options_.object_store;
-    db_opt.resource_limits = info.resource_limits;
-    db_opt.memory_budget_bytes = info.resource_limits.memory_budget_bytes;
-#if ASTER_ENABLE_HNSW
-    ApplyHnswParams(info, db_opt);
-#endif
-    auto db = Db::Open(db_opt);
-    if (!db.ok()) return db.status();
     infos_[info.name] = info;
-    dbs_[info.name] = std::shared_ptr<Db>(std::move(db.value()));
   }
+  if (in.bad()) return Status::IoError("cannot read CATALOG");
   return Status::Ok();
 }
 
 Status Catalog::PersistCatalog() const {
-  const std::string path = options_.data_dir + "/CATALOG";
-  const std::string tmp = path + ".tmp";
-  {
-    std::ofstream out(tmp, std::ios::trunc);
-    if (!out) return Status::IoError("cannot write CATALOG.tmp");
-    for (const auto& [_, info] : infos_) {
-      out << info.name << '\t' << info.dimension << '\t'
-          << MetricToString(info.metric) << '\t' << ToString(info.storage_mode)
-          << '\t' << info.resource_limits.max_vectors << '\t'
-          << info.resource_limits.memory_budget_bytes << '\t'
-          << info.resource_limits.max_qps << '\t'
-          << info.resource_limits.storage_quota_bytes << '\t'
-          << ToString(info.resource_limits.isolation)
-#if ASTER_ENABLE_HNSW
-          << '\t' << info.hnsw_m << '\t' << info.hnsw_ef_construction << '\t'
-          << info.hnsw_ef_search_default
-#endif
-          << '\n';
-    }
-    // A full disk must not replace the catalog with a shortened one.
-    out.close();
-    if (!out) return Status::IoError("cannot write CATALOG.tmp");
-  }
-  if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-    return Status::IoError("cannot publish CATALOG");
-  }
-  return Status::Ok();
+  std::string text;
+  for (const auto& [_, info] : infos_) text += CatalogLine(info);
+  // Synced: losing this file means losing every collection.
+  return WriteFileAtomic(options_.data_dir + "/CATALOG", text, /*sync=*/true);
 }
 
 Status Catalog::CreateCollectionCreated(const std::string& name) {
@@ -309,14 +472,10 @@ Status Catalog::CreateCollectionCreated(const std::string& name) {
   return Status::Ok();
 }
 
-Status Catalog::ConfigureCollection(const CollectionInfo& info) {
-  if (auto st = ValidateName(info.name); !st.ok()) return st;
-  if (info.dimension == 0) {
-    return Status::InvalidArgument("dimension must be > 0");
-  }
-  if (info.dimension > kMaxDimension) {
-    return Status::InvalidArgument("dimension too large");
-  }
+Status Catalog::ConfigureCollection(const CollectionInfo& requested) {
+  if (auto st = ValidateName(requested.name); !st.ok()) return st;
+  CollectionInfo info = requested;
+  if (auto st = CheckVectors(&info); !st.ok()) return st;
 
   std::lock_guard lock(mu_);
   auto it = infos_.find(info.name);
@@ -341,23 +500,7 @@ Status Catalog::ConfigureCollection(const CollectionInfo& info) {
     return st;
   }
 
-  Db::Options db_opt;
-  db_opt.dimension = info.dimension;
-  db_opt.metric = info.metric;
-  db_opt.data_dir = CollectionDir(info.name);
-  db_opt.wal_sync = options_.wal_sync;
-  db_opt.memtable_flush_bytes = options_.memtable_flush_bytes;
-  db_opt.compaction_tier_threshold = options_.compaction_tier_threshold;
-  db_opt.max_segments_before_compact = options_.max_segments_before_compact;
-  db_opt.idle_compaction_ms = options_.idle_compaction_ms;
-  db_opt.storage_mode = info.storage_mode;
-  db_opt.object_store = options_.object_store;
-  db_opt.resource_limits = info.resource_limits;
-  db_opt.memory_budget_bytes = info.resource_limits.memory_budget_bytes;
-#if ASTER_ENABLE_HNSW
-  ApplyHnswParams(info, db_opt);
-#endif
-  auto db = Db::Open(db_opt);
+  auto db = OpenDb(info);
   if (!db.ok()) {
     // Best-effort rollback to the previous lifecycle phase.
     infos_[info.name] = prev;
@@ -365,7 +508,7 @@ Status Catalog::ConfigureCollection(const CollectionInfo& info) {
     return db.status();
   }
 
-  dbs_[info.name] = std::shared_ptr<Db>(std::move(db.value()));
+  dbs_[info.name] = std::move(db).value();
   return Status::Ok();
 }
 
@@ -395,8 +538,16 @@ void CollectionChanges::ApplyTo(CollectionInfo* info) const {
 #if ASTER_ENABLE_HNSW
   if (hnsw_ef_search_default) {
     info->hnsw_ef_search_default = *hnsw_ef_search_default;
+    // Also where a vector has a value of its own.
+    for (VectorInfo& vector : info->vectors) {
+      vector.hnsw_ef_search_default = 0;
+    }
   }
 #endif
+  if (ivf_probes) {
+    info->ivf_probes = *ivf_probes;
+    for (VectorInfo& vector : info->vectors) vector.ivf_probes = 0;
+  }
 }
 
 Result<CollectionInfo> Catalog::UpdateCollection(
@@ -422,6 +573,7 @@ Result<CollectionInfo> Catalog::UpdateCollection(
   if (auto st = db->SetResourceLimits(updated.resource_limits); !st.ok()) {
     return st;
   }
+  ApplySearchDefaults(updated, *db);
   return updated;
 }
 
@@ -554,24 +706,23 @@ Result<std::optional<Row>> Catalog::Get(const std::string& collection,
 Result<std::vector<SearchHit>> Catalog::Search(
     const std::string& collection, const SearchRequest& request) const {
   std::shared_ptr<Db> db;
-  uint32_t default_ef = 0;
   {
     std::lock_guard lock(mu_);
     auto got = LookupDb(collection);
     if (!got.ok()) return got.status();
     db = got.value();
     ++usage_.searches;
-#if ASTER_ENABLE_HNSW
-    default_ef = infos_.at(collection).hnsw_ef_search_default;
-#endif
-  }
-  // Graphs keep the default they were built with, which may be an older one.
-  if (request.ef_search == 0 && default_ef > 0) {
-    SearchRequest with_default = request;
-    with_default.ef_search = default_ef;
-    return db->TrySearch(with_default);
   }
   return db->TrySearch(request);
+}
+
+Result<std::shared_ptr<const VectorSchema>> Catalog::Schema(
+    const std::string& collection) const {
+  std::lock_guard lock(mu_);
+  auto got = LookupDb(collection);
+  if (!got.ok()) return got.status();
+  const std::shared_ptr<Db>& db = got.value();
+  return std::shared_ptr<const VectorSchema>(db, &db->vector_schema());
 }
 
 Status Catalog::Flush(const std::string& collection,
@@ -650,6 +801,7 @@ std::optional<CollectionStats> Catalog::Stats(
   CollectionStats s;
   s.dimension = info.dimension;
   s.metric = info.metric;
+  s.vectors = info.vectors;
   s.vectors_estimate = db->approximate_row_count();
   s.segments = db->segment_count();
   s.memtable_rows = db->memtable_rows();

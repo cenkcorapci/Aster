@@ -38,6 +38,9 @@ class ApiHandler {
 
   HttpResponse Handle(const HttpRequest& req) const;
 
+  // Whether the request has the API key, if one is needed.
+  bool Authorized(const HttpRequest& req) const;
+
   // Reported via the aster_build_info metric.
   void set_version(std::string version) { version_ = std::move(version); }
 

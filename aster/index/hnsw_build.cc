@@ -328,6 +328,27 @@ Status CheckInput(const HnswParams& params, size_t vectors, size_t ordinals) {
   return Status::Ok();
 }
 
+// Pairs of nodes that are not stored in slot order.
+template <typename Pairs>
+struct SlotPairs {
+  const Pairs& pairs;
+  const uint32_t* slots;
+  float operator()(uint32_t a, uint32_t b) const {
+    return pairs(slots[a], slots[b]);
+  }
+  void Prefetch(uint32_t b) const { pairs.Prefetch(slots[b]); }
+};
+
+// Calls fn with the scorer for pairs of nodes.
+template <typename Fn>
+Result<HnswGraph> VisitNodes(const PackedPairs& pairs,
+                             std::span<const uint32_t> slots, Fn&& fn) {
+  return pairs.Visit([&](const auto& scorer) -> Result<HnswGraph> {
+    if (slots.empty()) return fn(scorer);
+    return fn(SlotPairs<std::decay_t<decltype(scorer)>>{scorer, slots.data()});
+  });
+}
+
 Status Cancelled() { return Status::Unavailable("hnsw build cancelled"); }
 
 }  // namespace
@@ -400,8 +421,9 @@ Result<HnswGraph> HnswBuilder::Build(
 }
 
 Result<HnswGraph> HnswBuilder::Build(const CompactVectorStore& vectors,
-                                     std::vector<uint32_t> row_ordinals) {
-  const size_t n = vectors.size();
+                                     std::vector<uint32_t> row_ordinals,
+                                     std::span<const uint32_t> slots) {
+  const size_t n = slots.empty() ? vectors.size() : slots.size();
   if (auto st = CheckInput(params_, n, row_ordinals.size()); !st.ok()) return st;
   if (n == 0) return HnswGraph(params_);
 
@@ -411,7 +433,8 @@ Result<HnswGraph> HnswBuilder::Build(const CompactVectorStore& vectors,
   std::vector<uint32_t> order = InsertionOrder(levels, rng);
 
   const PackedPairs pairs(metric_, vectors);
-  return pairs.Visit([&](const auto& pair_scorer) -> Result<HnswGraph> {
+  return VisitNodes(pairs, slots, [&](const auto& pair_scorer)
+                                      -> Result<HnswGraph> {
     GraphBuild<std::decay_t<decltype(pair_scorer)>> build(
         pair_scorer, params_, threads_, std::move(levels), std::move(order));
     if (!build.Run(1, cancel_)) return Cancelled();
@@ -422,8 +445,9 @@ Result<HnswGraph> HnswBuilder::Build(const CompactVectorStore& vectors,
 Result<HnswGraph> HnswBuilder::Extend(const HnswGraph& base,
                                       std::span<const uint32_t> base_slots,
                                       const CompactVectorStore& vectors,
-                                      std::vector<uint32_t> row_ordinals) {
-  const size_t n = vectors.size();
+                                      std::vector<uint32_t> row_ordinals,
+                                      std::span<const uint32_t> slots) {
+  const size_t n = slots.empty() ? vectors.size() : slots.size();
   if (auto st = CheckInput(params_, n, row_ordinals.size()); !st.ok()) return st;
   if (base_slots.size() != base.node_count()) {
     return Status::InvalidArgument("hnsw build: base_slots size mismatch");
@@ -448,7 +472,7 @@ Result<HnswGraph> HnswBuilder::Extend(const HnswGraph& base,
     order.push_back(slot);
   }
   if (order.empty() || base.params().m != params_.m) {
-    return Build(vectors, std::move(row_ordinals));
+    return Build(vectors, std::move(row_ordinals), slots);
   }
   std::swap(order[0], *std::find(order.begin(), order.end(), entry));
   const auto kept = static_cast<uint32_t>(order.size());
@@ -468,7 +492,8 @@ Result<HnswGraph> HnswBuilder::Extend(const HnswGraph& base,
   Shuffle(std::span(order).subspan(kept), rng);
 
   const PackedPairs pairs(metric_, vectors);
-  return pairs.Visit([&](const auto& pair_scorer) -> Result<HnswGraph> {
+  return VisitNodes(pairs, slots, [&](const auto& pair_scorer)
+                                      -> Result<HnswGraph> {
     GraphBuild<std::decay_t<decltype(pair_scorer)>> build(
         pair_scorer, params_, threads_, std::move(levels), std::move(order));
     build.Adopt(base, base_slots, base_of, kept);

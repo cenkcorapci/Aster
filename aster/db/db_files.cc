@@ -2,7 +2,9 @@
 //
 //   MANIFEST               segments (and their graphs) that exist
 //   seg_NNNNNN.ast         one segment
-//   index/seg_NNNNNN.hnsw  its graph; derived data, rebuilt when missing
+//   index/seg_NNNNNN.hnsw  its graph, or .ivf its lists; derived data, rebuilt
+//                          when missing. Named vectors have one file per field:
+//                          seg_NNNNNN.<n>.hnsw
 //   WAL                    log of the active memtable
 //   WAL.<n>                log of a frozen memtable, deleted once its segment
 //                          is in the manifest
@@ -30,6 +32,7 @@
 #if ASTER_ENABLE_HNSW
 #include "aster/index/hnsw_graph.h"
 #include "aster/index/hnsw_pin.h"
+#include "aster/index/ivf.h"
 #endif
 
 namespace aster {
@@ -97,8 +100,22 @@ std::string Db::Impl::SegmentName(uint64_t id) {
   return Numbered("seg_%06llu.ast", id);
 }
 
-std::string Db::Impl::HnswName(uint64_t id) {
-  return Numbered("index/seg_%06llu.hnsw", id);
+std::string Db::Impl::IndexName(uint64_t id, size_t field) const {
+  const IndexKind kind = schema_.fields()[field].index;
+  if (kind == IndexKind::kFlat) return {};
+  std::string name = Numbered("index/seg_%06llu", id);
+  if (schema_.named()) name += "." + std::to_string(field);
+  return name + (kind == IndexKind::kIvf ? ".ivf" : ".hnsw");
+}
+
+std::vector<std::string> Db::Impl::IndexNames(uint64_t id) const {
+  std::vector<std::string> names;
+  for (size_t i = 0; i < schema_.fields().size(); ++i) {
+    if (auto name = IndexName(id, i); !name.empty()) {
+      names.push_back(std::move(name));
+    }
+  }
+  return names;
 }
 
 std::string Db::Impl::PathTo(const std::string& name) const {
@@ -130,26 +147,68 @@ Result<std::shared_ptr<const Segment>> Db::Impl::LoadSegment(
   if (!released.ok()) return released.status();
   SstableReader::SegmentPayload payload = std::move(released).value();
   if (payload.packed == nullptr) {  // nothing but tombstones
-    return Segment::Build(id, options_.metric, std::move(payload.rows));
+    return Segment::Build(id, schema_.metrics()[0], std::move(payload.rows));
   }
-  return Segment::BuildFromPacked(id, options_.metric, std::move(payload.rows),
-                                  std::move(payload.packed),
-                                  std::move(payload.live_slots),
-                                  payload.encoding);
+  const VectorLayout& stored = payload.packed->layout();
+  bool same = stored.named() == schema_.named();
+  if (same && schema_.named()) {
+    same = stored.dimension() == schema_.LayoutFor(0).dimension() &&
+           stored.parts().size() == schema_.fields().size();
+    for (size_t i = 0; same && i < stored.parts().size(); ++i) {
+      same = stored.parts()[i].dimension == schema_.fields()[i].dimension;
+    }
+  }
+  if (!same) {
+    return Status::Corruption("segment has other vectors than the collection");
+  }
+  return Segment::BuildFromPacked(
+      id, schema_.metrics(), std::move(payload.rows),
+      std::move(payload.packed), std::move(payload.live_slots));
 }
 
 #if ASTER_ENABLE_HNSW
-Result<HnswGraph> Db::Impl::LoadGraph(uint64_t id) const {
-  auto mapped = MappedFile::Open(PathTo(HnswName(id)));
+Result<std::unique_ptr<VectorIndex>> Db::Impl::LoadIndex(
+    const Segment& segment, size_t index) const {
+  const VectorField& field = schema_.fields()[index];
+  if (field.index == IndexKind::kFlat) return std::unique_ptr<VectorIndex>();
+  auto mapped = MappedFile::Open(PathTo(IndexName(segment.id(), index)));
   if (!mapped.ok()) return mapped.status();
   const std::shared_ptr<MappedFile> file = std::move(mapped).value();
-  if (options_.storage_policy.graph_base == Residency::kPinned) {
-    return HnswGraph::Load(file->view());
+  const bool pinned =
+      options_.storage_policy.graph_base == Residency::kPinned;
+  std::unique_ptr<VectorIndex> loaded;
+  if (field.index == IndexKind::kIvf) {
+    auto lists = IvfLists::Load(file->view(), pinned ? nullptr : file);
+    if (!lists.ok()) return lists.status();
+    loaded = MakeIvfIndex(field.metric, std::move(lists).value(),
+                          segment.ShareRows(), segment.FieldVectors(index),
+                          segment.FieldSlots(index));
+  } else {
+    auto graph = pinned ? HnswGraph::Load(file->view())
+                        : HnswGraph::LoadView(file->view(), file);
+    if (!graph.ok()) return graph.status();
+    loaded = LoadHnswIndexFromGraph(
+        field.metric, std::move(graph).value(), segment.ShareRows(),
+        segment.FieldVectors(index), segment.FieldSlots(index));
   }
-  auto graph = HnswGraph::LoadView(file->view(), file);
+  if (loaded == nullptr) return Status::Corruption("index does not fit rows");
   // Loading read the file front to back; searches jump around in it.
-  if (graph.ok()) file->AdviseRandom(0, file->size());
-  return graph;
+  if (!pinned) file->AdviseRandom(0, file->size());
+  return loaded;
+}
+
+Status Db::Impl::LoadIndexes(const Segment& segment) const {
+  std::vector<std::unique_ptr<VectorIndex>> indexes;
+  for (size_t i = 0; i < segment.field_count(); ++i) {
+    auto index = LoadIndex(segment, i);
+    if (!index.ok()) {
+      segment.AbortIndexBuild();
+      return index.status();
+    }
+    indexes.push_back(std::move(index).value());
+  }
+  segment.CompleteIndexBuild(std::move(indexes));
+  return Status::Ok();
 }
 #endif
 
@@ -174,19 +233,9 @@ Status Db::Impl::RecoverSegments() {
 #if ASTER_ENABLE_HNSW
     // A graph that is missing or damaged is rebuilt: the segment stays PENDING
     // (tla CrashRecover).
-    if (!entry.hnsw_path.empty() && (*out)->TryBeginIndexBuild()) {
-      std::unique_ptr<VectorIndex> index;
-      auto graph = LoadGraph(entry.segment_id);
-      if (graph.ok()) {
-        index = LoadHnswIndexFromGraph(
-            options_.metric, std::move(graph).value(), (*out)->ShareRows(),
-            (*out)->SharePackedVectors(), (*out)->ShareLiveSlots());
-      }
-      if (index != nullptr) {
-        (*out)->CompleteIndexBuild(std::move(index));
-      } else {
-        (*out)->AbortIndexBuild();
-      }
+    if ((!entry.hnsw_path.empty() || IndexNames(entry.segment_id).empty()) &&
+        (*out)->TryBeginIndexBuild()) {
+      (void)LoadIndexes(**out);
     }
 #endif
     return Status::Ok();
@@ -268,7 +317,9 @@ void Db::Impl::RemoveOrphans() const {
   for (const auto& segment : segments()) {
     live.insert(SegmentName(segment->id()));
     if (segment->index_state() == SegState::kReady) {
-      live.insert(HnswName(segment->id()));
+      for (std::string& name : IndexNames(segment->id())) {
+        live.insert(std::move(name));
+      }
     }
   }
   const auto clean = [&](const std::string& prefix) {
@@ -278,7 +329,8 @@ void Db::Impl::RemoveOrphans() const {
           file == "MANIFEST.tmp" ||
           (file.rfind("seg_", 0) == 0 &&
            (file.find(".ast") != std::string::npos ||
-            file.find(".hnsw") != std::string::npos));
+            file.find(".hnsw") != std::string::npos ||
+            file.find(".ivf") != std::string::npos));
       if (ours && (EndsWith(file, ".tmp") || live.count(name) == 0)) {
         std::remove(PathTo(name).c_str());
       }
@@ -313,7 +365,9 @@ Status Db::Impl::PublishManifest() {
     entry.segment_id = segment->id();
     entry.path = SegmentName(segment->id());
     if (segment->index_state() == SegState::kReady) {
-      entry.hnsw_path = HnswName(segment->id());
+      // One name says that all are there: they are published together.
+      const auto names = IndexNames(segment->id());
+      if (!names.empty()) entry.hnsw_path = names.front();
     }
     manifest.segments.push_back(std::move(entry));
   }
@@ -355,13 +409,12 @@ Status Db::Impl::MirrorObject(const std::string& name) const {
   return options_.object_store->Put(name, bytes.value());
 }
 
-Status Db::Impl::PinHnswUpperLayers(uint64_t segment_id) const {
+Status Db::Impl::PinHnswUpperLayers(const std::string& name) const {
 #if ASTER_ENABLE_HNSW
   if (!PinsHnswUpperLayers(storage_mode())) return Status::Ok();
   if (!options_.object_store) {
     return Status::InvalidArgument(kObjectStoreRequired);
   }
-  const std::string name = HnswName(segment_id);
   if (!FileExists(PathTo(name))) return Status::Ok();
   auto bytes = ReadFileBytes(PathTo(name));
   if (!bytes.ok()) return bytes.status();
@@ -381,7 +434,7 @@ Status Db::Impl::PinHnswUpperLayers(uint64_t segment_id) const {
     }
   }
 #else
-  (void)segment_id;
+  (void)name;
 #endif
   return Status::Ok();
 }
@@ -398,7 +451,13 @@ Status Db::Impl::ApplyObjectStorePolicy() const {
       if (auto st = MirrorObject(name); !st.ok()) return st;
     }
     if (segment->index_state() == SegState::kReady) {
-      if (auto st = PinHnswUpperLayers(segment->id()); !st.ok()) return st;
+      for (const std::string& index : IndexNames(segment->id())) {
+        const Status st =
+            EndsWith(index, ".hnsw") ? PinHnswUpperLayers(index)
+            : FileExists(PathTo(index)) ? MirrorObject(index)
+                                        : Status::Ok();
+        if (!st.ok()) return st;
+      }
     }
   }
   return Status::Ok();

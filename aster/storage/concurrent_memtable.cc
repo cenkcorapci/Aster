@@ -6,6 +6,7 @@
 #include <limits>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <utility>
 
 #include "aster/core/features.h"
@@ -29,7 +30,19 @@ bool HasAllTags(const Row& row, const std::set<std::string>& wanted) {
 
 }  // namespace
 
-ConcurrentMemtable::ConcurrentMemtable(Metric metric) : metric_(metric) {
+ConcurrentMemtable::ConcurrentMemtable(Metric metric)
+    : named_(false), parts_{{metric, 0, 0}} {
+  tables_.push_back(std::make_unique<Table>(kFirstTable));
+  table_.store(tables_.back().get(), std::memory_order_release);
+}
+
+ConcurrentMemtable::ConcurrentMemtable(
+    const std::vector<VectorLayout::Part>& parts,
+    const std::vector<Metric>& metrics)
+    : named_(true) {
+  for (size_t i = 0; i < parts.size(); ++i) {
+    parts_.push_back({metrics[i], parts[i].first, parts[i].dimension});
+  }
   tables_.push_back(std::make_unique<Table>(kFirstTable));
   table_.store(tables_.back().get(), std::memory_order_release);
 }
@@ -45,6 +58,7 @@ ConcurrentMemtable::~ConcurrentMemtable() {
     ::operator delete(chunk->rows);
     ::operator delete(chunk->hot);
     delete[] chunk->vectors;
+    delete[] chunk->norms;
     delete chunk;
   }
 }
@@ -100,6 +114,13 @@ void ConcurrentMemtable::GrowTable() {
   table_.store(tables_.back().get(), std::memory_order_release);
 }
 
+float ConcurrentMemtable::NormFor(Metric metric, VectorView v) {
+  if (metric != Metric::kCosine && metric != Metric::kJaccard) return 0.0f;
+  const float norm2 = Dot(v, v);
+  if (metric == Metric::kJaccard) return norm2;
+  return norm2 > 0.0f ? 1.0f / std::sqrt(norm2) : 0.0f;
+}
+
 bool ConcurrentMemtable::Apply(Row row) {
   const uint64_t hash = Hash64(row.id);
   const uint32_t entry = size_.load(std::memory_order_relaxed);
@@ -128,9 +149,19 @@ bool ConcurrentMemtable::Apply(Row row) {
                                           previous};
   Row& stored = *new (&chunk->rows[offset]) Row(std::move(row));
   if (!stored.tombstone && dimension > 0) {
-    if (metric_ == Metric::kCosine) {
-      const float norm = std::sqrt(Dot(stored.vector, stored.vector));
-      h.inverse_norm = norm > 0.0f ? 1.0f / norm : 0.0f;
+    const auto part_of = [&](const Part& p) {
+      return named_ ? VectorView(stored.vector).subspan(p.first, p.dimension)
+                    : VectorView(stored.vector);
+    };
+    h.norm = NormFor(parts_[0].metric, part_of(parts_[0]));
+    if (const size_t others = parts_.size() - 1; others > 0) {
+      if (chunk->norms == nullptr) {
+        chunk->norms = new float[others * chunk->capacity];
+      }
+      for (size_t i = 0; i < others; ++i) {
+        const Part& p = parts_[i + 1];
+        chunk->norms[others * offset + i] = NormFor(p.metric, part_of(p));
+      }
     }
     if (dimension_ == 0) dimension_ = dimension;
     if (dimension == dimension_) {
@@ -197,7 +228,9 @@ void ConcurrentMemtable::Scan(const ScoreFn& score, uint32_t dimension,
     for (uint32_t i = 0; i < count; ++i) {
       const Hot& h = chunk.hot[offset + i];
       if (h.vector == nullptr || h.dimension != dimension) continue;
-      const float s = score(h);
+      const std::optional<float> scored = score(chunk, offset + i);
+      if (!scored.has_value()) continue;
+      const float s = *scored;
       if (heap.full() && s < heap.threshold()) continue;
       // A replacement outside the snapshot does not count.
       if (h.replaced_by.load(std::memory_order_relaxed) < snapshot) continue;
@@ -210,28 +243,44 @@ void ConcurrentMemtable::Scan(const ScoreFn& score, uint32_t dimension,
 
 std::vector<RowHit> ConcurrentMemtable::Search(
     VectorView query, uint32_t top_k, const std::set<std::string>& tags,
-    uint32_t snapshot) const {
+    uint32_t snapshot, size_t part) const {
   if (snapshot == 0 || top_k == 0 || query.empty()) return {};
-  const auto dimension = static_cast<uint32_t>(query.size());
+  const Part searched = parts_[part];
+  const Metric metric = searched.metric;
+  const size_t length = query.size();
+  if (named_ && length != searched.dimension) return {};
+  const uint32_t dimension = named_ ? parts_.back().first + parts_.back().dimension
+                                    : static_cast<uint32_t>(length);
 
   std::vector<float> normalized;
-  if (metric_ == Metric::kCosine) {
+  if (metric == Metric::kCosine) {
     const float norm = std::sqrt(Dot(query, query));
     normalized.assign(query.begin(), query.end());
     for (float& x : normalized) x = norm > 0.0f ? x / norm : 0.0f;
     query = normalized;
   }
-  const FloatKernel kernel =
-      metric_ == Metric::kL2 ? L2SquaredKernel() : DotKernel();
-  const auto score = [&](const Hot& h) {
-    const float raw = kernel(query.data(), h.vector, dimension);
-    switch (metric_) {
+  const float query_norm = NormFor(metric, query);
+  const FloatKernel kernel = KernelFor(metric);
+  const auto score = [&](const Chunk& chunk,
+                         uint32_t offset) -> std::optional<float> {
+    const Hot& h = chunk.hot[offset];
+    const float* vector = h.vector + searched.first;
+    if (named_ && std::isnan(vector[0])) return std::nullopt;
+    const float raw = kernel(query.data(), vector, length);
+    const float norm =
+        part == 0 ? h.norm
+                  : chunk.norms[(parts_.size() - 1) * offset + part - 1];
+    switch (metric) {
       case Metric::kL2:
+      case Metric::kL1:
+      case Metric::kHamming:
         return -raw;
       case Metric::kDot:
         return raw;
       case Metric::kCosine:
-        return raw * h.inverse_norm;
+        return raw * norm;
+      case Metric::kJaccard:
+        return JaccardOf(raw, query_norm, norm);
     }
     return raw;
   };

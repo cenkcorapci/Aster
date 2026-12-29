@@ -1,32 +1,78 @@
 #include "aster/server/json.h"
 
+#include <algorithm>
 #include <bit>
 #include <cctype>
+#include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
+#include <system_error>
 
 namespace aster {
 namespace json {
 namespace {
 
-size_t SkipWs(const std::string& s, size_t i) {
+size_t SkipWs(std::string_view s, size_t i) {
   while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
   return i;
 }
 
-bool FindKey(const std::string& obj, const char* key, size_t* value_pos) {
-  const std::string needle = std::string("\"") + key + "\"";
-  size_t i = 0;
-  while (true) {
-    i = obj.find(needle, i);
-    if (i == std::string::npos) return false;
-    size_t j = SkipWs(obj, i + needle.size());
-    if (j < obj.size() && obj[j] == ':') {
-      *value_pos = SkipWs(obj, j + 1);
-      return true;
+// Position after the string whose opening quote is at i; npos if it has no end.
+size_t SkipString(std::string_view s, size_t i) {
+  for (++i; i < s.size(); ++i) {
+    if (s[i] == '\\') {
+      ++i;
+    } else if (s[i] == '"') {
+      return i + 1;
     }
-    i += needle.size();
   }
+  return std::string_view::npos;
+}
+
+// Position after the value at i, which is only checked to be balanced; npos if
+// it is not.
+size_t SkipValue(std::string_view s, size_t i) {
+  if (i >= s.size()) return std::string_view::npos;
+  if (s[i] == '"') return SkipString(s, i);
+  if (s[i] == '[') {
+    // Vectors are long: do not look at every digit.
+    const size_t end = s.find(']', i);
+    if (end == std::string_view::npos) return end;
+    const std::string_view inside = s.substr(i + 1, end - i - 1);
+    if (inside.find('"') == std::string_view::npos &&
+        inside.find('[') == std::string_view::npos &&
+        inside.find('{') == std::string_view::npos) {
+      return end + 1;
+    }
+  }
+  if (s[i] == '[' || s[i] == '{') {
+    size_t depth = 0;
+    while (i < s.size()) {
+      switch (s[i]) {
+        case '"':
+          i = SkipString(s, i);
+          continue;
+        case '[':
+        case '{':
+          ++depth;
+          break;
+        case ']':
+        case '}':
+          if (--depth == 0) return i + 1;
+          break;
+      }
+      ++i;
+    }
+    return std::string_view::npos;
+  }
+  const size_t begin = i;
+  while (i < s.size() && s[i] != ',' && s[i] != '}' && s[i] != ']' &&
+         !std::isspace(static_cast<unsigned char>(s[i]))) {
+    ++i;
+  }
+  return i == begin ? std::string_view::npos : i;
 }
 
 void AppendUtf8(std::string* out, uint32_t cp) {
@@ -47,7 +93,7 @@ void AppendUtf8(std::string* out, uint32_t cp) {
   }
 }
 
-bool ParseHex4(const std::string& s, size_t i, uint32_t* out) {
+bool ParseHex4(std::string_view s, size_t i, uint32_t* out) {
   if (i + 4 > s.size()) return false;
   uint32_t v = 0;
   for (size_t k = 0; k < 4; ++k) {
@@ -64,7 +110,7 @@ bool ParseHex4(const std::string& s, size_t i, uint32_t* out) {
 
 // Parses a JSON string body starting just after the opening quote. Leaves
 // *i on the closing quote (or at s.size() when unterminated).
-std::string ParseStringBody(const std::string& s, size_t* i) {
+std::string ParseStringBody(std::string_view s, size_t* i) {
   std::string out;
   while (*i < s.size() && s[*i] != '"') {
     if (s[*i] != '\\' || *i + 1 >= s.size()) {
@@ -150,10 +196,10 @@ const char* ParseFloat(const char* p, float* out) {
     exponent += minus ? -value : value;
     s = e;
   }
-  // Anything strtof might read further ("0x1p3") is its business.
+  // What strtof might read further ("0x1p3") is not JSON.
   if (*s != ',' && *s != ']' && *s != '}' &&
       !std::isspace(static_cast<unsigned char>(*s))) {
-    return slow();
+    return p;
   }
 
   double value = 0.0;
@@ -211,121 +257,185 @@ std::string Escape(const std::string& s) {
   return out;
 }
 
+void AppendFloat(std::string* out, float value) {
+  if (std::isnan(value)) {
+    *out += "null";
+    return;
+  }
+  constexpr float kMax = std::numeric_limits<float>::max();
+  char buf[32];
+  const auto end =
+      std::to_chars(buf, buf + sizeof(buf), std::clamp(value, -kMax, kMax));
+  out->append(buf, end.ptr);
+}
+
+Object::Object(std::string_view s) {
+  const auto parse = [&] {
+    size_t i = SkipWs(s, 0);
+    if (i >= s.size() || s[i] != '{') return false;
+    i = SkipWs(s, i + 1);
+    if (i < s.size() && s[i] == '}') return true;
+    while (i < s.size() && s[i] == '"') {
+      size_t end = i + 1;
+      std::string key = ParseStringBody(s, &end);
+      i = SkipWs(s, end + 1);
+      if (i >= s.size() || s[i] != ':') return false;
+      i = SkipWs(s, i + 1);
+      const size_t after = SkipValue(s, i);
+      if (after == std::string_view::npos || after > s.size()) return false;
+      members_.emplace_back(std::move(key), s.substr(i, after - i));
+      i = SkipWs(s, after);
+      if (i < s.size() && s[i] == '}') return true;
+      if (i >= s.size() || s[i] != ',') return false;
+      i = SkipWs(s, i + 1);
+    }
+    return false;
+  };
+  if (!parse()) members_.clear();
+}
+
+std::string_view Object::Raw(std::string_view key) const {
+  for (const auto& [name, value] : members_) {
+    if (name == key) return value == "null" ? std::string_view() : value;
+  }
+  return {};
+}
+
+std::optional<std::string> Object::GetString(std::string_view key) const {
+  const std::string_view raw = Raw(key);
+  if (raw.empty() || raw[0] != '"') return std::nullopt;
+  size_t i = 1;
+  return ParseStringBody(raw, &i);
+}
+
+std::optional<int64_t> Object::GetInt(std::string_view key) const {
+  const std::string_view raw = Raw(key);
+  int64_t value = 0;
+  const auto [end, error] =
+      std::from_chars(raw.data(), raw.data() + raw.size(), value);
+  if (!raw.empty() && end == raw.data() + raw.size()) {
+    if (error == std::errc()) return value;
+    if (error == std::errc::result_out_of_range) {
+      return raw[0] == '-' ? std::numeric_limits<int64_t>::min()
+                           : std::numeric_limits<int64_t>::max();
+    }
+  }
+  // 1e3 and 100.0 are whole numbers too.
+  const auto number = ParseNumber(raw);
+  if (!number || *number != std::trunc(*number)) return std::nullopt;
+  if (*number >= 9.2e18) return std::numeric_limits<int64_t>::max();
+  if (*number <= -9.2e18) return std::numeric_limits<int64_t>::min();
+  return static_cast<int64_t>(*number);
+}
+
+std::optional<double> Object::GetNumber(std::string_view key) const {
+  return ParseNumber(Raw(key));
+}
+
+std::optional<std::vector<float>> Object::GetFloatArray(
+    std::string_view key) const {
+  return ParseFloatArray(Raw(key));
+}
+
+std::optional<std::vector<std::string>> Object::GetStringArray(
+    std::string_view key) const {
+  const std::string_view s = Raw(key);
+  if (s.empty() || s[0] != '[') return std::nullopt;
+  std::vector<std::string> out;
+  size_t i = SkipWs(s, 1);
+  if (i < s.size() && s[i] == ']') return out;
+  while (i < s.size() && s[i] == '"') {
+    ++i;
+    out.push_back(ParseStringBody(s, &i));
+    i = SkipWs(s, i + 1);
+    if (i < s.size() && s[i] == ']') return out;
+    if (i >= s.size() || s[i] != ',') return std::nullopt;
+    i = SkipWs(s, i + 1);
+  }
+  return std::nullopt;
+}
+
+std::optional<Object> Object::GetObject(std::string_view key) const {
+  const std::string_view raw = Raw(key);
+  if (raw.empty() || raw[0] != '{') return std::nullopt;
+  return Object(raw);
+}
+
+std::optional<std::vector<std::string_view>> Object::GetObjectArray(
+    std::string_view key) const {
+  const std::string_view s = Raw(key);
+  if (s.empty() || s[0] != '[') return std::nullopt;
+  std::vector<std::string_view> out;
+  size_t i = SkipWs(s, 1);
+  if (i < s.size() && s[i] == ']') return out;
+  while (i < s.size() && s[i] == '{') {
+    const size_t end = SkipValue(s, i);
+    if (end == std::string_view::npos) return std::nullopt;
+    out.push_back(s.substr(i, end - i));
+    i = SkipWs(s, end);
+    if (i < s.size() && s[i] == ']') return out;
+    if (i >= s.size() || s[i] != ',') return std::nullopt;
+    i = SkipWs(s, i + 1);
+  }
+  return std::nullopt;
+}
+
+std::optional<double> ParseNumber(std::string_view text) {
+  // strtod also reads "nan", "inf" and hexadecimal, which are not JSON.
+  if (text.empty() ||
+      text.find_first_not_of("0123456789+-.eE") != std::string_view::npos) {
+    return std::nullopt;
+  }
+  char* end = nullptr;
+  const double value = std::strtod(text.data(), &end);
+  if (end != text.data() + text.size() || !std::isfinite(value)) {
+    return std::nullopt;
+  }
+  return value;
+}
+
+std::optional<std::vector<float>> ParseFloatArray(std::string_view s) {
+  if (s.empty() || s[0] != '[') return std::nullopt;
+  std::vector<float> out;
+  size_t i = SkipWs(s, 1);
+  if (i < s.size() && s[i] == ']') return out;
+  while (i < s.size()) {
+    float v = 0.0f;
+    const char* const begin = s.data() + i;
+    if (*begin != '-' && !(*begin >= '0' && *begin <= '9')) return std::nullopt;
+    const char* const end = ParseFloat(begin, &v);
+    if (end == begin || !std::isfinite(v)) return std::nullopt;
+    out.push_back(v);
+    i = SkipWs(s, static_cast<size_t>(end - s.data()));
+    if (i < s.size() && s[i] == ']') return out;
+    if (i >= s.size() || s[i] != ',') return std::nullopt;
+    i = SkipWs(s, i + 1);
+  }
+  return std::nullopt;
+}
+
 std::optional<std::string> GetString(const std::string& obj, const char* key) {
-  size_t i = 0;
-  if (!FindKey(obj, key, &i)) return std::nullopt;
-  if (i >= obj.size() || obj[i] != '"') return std::nullopt;
-  ++i;
-  return ParseStringBody(obj, &i);
+  return Object(obj).GetString(key);
 }
-
 std::optional<int64_t> GetInt(const std::string& obj, const char* key) {
-  size_t i = 0;
-  if (!FindKey(obj, key, &i)) return std::nullopt;
-  char* end = nullptr;
-  const long long v = std::strtoll(obj.c_str() + i, &end, 10);
-  if (end == obj.c_str() + i) return std::nullopt;
-  return static_cast<int64_t>(v);
+  return Object(obj).GetInt(key);
 }
-
 std::optional<double> GetNumber(const std::string& obj, const char* key) {
-  size_t i = 0;
-  if (!FindKey(obj, key, &i)) return std::nullopt;
-  char* end = nullptr;
-  const double v = std::strtod(obj.c_str() + i, &end);
-  if (end == obj.c_str() + i) return std::nullopt;
-  return v;
+  return Object(obj).GetNumber(key);
 }
-
 std::optional<std::vector<float>> GetFloatArray(const std::string& obj,
                                                 const char* key) {
-  size_t i = 0;
-  if (!FindKey(obj, key, &i)) return std::nullopt;
-  if (i >= obj.size() || obj[i] != '[') return std::nullopt;
-  ++i;
-  std::vector<float> out;
-  while (i < obj.size()) {
-    i = SkipWs(obj, i);
-    if (i < obj.size() && obj[i] == ']') return out;
-    float v = 0.0f;
-    const char* const end = ParseFloat(obj.c_str() + i, &v);
-    if (end == obj.c_str() + i) return std::nullopt;
-    out.push_back(v);
-    i = static_cast<size_t>(end - obj.c_str());
-    i = SkipWs(obj, i);
-    if (i < obj.size() && obj[i] == ',') {
-      ++i;
-      continue;
-    }
-    if (i < obj.size() && obj[i] == ']') return out;
-    return std::nullopt;
-  }
-  return std::nullopt;
+  return Object(obj).GetFloatArray(key);
 }
-
 std::optional<std::vector<std::string>> GetStringArray(const std::string& obj,
                                                        const char* key) {
-  size_t i = 0;
-  if (!FindKey(obj, key, &i)) return std::nullopt;
-  if (i >= obj.size() || obj[i] != '[') return std::nullopt;
-  ++i;
-  std::vector<std::string> out;
-  while (i < obj.size()) {
-    i = SkipWs(obj, i);
-    if (i < obj.size() && obj[i] == ']') return out;
-    if (i >= obj.size() || obj[i] != '"') return std::nullopt;
-    ++i;
-    std::string s = ParseStringBody(obj, &i);
-    if (i >= obj.size()) return std::nullopt;
-    ++i;
-    out.push_back(std::move(s));
-    i = SkipWs(obj, i);
-    if (i < obj.size() && obj[i] == ',') {
-      ++i;
-      continue;
-    }
-    if (i < obj.size() && obj[i] == ']') return out;
-    return std::nullopt;
-  }
-  return std::nullopt;
+  return Object(obj).GetStringArray(key);
 }
-
 std::optional<std::vector<std::string>> GetObjectArray(const std::string& obj,
                                                        const char* key) {
-  size_t i = 0;
-  if (!FindKey(obj, key, &i)) return std::nullopt;
-  if (i >= obj.size() || obj[i] != '[') return std::nullopt;
-  std::vector<std::string> out;
-  i = SkipWs(obj, i + 1);
-  if (i < obj.size() && obj[i] == ']') return out;
-  while (i < obj.size() && obj[i] == '{') {
-    const size_t begin = i;
-    size_t depth = 0;
-    bool in_string = false;
-    for (; i < obj.size(); ++i) {
-      const char c = obj[i];
-      if (in_string) {
-        if (c == '\\') {
-          ++i;
-        } else if (c == '"') {
-          in_string = false;
-        }
-      } else if (c == '"') {
-        in_string = true;
-      } else if (c == '{') {
-        ++depth;
-      } else if (c == '}' && --depth == 0) {
-        break;
-      }
-    }
-    if (i >= obj.size()) return std::nullopt;
-    out.push_back(obj.substr(begin, ++i - begin));
-    i = SkipWs(obj, i);
-    if (i < obj.size() && obj[i] == ']') return out;
-    if (i >= obj.size() || obj[i] != ',') return std::nullopt;
-    i = SkipWs(obj, i + 1);
-  }
-  return std::nullopt;
+  const auto views = Object(obj).GetObjectArray(key);
+  if (!views) return std::nullopt;
+  return std::vector<std::string>(views->begin(), views->end());
 }
 
 }  // namespace json

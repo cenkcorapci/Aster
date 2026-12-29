@@ -1263,7 +1263,7 @@ TEST(ApiHandler, BatchUpsertValidatesEveryDocument) {
 TEST(Json, FloatArrayMatchesStrtof) {
   std::vector<std::string> numbers = {
       "0", "-0", "0.0", "1", "-1.5", "1e5", "1E+5", "1e-5", "1.17549435e-38",
-      "1e-45", "1e-60", "3.4028235e38", "1e39", "0.000000000000000000000001",
+      "1e-45", "1e-60", "3.4028235e38", "0.000000000000000000000001",
       "123456789012345678901234567890", "16777217", "16777217.0000000001",
       // Halfway between two floats, and a hair to either side.
       "1.00000005960464477539", "1.000000059604644775", "1.000000059604644776",
@@ -1293,7 +1293,8 @@ TEST(Json, FloatArrayMatchesStrtof) {
               std::bit_cast<uint32_t>(std::strtof(numbers[i].c_str(), nullptr)))
         << numbers[i];
   }
-  for (const char* bad : {"[1,,2]", "[1 2]", "[x]", "[1", "[-]", "[1,"}) {
+  for (const char* bad : {"[1,,2]", "[1 2]", "[x]", "[1", "[-]", "[1,", "[1e39]", "[nan]",
+                          "[inf]", "[0x1]"}) {
     EXPECT_FALSE(json::GetFloatArray(std::string("{\"v\":") + bad, "v")) << bad;
   }
 }

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "aster/core/types.h"
+#include "aster/index/vector_encoding.h"
 #include "aster/index/vector_index.h"
 
 namespace aster {
@@ -27,6 +28,9 @@ class ConcurrentMemtable {
   static constexpr uint32_t kNone = 0xFFFFFFFFu;
 
   explicit ConcurrentMemtable(Metric metric);
+  // For joined vectors of several parts (VectorLayout), with a metric each.
+  ConcurrentMemtable(const std::vector<VectorLayout::Part>& parts,
+                     const std::vector<Metric>& metrics);
   ~ConcurrentMemtable();
 
   ConcurrentMemtable(const ConcurrentMemtable&) = delete;
@@ -59,10 +63,11 @@ class ConcurrentMemtable {
   Row Materialize(uint32_t entry) const;
 
   // Exact top_k over the live rows of the snapshot that have all of `tags`.
-  // RowHit::ordinal is the entry. Large scans use ThreadPool::Shared().
+  // RowHit::ordinal is the entry. Large scans use ThreadPool::Shared(). With
+  // several parts, `query` is compared to that part of the rows that have it.
   std::vector<RowHit> Search(VectorView query, uint32_t top_k,
                              const std::set<std::string>& tags,
-                             uint32_t snapshot) const;
+                             uint32_t snapshot, size_t part = 0) const;
 
   // Newest entry of every row, sorted by id: what a flush writes.
   std::vector<uint32_t> SortedEntries() const;
@@ -72,7 +77,7 @@ class ConcurrentMemtable {
   struct Hot {
     const float* vector;  // null for tombstones and empty vectors
     uint32_t dimension;
-    float inverse_norm;                 // cosine only
+    float norm;                         // see NormFor(), of the first part
     std::atomic<uint32_t> replaced_by;  // later entry for the row, or kNone
     uint32_t replaces;                  // earlier entry for the row, or kNone
   };
@@ -81,6 +86,7 @@ class ConcurrentMemtable {
     Row* rows = nullptr;
     Hot* hot = nullptr;
     float* vectors = nullptr;
+    float* norms = nullptr;  // of the other parts, entry by entry
     uint32_t capacity = 0;
   };
   // Open-addressing map from id to newest entry. A slot is 0 or
@@ -89,6 +95,12 @@ class ConcurrentMemtable {
     explicit Table(size_t slots) : mask(slots - 1), slots(slots) {}
     size_t mask;
     std::vector<std::atomic<uint64_t>> slots;
+  };
+
+  struct Part {
+    Metric metric;
+    uint32_t first;
+    uint32_t dimension;
   };
 
   static constexpr uint32_t kFirstChunk = 64;
@@ -103,8 +115,12 @@ class ConcurrentMemtable {
   void Scan(const ScoreFn& score, uint32_t dimension,
             const std::set<std::string>& tags, uint32_t snapshot,
             uint32_t begin, uint32_t end, class TopKHeap& heap) const;
+  // What scoring needs to know of a stored vector besides itself: 1/|v| for
+  // cosine, the number of set bits for Jaccard.
+  static float NormFor(Metric metric, VectorView v);
 
-  const Metric metric_;
+  const bool named_;  // vectors are joined from parts
+  std::vector<Part> parts_;
   std::atomic<Chunk*> chunks_[kMaxChunks] = {};
   uint32_t dimension_ = 0;  // of the vectors stored in the chunks
   std::atomic<Table*> table_;

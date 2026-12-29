@@ -17,6 +17,7 @@
 #if ASTER_ENABLE_HNSW
 #include "aster/index/hnsw_build.h"
 #include "aster/index/hnsw_graph.h"
+#include "aster/index/ivf.h"
 #include "aster/storage/atomic_file.h"
 #endif
 
@@ -107,21 +108,18 @@ Status Db::Impl::FlushStage(const std::shared_ptr<Stage>& stage) {
   const uint64_t id = next_segment_id_.fetch_add(1);
   Result<std::shared_ptr<const Segment>> made = Status::Internal();
   if (uniform) {
-    const VectorEncoding encoding = options_.vector_encoding;
+    const VectorLayout layout = schema_.LayoutFor(dimension);
     made = MakeSegment(
-        id, std::move(rows).value(), dimension,
+        id, std::move(rows).value(), layout,
         [&](size_t row, std::string* out) -> Status {
           const size_t begin = out->size();
-          const size_t bytes =
-              static_cast<size_t>(BytesPerVector(encoding, dimension));
-          out->resize(begin + bytes);
-          auto encoded = EncodeVector(
-              encoding, memtable.vector(entries[row]),
-              {reinterpret_cast<uint8_t*>(out->data()) + begin, bytes});
-          return encoded.ok() ? Status::Ok() : encoded.status();
+          out->resize(begin + layout.stride());
+          return layout.Encode(
+              memtable.vector(entries[row]),
+              reinterpret_cast<uint8_t*>(out->data()) + begin);
         });
   } else if (!durable() &&
-             options_.vector_encoding == VectorEncoding::kFloat32) {
+             schema_.fields()[0].encoding == VectorEncoding::kFloat32) {
     // Vectors of several sizes stay on their rows.
     made = Segment::Build(id, options_.metric, std::move(rows).value());
   } else {
@@ -151,17 +149,21 @@ Status Db::Impl::FlushStage(const std::shared_ptr<Stage>& stage) {
 }
 
 Result<std::shared_ptr<const Segment>> Db::Impl::MakeSegment(
-    uint64_t id, std::shared_ptr<const RowTable> rows, uint32_t dimension,
+    uint64_t id, std::shared_ptr<const RowTable> rows,
+    const VectorLayout& layout,
     const std::function<Status(size_t, std::string*)>& append_codes) {
   if (durable()) {
     // Written, then reopened through mmap: sealed vectors are not kept on the
     // heap, and whatever cannot be read back is noticed now.
     const std::string name = SegmentName(id);
     SstableWriteOptions write_options;
-    write_options.vector_encoding = options_.vector_encoding;
+    write_options.vector_encoding = schema_.fields()[0].encoding;
     write_options.sync = sync_files();
-    Status st = WriteSstable(PathTo(name), id, options_.metric, *rows,
-                             {dimension, append_codes}, write_options);
+    Status st = WriteSstable(
+        PathTo(name), id, schema_.metrics()[0], *rows,
+        {layout.dimension(), append_codes,
+         layout.named() ? layout : VectorLayout()},
+        write_options);
     if (st.ok()) st = MirrorObject(name);
     if (st.ok()) {
       rows.reset();
@@ -173,13 +175,13 @@ Result<std::shared_ptr<const Segment>> Db::Impl::MakeSegment(
     return st;
   }
 
-  if (dimension == 0) {  // nothing but tombstones and rows without a vector
+  if (layout.dimension() == 0 || rows->live_size() == 0) {
+    // Nothing but tombstones and rows without a vector.
     return Segment::Build(id, options_.metric, std::move(rows));
   }
   std::vector<uint32_t> slots(rows->size(), RowTable::kNoSlot);
   std::vector<uint8_t> payload;
-  payload.reserve(static_cast<size_t>(
-      PackedPayloadBytes(options_.vector_encoding, dimension, rows->live_size())));
+  payload.reserve(layout.stride() * rows->live_size());
   std::string codes;
   uint32_t live = 0;
   for (uint32_t i = 0; i < rows->size(); ++i) {
@@ -189,14 +191,13 @@ Result<std::shared_ptr<const Segment>> Db::Impl::MakeSegment(
     payload.insert(payload.end(), codes.begin(), codes.end());
     slots[i] = live++;
   }
-  auto store = CompactVectorStore::FromPayload(
-      options_.vector_encoding, dimension, live, std::move(payload));
+  auto store =
+      CompactVectorStore::FromPayload(layout, live, std::move(payload));
   if (!store.ok()) return store.status();
   return Segment::BuildFromPacked(
-      id, options_.metric, std::move(rows),
+      id, schema_.metrics(), std::move(rows),
       std::make_shared<const CompactVectorStore>(std::move(store).value()),
-      std::make_shared<const std::vector<uint32_t>>(std::move(slots)),
-      options_.vector_encoding);
+      std::make_shared<const std::vector<uint32_t>>(std::move(slots)));
 }
 
 void Db::Impl::HideReplaced(LiveSegment& older, LiveSegment& newer) {
@@ -460,7 +461,9 @@ Status Db::Impl::CompactInputs(const View& view,
     segments.push_back(s.segment);
     hidden.push_back(s.hidden.get());
     input_files.push_back(PathTo(SegmentName(s.segment->id())));
-    input_files.push_back(PathTo(HnswName(s.segment->id())));
+    for (const std::string& name : IndexNames(s.segment->id())) {
+      input_files.push_back(PathTo(name));
+    }
   }
 
   // Tombstones may only go when every segment takes part (tla
@@ -486,6 +489,7 @@ Status Db::Impl::CompactInputs(const View& view,
         return true;
       });
 
+  const VectorLayout layout = schema_.LayoutFor(merge.dimension());
   std::vector<LiveSegment> outputs;
   const auto add_output = [&](SegmentMerge::Range range) -> Status {
     const uint64_t id = next_segment_id_.fetch_add(1);
@@ -493,10 +497,9 @@ Status Db::Impl::CompactInputs(const View& view,
     if (!rows.ok()) return rows.status();
     Result<std::shared_ptr<const Segment>> made = Status::Internal();
     if (merge.uniform_dimension()) {
-      made = MakeSegment(id, std::move(rows).value(), merge.dimension(),
+      made = MakeSegment(id, std::move(rows).value(), layout,
                          [&](size_t row, std::string* out) {
-                           return merge.AppendCodes(range.begin + row,
-                                                    options_.vector_encoding,
+                           return merge.AppendCodes(range.begin + row, layout,
                                                     out);
                          });
     } else {
@@ -508,17 +511,20 @@ Status Db::Impl::CompactInputs(const View& view,
     output.live_rows = output.segment->live_row_count();
     outputs.push_back(output);
 #if ASTER_ENABLE_HNSW
-    // The inputs stay in service until the output's graph is ready.
+    // The inputs stay in service until the output's indexes are ready.
     if (output.segment->packed_vectors() != nullptr &&
         output.segment->TryBeginIndexBuild()) {
-      HnswBuilder builder = NewBuilder(cancel);
-      return InstallIndex(
+      return InstallIndexes(
           *output.segment,
-          merge.BuildGraph(
-              range, *output.segment, builder,
-              extend_graph
-                  ? options_.hnsw_compaction_staleness_debt_threshold
-                  : -1.0));
+          [&](size_t field, HnswBuilder& builder) {
+            return merge.BuildGraph(
+                range, *output.segment, builder,
+                extend_graph
+                    ? options_.hnsw_compaction_staleness_debt_threshold
+                    : -1.0,
+                field);
+          },
+          cancel);
     }
 #endif
     return Status::Ok();
@@ -526,7 +532,7 @@ Status Db::Impl::CompactInputs(const View& view,
 
   std::vector<SegmentMerge::Range> ranges;
   if (merge.uniform_dimension()) {
-    ranges = merge.Split(max_segment_bytes(), options_.vector_encoding);
+    ranges = merge.Split(max_segment_bytes(), layout.stride());
   } else {
     ranges.push_back({0, merge.row_count()});
   }
@@ -537,7 +543,9 @@ Status Db::Impl::CompactInputs(const View& view,
       if (durable()) {
         for (const LiveSegment& output : outputs) {
           std::remove(PathTo(SegmentName(output.segment->id())).c_str());
-          std::remove(PathTo(HnswName(output.segment->id())).c_str());
+          for (const std::string& name : IndexNames(output.segment->id())) {
+            std::remove(PathTo(name).c_str());
+          }
         }
       }
       return st;
@@ -651,56 +659,119 @@ void Db::Impl::RequestIndexBuild() {
 
 #if ASTER_ENABLE_HNSW
 
-HnswBuilder Db::Impl::NewBuilder(
-    const std::atomic<bool>& cancel) const {
+HnswBuilder Db::Impl::NewBuilder(const VectorField& field,
+                                 const std::atomic<bool>& cancel) const {
   unsigned threads = options_.index_build_threads;
 #if !defined(ASTER_PROFILE_SERVER)
   if (threads == 0) threads = 1;
 #endif
-  HnswBuilder builder(options_.metric, options_.hnsw_params,
-                      options_.hnsw_rng_seed, threads);
+  HnswBuilder builder(field.metric, field.hnsw, options_.hnsw_rng_seed,
+                      threads);
   builder.set_cancel(&cancel);
   return builder;
 }
 
-Status Db::Impl::InstallIndex(const Segment& segment, Result<HnswGraph> graph) {
-  Status st = graph.ok() ? Status::Ok() : graph.status();
-  const std::string name = HnswName(segment.id());
-  if (st.ok()) {
+Status Db::Impl::StoreIndex(
+    const std::string& name,
+    const std::function<Status(
+        const std::function<Status(std::string_view)>& sink)>& write) const {
+  // Not synced: an index lost in a power failure is simply built again.
+  auto file = AtomicFile::Create(PathTo(name));
+  if (!file.ok()) return file.status();
+  if (auto st = write([&](std::string_view piece) {
+        return file.value().Append(piece);
+      });
+      !st.ok()) {
+    return st;
+  }
+  if (auto st = file.value().Commit(/*sync=*/false); !st.ok()) return st;
+  return MirrorObject(name);
+}
+
+Result<std::unique_ptr<VectorIndex>> Db::Impl::MakeIndex(
+    const Segment& segment, size_t index, const BuildGraph& build_graph,
+    const std::atomic<bool>& cancel) const {
+  const VectorField& field = schema_.fields()[index];
+  if (field.index == IndexKind::kFlat) return std::unique_ptr<VectorIndex>();
+  const std::string name = IndexName(segment.id(), index);
+  const auto vectors = segment.FieldVectors(index);
+  const auto slots = segment.FieldSlots(index);
+  std::unique_ptr<VectorIndex> built;
+
+  if (field.index == IndexKind::kIvf) {
+    if (vectors == nullptr) return built;  // vectors of several sizes
+    std::vector<uint32_t> rows, row_slots;
+    for (uint32_t row = 0; row < slots->size(); ++row) {
+      if ((*slots)[row] >= vectors->size()) continue;
+      rows.push_back(row);
+      row_slots.push_back((*slots)[row]);
+    }
+    unsigned threads = options_.index_build_threads;
+#if !defined(ASTER_PROFILE_SERVER)
+    if (threads == 0) threads = 1;
+#endif
+    auto lists =
+        IvfLists::Build(field.metric, field.ivf, *vectors, rows, row_slots,
+                        options_.hnsw_rng_seed, threads, &cancel);
+    if (!lists.ok()) return lists.status();
+    lists.value().set_segment_id(segment.id());
+    if (durable()) {
+      if (auto st = StoreIndex(name, [&](const auto& sink) {
+            return lists.value().Write(sink);
+          });
+          !st.ok()) {
+        return st;
+      }
+    } else {
+      built = MakeIvfIndex(field.metric, std::move(lists).value(),
+                           segment.ShareRows(), vectors, slots);
+    }
+  } else {
+    HnswBuilder builder = NewBuilder(field, cancel);
+    auto graph = build_graph(index, builder);
+    if (!graph.ok()) return graph.status();
     graph.value().set_segment_id(segment.id());
     if (durable()) {
-      // Not synced: a graph lost in a power failure is simply built again.
-      auto file = AtomicFile::Create(PathTo(name));
-      st = file.ok() ? graph.value().Write([&](std::string_view piece) {
-        return file.value().Append(piece);
-      })
-                     : file.status();
-      if (st.ok()) st = file.value().Commit(/*sync=*/false);
-      // From here on the graph is read from its file.
-      graph = Status::Internal();
-      if (st.ok()) {
-        graph = LoadGraph(segment.id());
-        if (!graph.ok()) st = graph.status();
-      }
-      if (st.ok()) st = MirrorObject(name);
-      if (st.ok()) st = PinHnswUpperLayers(segment.id());
+      Status st = StoreIndex(name, [&](const auto& sink) {
+        return graph.value().Write(sink);
+      });
+      if (st.ok()) st = PinHnswUpperLayers(name);
+      if (!st.ok()) return st;
+    } else {
+      built = LoadHnswIndexFromGraph(field.metric, std::move(graph).value(),
+                                     segment.ShareRows(), vectors, slots);
     }
-  }
-  std::unique_ptr<VectorIndex> index;
-  if (st.ok()) {
-    index = LoadHnswIndexFromGraph(
-        options_.metric, std::move(graph).value(), segment.ShareRows(),
-        segment.SharePackedVectors(), segment.ShareLiveSlots());
     // What the build needed for its lists.
     NoteFreedMemory(segment.live_row_count() *
-                    (HnswLayer0MaxDegree(options_.hnsw_params) + 1) *
-                    sizeof(uint32_t));
-    if (index == nullptr) st = Status::Internal("hnsw graph does not fit rows");
+                    (HnswLayer0MaxDegree(field.hnsw) + 1) * sizeof(uint32_t));
+  }
+  // From here on a durable index is read from its file.
+  if (durable()) return LoadIndex(segment, index);
+  if (built == nullptr) return Status::Internal("index does not fit rows");
+  return built;
+}
+
+Status Db::Impl::InstallIndexes(const Segment& segment,
+                                const BuildGraph& build_graph,
+                                const std::atomic<bool>& cancel) {
+  std::vector<std::unique_ptr<VectorIndex>> indexes;
+  Status st = Status::Ok();
+  for (size_t i = 0; st.ok() && i < segment.field_count(); ++i) {
+    auto index = MakeIndex(segment, i, build_graph, cancel);
+    if (index.ok()) {
+      indexes.push_back(std::move(index).value());
+    } else {
+      st = index.status();
+    }
   }
   if (st.ok()) {
-    segment.CompleteIndexBuild(std::move(index));
+    segment.CompleteIndexBuild(std::move(indexes));
   } else {
-    if (durable()) std::remove(PathTo(name).c_str());
+    if (durable()) {
+      for (const std::string& name : IndexNames(segment.id())) {
+        std::remove(PathTo(name).c_str());
+      }
+    }
     segment.AbortIndexBuild();
   }
   index_done_cv_.notify_all();
@@ -708,17 +779,22 @@ Status Db::Impl::InstallIndex(const Segment& segment, Result<HnswGraph> graph) {
 }
 
 Status Db::Impl::BuildIndex(const std::shared_ptr<const Segment>& segment) {
-  HnswBuilder builder = NewBuilder(cancel_builds_);
-  std::vector<uint32_t> ordinals;
-  Result<HnswGraph> graph = Status::Internal();
-  if (const CompactVectorStore* packed = segment->packed_vectors()) {
-    ordinals.resize(packed->size());
-    const std::vector<uint32_t>& slots = *segment->ShareLiveSlots();
-    for (uint32_t row = 0; row < slots.size(); ++row) {
-      if (slots[row] < ordinals.size()) ordinals[slots[row]] = row;
+  const auto build_graph = [&](size_t field,
+                               HnswBuilder& builder) -> Result<HnswGraph> {
+    std::vector<uint32_t> ordinals;
+    if (const auto packed = segment->FieldVectors(field)) {
+      const std::vector<uint32_t>& slots = *segment->FieldSlots(field);
+      std::vector<uint32_t> node_slots;
+      bool identity = true;
+      for (uint32_t row = 0; row < slots.size(); ++row) {
+        if (slots[row] >= packed->size()) continue;
+        identity = identity && slots[row] == ordinals.size();
+        ordinals.push_back(row);
+        node_slots.push_back(slots[row]);
+      }
+      if (identity) FreeStorage(node_slots);
+      return builder.Build(*packed, std::move(ordinals), node_slots);
     }
-    graph = builder.Build(*packed, std::move(ordinals));
-  } else {
     std::vector<std::vector<float>> vectors;
     for (uint32_t row = 0; row < segment->row_count(); ++row) {
       const VectorView v = segment->rows().vector(row);
@@ -726,15 +802,20 @@ Status Db::Impl::BuildIndex(const std::shared_ptr<const Segment>& segment) {
       vectors.emplace_back(v.begin(), v.end());
       ordinals.push_back(row);
     }
-    graph = builder.Build(vectors, ordinals);
+    return builder.Build(vectors, ordinals);
+  };
+  if (auto st = InstallIndexes(*segment, build_graph, cancel_builds_);
+      !st.ok()) {
+    return st;
   }
-  if (auto st = InstallIndex(*segment, std::move(graph)); !st.ok()) return st;
   if (!durable()) return Status::Ok();
 
   const std::vector<std::shared_ptr<const Segment>> live = segments();
   if (std::find(live.begin(), live.end(), segment) == live.end()) {
-    // Compacted away meanwhile, possibly before the file was there to delete.
-    std::remove(PathTo(HnswName(segment->id())).c_str());
+    // Compacted away meanwhile, possibly before the files were there to delete.
+    for (const std::string& name : IndexNames(segment->id())) {
+      std::remove(PathTo(name).c_str());
+    }
     return Status::Ok();
   }
   return PublishManifest();

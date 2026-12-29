@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <limits>
+#include <memory>
+#include <unordered_map>
 #include <utility>
 
 #include "aster/core/features.h"
@@ -11,6 +14,7 @@
 #include "aster/core/thread_pool.h"
 #include "aster/db/db_impl.h"
 #include "aster/index/distance.h"
+#include "aster/index/packed_scorer.h"
 #include "aster/index/tags.h"
 #include "aster/platform/s3_storage.h"
 
@@ -98,9 +102,7 @@ Result<std::vector<SearchHit>> Db::Impl::Search(
   if (ClearsBlockCacheOnSearch(storage_mode()) && options_.object_store) {
     options_.object_store->ClearCache();
   }
-  if (request.top_k == 0 || request.vector.empty()) {
-    return std::vector<SearchHit>{};
-  }
+  if (request.top_k == 0) return std::vector<SearchHit>{};
 
   struct Running {
     explicit Running(std::atomic<unsigned>& n) : count(n) { ++count; }
@@ -108,7 +110,219 @@ Result<std::vector<SearchHit>> Db::Impl::Search(
     std::atomic<unsigned>& count;
   } running(active_searches_);
   const std::shared_ptr<const View> view = CurrentView();
-  return SearchView(*view, request);
+  auto resolved = ResolveTargets(*view, request);
+  if (!resolved.ok()) return resolved.status();
+  const std::vector<Target>& targets = resolved.value();
+  if (targets.empty()) return std::vector<SearchHit>{};
+
+  const auto want = static_cast<uint32_t>(std::min<uint64_t>(
+      uint64_t{request.top_k} + request.offset + (request.like.empty() ? 0 : 1),
+      0x7FFFFFFFu));
+  std::vector<SearchHit> hits =
+      targets.size() == 1
+          ? SearchField(*view, targets[0], want, request)
+          : SearchFields(*view, targets, want, request);
+  if (!request.like.empty()) {
+    std::erase_if(hits,
+                  [&](const SearchHit& hit) { return hit.id == request.like; });
+  }
+  if (request.min_score.has_value()) {
+    std::erase_if(hits, [&](const SearchHit& hit) {
+      return !(hit.score >= *request.min_score);
+    });
+  }
+  hits.erase(hits.begin(),
+             hits.begin() + std::min<size_t>(request.offset, hits.size()));
+  if (hits.size() > request.top_k) hits.resize(request.top_k);
+  return hits;
+}
+
+Result<std::vector<Db::Impl::Target>> Db::Impl::ResolveTargets(
+    const View& view, const SearchRequest& request) const {
+  if (!setup_.ok()) return setup_;
+  const bool like = !request.like.empty();
+  if (int{like} + int{!request.vector.empty()} > 1) {
+    return Status::InvalidArgument("search by vector or like, not both");
+  }
+  std::vector<Target> targets;
+  if (!schema_.named()) {
+    if (!request.fields.empty()) {
+      return Status::InvalidArgument("vectors of this collection have no names");
+    }
+    if (!like && request.vector.empty()) return targets;
+    Target target;
+    target.vector = request.vector;
+    if (like) {
+      Located row = FindNewest(view, request.like);
+      if (!row.live()) return Status::NotFound("document not found");
+      target.vector =
+          row.memtable != nullptr
+              ? row.memtable->Materialize(row.position).vector
+              : row.segment->MaterializeRow(row.position).vector;
+    } else if (IsBitMetric(schema_.metrics()[0])) {
+      if (auto st = schema_.CheckField(0, target.vector); !st.ok()) return st;
+    }
+    targets.push_back(std::move(target));
+    return targets;
+  }
+
+  if (!request.vector.empty()) {
+    return Status::InvalidArgument("name the vector to search");
+  }
+  std::vector<float> joined;
+  if (like) {
+    const Located row = FindNewest(view, request.like);
+    if (!row.live()) return Status::NotFound("document not found");
+    joined = row.memtable != nullptr
+                 ? row.memtable->Materialize(row.position).vector
+                 : row.segment->MaterializeRow(row.position).vector;
+  }
+  const auto add_part = [&](size_t field, float weight) {
+    const VectorView v = schema_.PartOf(joined, field);
+    if (!v.empty()) targets.push_back({field, {v.begin(), v.end()}, weight});
+  };
+  if (like && request.fields.empty()) {
+    for (size_t i = 0; i < schema_.fields().size(); ++i) add_part(i, 1.0f);
+    return targets;
+  }
+  if (request.fields.empty()) {
+    return Status::InvalidArgument("name the vector to search");
+  }
+  for (const FieldQuery& query : request.fields) {
+    const size_t field = schema_.IndexOf(query.field);
+    if (field == VectorSchema::kNone) {
+      return Status::InvalidArgument("unknown vector field: " + query.field);
+    }
+    if (!(query.weight >= 0.0f) || !std::isfinite(query.weight)) {
+      return Status::InvalidArgument("weights must not be negative");
+    }
+    for (const Target& other : targets) {
+      if (other.field == field) {
+        return Status::InvalidArgument("vector field given twice");
+      }
+    }
+    if (like) {
+      if (!query.vector.empty()) {
+        return Status::InvalidArgument("search by vector or like, not both");
+      }
+      add_part(field, query.weight);
+      continue;
+    }
+    if (auto st = schema_.CheckField(field, query.vector); !st.ok()) return st;
+    targets.push_back({field, query.vector, query.weight});
+  }
+  if (targets.empty()) {
+    return Status::InvalidArgument("the document has none of these vectors");
+  }
+  return targets;
+}
+
+std::vector<SearchHit> Db::Impl::SearchFields(
+    const View& view, const std::vector<Target>& targets, uint32_t top_k,
+    const SearchRequest& request) const {
+  // Deep enough that a row which is good in every field, but best in none, is
+  // among the candidates.
+  constexpr uint32_t kMinDepth = 100;
+  const uint32_t depth = static_cast<uint32_t>(
+      std::min<uint64_t>(std::max<uint64_t>(uint64_t{top_k} * 2, kMinDepth),
+                         0x7FFFFFFFu));
+  const size_t n = targets.size();
+  constexpr float kMissing = std::numeric_limits<float>::quiet_NaN();
+
+  std::unordered_map<RowId, size_t> position;
+  std::vector<SearchHit> rows;
+  std::vector<float> field_scores;  // n of each row
+  for (size_t t = 0; t < n; ++t) {
+    if (targets[t].weight == 0.0f && n > 1) continue;
+    for (SearchHit& hit : SearchField(view, targets[t], depth, request)) {
+      const auto [it, added] = position.try_emplace(hit.id, rows.size());
+      if (added) {
+        rows.push_back({std::move(hit.id), 0.0f});
+      }
+    }
+  }
+
+  // Score every candidate in every field: they all store their vectors
+  // together, so this costs one lookup each.
+  std::unordered_map<const Segment*, std::vector<std::unique_ptr<PackedQuery>>>
+      prepared;
+  field_scores.assign(rows.size() * n, kMissing);
+  for (size_t i = 0; i < rows.size(); ++i) {
+    const Located row = FindNewest(view, rows[i].id);
+    for (size_t t = 0; t < n; ++t) {
+      const Target& target = targets[t];
+      float& score = field_scores[i * n + t];
+      if (!row.live()) continue;
+      if (row.memtable != nullptr) {
+        const VectorView v =
+            schema_.PartOf(row.memtable->vector(row.position), target.field);
+        if (!v.empty()) {
+          score = Score(schema_.metrics()[target.field], target.vector, v);
+        }
+        continue;
+      }
+      const auto slots = row.segment->FieldSlots(target.field);
+      const auto vectors = row.segment->FieldVectors(target.field);
+      const uint32_t slot = (*slots)[row.position];
+      if (slot >= vectors->size()) continue;
+      auto& queries = prepared[row.segment];
+      queries.resize(n);
+      if (queries[t] == nullptr) {
+        // The segment keeps the vectors, and the view the segment.
+        queries[t] = std::make_unique<PackedQuery>(
+            schema_.metrics()[target.field], *vectors, target.vector);
+      }
+      if (queries[t]->ok()) score = queries[t]->Precise(slot);
+    }
+  }
+
+  double total_weight = 0.0;
+  for (const Target& target : targets) total_weight += target.weight;
+  std::vector<double> fused(rows.size(), 0.0);
+  std::vector<float> scores;
+  for (size_t t = 0; t < n; ++t) {
+    const double weight = targets[t].weight;
+    if (request.fusion == Fusion::kScore) {
+      const VectorField& field = schema_.fields()[targets[t].field];
+      for (size_t i = 0; i < rows.size(); ++i) {
+        const float s = field_scores[i * n + t];
+        if (std::isnan(s) || total_weight == 0.0) continue;
+        fused[i] += weight / total_weight *
+                    NormalizedScore(field.metric, s, field.dimension);
+      }
+      continue;
+    }
+    scores.clear();
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const float s = field_scores[i * n + t];
+      if (!std::isnan(s)) scores.push_back(s);
+    }
+    std::sort(scores.begin(), scores.end(), std::greater<>());
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const float s = field_scores[i * n + t];
+      if (std::isnan(s)) continue;
+      // Equal scores share the best rank among them.
+      const auto better = std::lower_bound(scores.begin(), scores.end(), s,
+                                           std::greater<>()) -
+                          scores.begin();
+      fused[i] += weight / (61.0 + static_cast<double>(better));
+    }
+  }
+  for (size_t i = 0; i < rows.size(); ++i) {
+    rows[i].score = static_cast<float>(fused[i]);
+    for (size_t t = 0; t < n; ++t) {
+      const float s = field_scores[i * n + t];
+      if (std::isnan(s)) continue;
+      rows[i].field_scores.push_back(
+          {schema_.fields()[targets[t].field].name, s});
+    }
+  }
+  std::sort(rows.begin(), rows.end(),
+            [](const SearchHit& a, const SearchHit& b) {
+              return a.score != b.score ? a.score > b.score : a.id < b.id;
+            });
+  if (rows.size() > top_k) rows.resize(top_k);
+  return rows;
 }
 
 std::vector<bool> Db::Impl::FarSegments(const View& view,
@@ -118,7 +332,8 @@ std::vector<bool> Db::Impl::FarSegments(const View& view,
   const size_t n = view.segments.size();
   std::vector<bool> far(n, false);
   if (!(options_.segment_prune_epsilon > 0.0) || n < 2 ||
-      options_.metric == Metric::kDot) {
+      schema_.named() ||
+      (options_.metric != Metric::kL2 && options_.metric != Metric::kCosine)) {
     return far;
   }
   std::vector<double> dist(n, -1.0);
@@ -166,9 +381,18 @@ struct Source {
 
 }  // namespace
 
-std::vector<SearchHit> Db::Impl::SearchView(const View& view,
-                                            const SearchRequest& request) const {
-  const VectorView query = request.vector;
+std::vector<SearchHit> Db::Impl::SearchField(
+    const View& view, const Target& target, uint32_t top_k,
+    const SearchRequest& request) const {
+  const VectorView query = target.vector;
+  const VectorField& field = schema_.fields()[target.field];
+  uint32_t effort = request.ef_search;
+  if (field.index == IndexKind::kIvf) {
+    effort = request.probes > 0 ? request.probes
+                                : probes_[target.field].load();
+  } else if (effort == 0) {
+    effort = ef_search_[target.field].load();
+  }
   constexpr uint64_t kMaxHits = 0xFFFFFFFEu;
 
   // Oldest first: on equal versions the lower index wins.
@@ -221,15 +445,16 @@ std::vector<SearchHit> Db::Impl::SearchView(const View& view,
   const auto fetch = [&](Source& s) {
     const auto want = static_cast<uint32_t>(s.want);
     s.hits = s.memtable != nullptr
-                 ? s.memtable->Search(query, want, request.tags, s.snapshot)
-                 : s.segment->SearchRows(query, want, request.ef_search,
-                                         request.tags, s.hidden);
+                 ? s.memtable->Search(query, want, request.tags, s.snapshot,
+                                      target.field)
+                 : s.segment->SearchRows(query, want, effort, request.tags,
+                                         s.hidden, target.field);
   };
 
   // Extra hits stand in for ones replaced in a memtable, and keep the HNSW
   // beam from getting too narrow for a large top_k.
   for (Source& s : sources) {
-    s.want = std::min(uint64_t{request.top_k} * 2 + 16, kMaxHits);
+    s.want = std::min(uint64_t{top_k} * 2 + 16, kMaxHits);
   }
   unsigned helpers = 0;
 #if defined(ASTER_PROFILE_SERVER) && !defined(ASTER_BAREMETAL)
@@ -257,7 +482,7 @@ std::vector<SearchHit> Db::Impl::SearchView(const View& view,
   }
 
   std::vector<SearchHit> results;
-  while (results.size() < request.top_k) {
+  while (results.size() < top_k) {
     size_t best = sources.size();
     bool refetched = false;
     for (size_t i = 0; i < sources.size(); ++i) {

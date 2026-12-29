@@ -15,6 +15,7 @@ constexpr bool kLittleEndian =
 
 bool CanReadFloat32InPlace(const CompactVectorStore& store) {
   return kLittleEndian && store.encoding() == VectorEncoding::kFloat32 &&
+         store.stride() % sizeof(float) == 0 &&
          reinterpret_cast<uintptr_t>(store.data()) % alignof(float) == 0;
 }
 
@@ -55,6 +56,10 @@ PackedQuery::PackedQuery(Metric metric, const CompactVectorStore& store,
   for (float x : query) norm2 += static_cast<double>(x) * x;
   query_norm2_ = static_cast<float>(norm2);
   inverse_query_norm_ = InverseNorm(query_norm2_);
+  if (metric == Metric::kL1 && store.encoding() != VectorEncoding::kFloat32) {
+    decode_ = true;
+    return;
+  }
 
   switch (store.encoding()) {
     case VectorEncoding::kFloat32:
@@ -87,7 +92,7 @@ PackedQuery::PackedQuery(Metric metric, const CompactVectorStore& store,
     }
     case VectorEncoding::kBinaryRabitq: {
       const std::vector<float> signs = BinarySigns(dim);
-      const size_t bytes = store.stride() - 4;
+      const size_t bytes = store.code_bytes() - 4;
       table_.assign(bytes * 32, 0.0f);
       for (size_t group = 0; group < bytes * 2; ++group) {
         float* t = table_.data() + group * 16;
@@ -103,19 +108,34 @@ PackedQuery::PackedQuery(Metric metric, const CompactVectorStore& store,
       }
       break;
     }
+    case VectorEncoding::kBits:
+      decode_ = !IsBitMetric(metric);
+      bits_.resize(store.code_bytes());
+      (void)EncodeVector(VectorEncoding::kBits, query, bits_);
+      break;
   }
 }
 
 float PackedQuery::Precise(uint32_t slot) const {
-  if (store_->encoding() == VectorEncoding::kInt8Sq) {
+  if (store_->encoding() == VectorEncoding::kInt8Sq && !decode_) {
     return FloatScorerForInt8()(slot);
   }
   return Visit([slot](const auto& scorer) { return scorer(slot); });
 }
 
+float PackedPairs::DecodedPairs::operator()(uint32_t a, uint32_t b) const {
+  thread_local std::vector<float> x, y;
+  x.resize(store->dimension());
+  y.resize(store->dimension());
+  if (!store->Decode(a, x).ok() || !store->Decode(b, y).ok()) {
+    return -std::numeric_limits<float>::infinity();
+  }
+  return Score(metric, x, y);
+}
+
 PackedPairs::PackedPairs(Metric metric, const float* rows, size_t count,
                          uint32_t dim)
-    : metric_(metric), dim_(dim), rows_(rows) {
+    : metric_(metric), dim_(dim), rows_(rows), row_stride_(dim) {
   InitFloat(count);
 }
 
@@ -126,11 +146,13 @@ PackedPairs::PackedPairs(Metric metric, const CompactVectorStore& store)
   if (enc == VectorEncoding::kFloat32 || enc == VectorEncoding::kFloat16) {
     if (CanReadFloat32InPlace(store)) {
       rows_ = reinterpret_cast<const float*>(store.data());
+      row_stride_ = store.stride() / sizeof(float);
     } else {
       auto decoded = store.DecodeAll();
       if (decoded.ok()) decoded_ = std::move(decoded).value();
       decoded_.resize(std::max<size_t>(count * dim_, 1));
       rows_ = decoded_.data();
+      row_stride_ = dim_;
     }
     InitFloat(count);
     return;
@@ -138,6 +160,18 @@ PackedPairs::PackedPairs(Metric metric, const CompactVectorStore& store)
 
   base_ = store.data();
   stride_ = store.stride();
+  store_ = &store;
+  if (enc == VectorEncoding::kBits) {
+    bits_ = IsBitMetric(metric);
+    decode_ = !bits_;
+    bytes_ = store.code_bytes();
+    return;
+  }
+  if (metric == Metric::kL1) {
+    decode_ = true;
+    return;
+  }
+  bytes_ = store.code_bytes() - 4;
   binary_ = enc == VectorEncoding::kBinaryRabitq;
   weight_.resize(count);
   if (metric == Metric::kL2) norm2_.resize(count);
@@ -165,7 +199,7 @@ void PackedPairs::InitFloat(size_t count) {
   weight_.resize(count);
   const FloatKernel dot = DotKernel();
   for (size_t i = 0; i < count; ++i) {
-    const float* v = rows_ + i * dim_;
+    const float* v = rows_ + i * row_stride_;
     weight_[i] = InverseNorm(dot(v, v, dim_));
   }
 }

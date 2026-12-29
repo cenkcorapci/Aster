@@ -1,5 +1,6 @@
 #include "aster/index/distance.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 
@@ -222,6 +223,53 @@ float DotNeon(const float* pa, const float* pb, size_t n) {
 
 #endif  // ASTER_HAVE_NEON
 
+float L1Portable(const float* a, const float* b, size_t n) {
+  // Lanes the compiler can turn into SIMD without reordering additions.
+  constexpr size_t kLanes = 16;
+  float lanes[kLanes] = {};
+  size_t i = 0;
+  for (; i + kLanes <= n; i += kLanes) {
+    for (size_t j = 0; j < kLanes; ++j) {
+      lanes[j] += std::fabs(a[i + j] - b[i + j]);
+    }
+  }
+  float sum = 0.0f;
+  for (; i < n; ++i) sum += std::fabs(a[i] - b[i]);
+  for (size_t width = kLanes / 2; width > 0; width /= 2) {
+    for (size_t j = 0; j < width; ++j) lanes[j] += lanes[j + width];
+  }
+  return sum + lanes[0];
+}
+
+#if defined(ASTER_HAVE_X86)
+__attribute__((target("avx2,fma"))) float L1Avx2(const float* pa,
+                                                 const float* pb, size_t n) {
+  const __m256 sign = _mm256_set1_ps(-0.0f);
+  __m256 acc[4] = {_mm256_setzero_ps(), _mm256_setzero_ps(),
+                   _mm256_setzero_ps(), _mm256_setzero_ps()};
+  size_t i = 0;
+  for (; i + 32 <= n; i += 32) {
+    for (size_t j = 0; j < 4; ++j) {
+      const __m256 d = _mm256_sub_ps(_mm256_loadu_ps(pa + i + 8 * j),
+                                     _mm256_loadu_ps(pb + i + 8 * j));
+      acc[j] = _mm256_add_ps(acc[j], _mm256_andnot_ps(sign, d));
+    }
+  }
+  float sum = HSum256(_mm256_add_ps(_mm256_add_ps(acc[0], acc[1]),
+                                    _mm256_add_ps(acc[2], acc[3])));
+  for (; i < n; ++i) sum += std::fabs(pa[i] - pb[i]);
+  _mm256_zeroupper();
+  return sum;
+}
+#endif
+
+FloatKernel SelectL1() {
+#if defined(ASTER_HAVE_X86)
+  if (CpuSupportsAvx2()) return &L1Avx2;
+#endif
+  return &L1Portable;
+}
+
 float L2SquaredPortable(const float* a, const float* b, size_t n) {
   return L2SquaredScalar(VectorView(a, n), VectorView(b, n));
 }
@@ -317,6 +365,23 @@ FloatKernel DotKernel() {
   return kernel;
 }
 
+FloatKernel L1Kernel() {
+  static const FloatKernel kernel = SelectL1();
+  return kernel;
+}
+
+float L1Scalar(VectorView a, VectorView b) {
+  assert(a.size() == b.size());
+  float sum = 0.0f;
+  for (size_t i = 0; i < a.size(); ++i) sum += std::fabs(a[i] - b[i]);
+  return sum;
+}
+
+float L1(VectorView a, VectorView b) {
+  assert(a.size() == b.size());
+  return L1Kernel()(a.data(), b.data(), a.size());
+}
+
 float L2Squared(VectorView a, VectorView b) {
   assert(a.size() == b.size());
   return L2SquaredKernel()(a.data(), b.data(), a.size());
@@ -350,6 +415,45 @@ float Score(Metric metric, VectorView a, VectorView b) {
       return Dot(a, b);
     case Metric::kCosine:
       return CosineSimilarity(a, b);
+    case Metric::kL1:
+      return -L1(a, b);
+    case Metric::kHamming: {
+      size_t differing = 0;
+      for (size_t i = 0; i < a.size(); ++i) {
+        differing += (a[i] > 0.0f) != (b[i] > 0.0f);
+      }
+      return -static_cast<float>(differing);
+    }
+    case Metric::kJaccard: {
+      size_t set_a = 0, set_b = 0, common = 0;
+      for (size_t i = 0; i < a.size(); ++i) {
+        set_a += a[i] > 0.0f;
+        set_b += b[i] > 0.0f;
+        common += a[i] > 0.0f && b[i] > 0.0f;
+      }
+      return JaccardOf(static_cast<float>(common), static_cast<float>(set_a),
+                       static_cast<float>(set_b));
+    }
+  }
+  return 0.0f;
+}
+
+float NormalizedScore(Metric metric, float score, uint32_t dimension) {
+  constexpr float kPi = 3.14159265358979f;
+  switch (metric) {
+    case Metric::kL2:
+      return 1.0f / (1.0f + std::sqrt(std::max(0.0f, -score)));
+    case Metric::kL1:
+      return 1.0f / (1.0f - std::min(0.0f, score));
+    case Metric::kDot:
+      return 0.5f + std::atan(score) / kPi;
+    case Metric::kCosine:
+      return std::clamp(0.5f + 0.5f * score, 0.0f, 1.0f);
+    case Metric::kHamming:
+      return dimension == 0 ? 1.0f
+                            : 1.0f + score / static_cast<float>(dimension);
+    case Metric::kJaccard:
+      return score;
   }
   return 0.0f;
 }

@@ -35,8 +35,11 @@ update `VERSION`.
 
 - **MAJOR** — breaking wire protocol, on-disk format, client API, or
   embedded `aster::Db` public surface (see below).
-- **MINOR** — backward-compatible features.
-- **PATCH** — bug fixes and non-breaking docs/tooling.
+- **MINOR** — a big release with a group of major new capabilities.
+- **PATCH** — everything else that is backward compatible: fixes, performance,
+  docs and tooling, and ordinary features such as a new option or client method.
+
+In doubt, take the smaller step. (Up to 1.6.0 any feature made a minor release.)
 
 Clients and server share the major: a `1.x` client talks to a `1.x` server.
 Cross-major compatibility is not promised.
@@ -52,7 +55,7 @@ the contract.
 | Concern | Rule |
 | --- | --- |
 | Where the version lives | `VERSION` + `ASTER_VERSION_*` macros in `aster/core/version.h` (included by `db.h`) |
-| Additive API | Prefer new overloads / optional fields / defaulted options; ship as **MINOR** |
+| Additive API | Prefer new overloads / optional fields / defaulted options; not a breaking change, so **PATCH** or **MINOR** as above |
 | Breaking API | Rename/remove symbols, change defaults that alter semantics, or tighten preconditions → **MAJOR** + note |
 | How breaks are announced | Entry under the next version in [`CHANGELOG.md`](../CHANGELOG.md), and a short callout in this file when the major bumps |
 

@@ -18,10 +18,33 @@ namespace aster {
 
 class S3Storage;
 
-struct CollectionInfo {
+// One of a collection's named vectors. Settings that are 0 are those of the
+// collection, or else the Db's defaults.
+struct VectorInfo {
   std::string name;
   uint32_t dimension = 0;
   Metric metric = Metric::kCosine;
+  VectorEncoding encoding = VectorEncoding::kFloat32;
+  IndexKind index = IndexKind::kHnsw;
+  uint32_t hnsw_m = 0;
+  uint32_t hnsw_ef_construction = 0;
+  uint32_t hnsw_ef_search_default = 0;
+  uint32_t ivf_lists = 0;
+  uint32_t ivf_probes = 0;
+};
+
+struct CollectionInfo {
+  std::string name;
+  // 0 = not configured yet. With named vectors: all of theirs together.
+  uint32_t dimension = 0;
+  Metric metric = Metric::kCosine;
+  VectorEncoding encoding = VectorEncoding::kFloat32;
+  IndexKind index = IndexKind::kHnsw;
+  uint32_t ivf_lists = 0;   // 0 = by the number of vectors
+  uint32_t ivf_probes = 0;  // 0 = a tenth of the lists, at least 8
+  // Not empty: documents have these named vectors, and metric, encoding and
+  // index above do not count.
+  std::vector<VectorInfo> vectors;
   StorageMode storage_mode = StorageMode::kHot;
   ResourceLimits resource_limits{};
 #if ASTER_ENABLE_HNSW
@@ -43,6 +66,7 @@ struct CollectionChanges {
 #if ASTER_ENABLE_HNSW
   std::optional<uint32_t> hnsw_ef_search_default;
 #endif
+  std::optional<uint32_t> ivf_probes;
 
   void ApplyTo(CollectionInfo* info) const;
 };
@@ -63,7 +87,8 @@ struct UsageStats {
 // Per-collection statistics (GET /v1/collections/{name}/stats).
 struct CollectionStats {
   uint32_t dimension = 0;
-  Metric metric = Metric::kCosine;
+  Metric metric = Metric::kCosine;  // see CollectionInfo
+  std::vector<VectorInfo> vectors;
   size_t vectors_estimate = 0;
   size_t segments = 0;
   size_t memtable_rows = 0;
@@ -84,7 +109,15 @@ struct CatalogFlushStats {
 //   CATALOG          — one line per collection:
 //                      name\tdimension\tmetric[\tstorage_mode
 //                      [\tmax_vectors\tmemory_budget\tmax_qps
-//                       \tstorage_quota\tisolation]]
+//                       \tstorage_quota\tisolation
+//                       [\thnsw_m\thnsw_ef_construction\thnsw_ef_search
+//                        [\tencoding\tindex\tivf_lists\tivf_probes
+//                         [\tname:dimension:metric:encoding:index:hnsw_m:
+//                           hnsw_ef_construction:hnsw_ef_search:ivf_lists:
+//                           ivf_probes]*]]]]
+//                      The last two groups are only written for collections
+//                      that need them. Named vectors have the metric "named",
+//                      so that releases without them refuse the catalog.
 //   <name>/          — Db durable directory (MANIFEST, WAL, seg_*.ast)
 //
 // Db instances are shared_ptr so search/get can run without holding mu_
@@ -109,6 +142,14 @@ class Catalog {
 
   static std::string MetricToString(Metric m);
   static Result<Metric> MetricFromString(const std::string& s);
+  // "float32", "float16", "int8", "binary" or "bits".
+  static std::string EncodingToString(VectorEncoding e);
+  static Result<VectorEncoding> EncodingFromString(const std::string& s);
+  // "hnsw", "ivf" or "flat".
+  static std::string IndexToString(IndexKind k);
+  static Result<IndexKind> IndexFromString(const std::string& s);
+  // Fills in total dimension and the encodings that follow from metrics.
+  static Status CheckVectors(CollectionInfo* info);
 
   // Lifecycle phase 1: durable placeholder (not searchable/writeable yet).
   Status CreateCollectionCreated(const std::string& name);
@@ -139,6 +180,11 @@ class Catalog {
                CatalogFlushStats* stats = nullptr);
   Status Compact(const std::string& collection);
 
+  // What the vectors of a collection are. Keeps the collection's Db open:
+  // do not hold on to it.
+  Result<std::shared_ptr<const VectorSchema>> Schema(
+      const std::string& collection) const;
+
   UsageStats Usage() const;
   // nullopt when the collection does not exist or is not yet configured.
   std::optional<CollectionStats> Stats(const std::string& collection) const;
@@ -147,6 +193,9 @@ class Catalog {
   explicit Catalog(Options options);
 
   Status Load();
+  // Opens the Db of a configured collection.
+  Result<std::shared_ptr<Db>> OpenDb(const CollectionInfo& info) const;
+  static void ApplySearchDefaults(const CollectionInfo& info, Db& db);
   Status PersistCatalog() const;
   Result<std::shared_ptr<Db>> LookupDb(const std::string& name) const;
   static Status ValidateName(const std::string& name);

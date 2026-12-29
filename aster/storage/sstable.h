@@ -46,6 +46,9 @@ struct SstableVectors {
   // Appends the packed codes (SstableWriteOptions::vector_encoding) of
   // rows[row] to `out`. Called once per live row, in row order.
   std::function<Status(size_t row, std::string* out)> append_codes;
+  // For rows with named vectors: how they are packed. Replaces `dimension` and
+  // SstableWriteOptions::vector_encoding.
+  VectorLayout layout = {};
 };
 
 // Writes an immutable segment file. Rows must already be sorted by id with
@@ -73,6 +76,7 @@ class SstableReader {
   uint64_t row_count() const { return row_count_; }
   uint32_t dimension() const { return dimension_; }
   Metric metric() const { return metric_; }
+  // float32 for rows with named vectors; see packed_vectors()->layout().
   VectorEncoding vector_encoding() const { return vector_encoding_; }
   const BloomFilter& bloom() const { return bloom_; }
   const StoragePolicy& storage_policy() const { return policy_; }

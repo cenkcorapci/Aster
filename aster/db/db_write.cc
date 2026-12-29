@@ -51,10 +51,10 @@ struct Db::Impl::PendingWrite {
 };
 
 Status Db::Impl::Write(std::span<Row> rows) {
+  if (!setup_.ok()) return setup_;
   for (const Row& row : rows) {
-    if (options_.dimension != 0 && !row.tombstone &&
-        row.vector.size() != options_.dimension) {
-      return Status::InvalidArgument("vector dimension mismatch");
+    if (!row.tombstone) {
+      if (auto st = schema_.Check(row.vector); !st.ok()) return st;
     }
     if (!HasStorableNames(row)) {
       return Status::InvalidArgument("id or tag too long");
@@ -205,7 +205,7 @@ Status Db::Impl::RotateLocked() {
   if (wal_.has_value()) {
     if (auto st = RotateWalLocked(); !st.ok()) return st;
   }
-  auto fresh = std::make_shared<Stage>(options_.metric);
+  auto fresh = std::make_shared<Stage>(schema_);
   active_ = fresh;
   UpdateView([&](View& view) {
     view.frozen.push_back(std::move(view.active));
@@ -316,7 +316,7 @@ Status Db::Impl::CheckQuotaLocked(const Row& row, int* live_change) {
   if (limits_.storage_quota_bytes > 0) {
     const uint64_t row_bytes = uint64_t{row.vector.size()} * sizeof(float);
     const uint64_t used =
-        uint64_t{*live_rows_} * options_.dimension * sizeof(float);
+        uint64_t{*live_rows_} * row_bytes;
     if (used + row_bytes > limits_.storage_quota_bytes) {
       return Status::ResourceExhausted("storage quota exceeded");
     }

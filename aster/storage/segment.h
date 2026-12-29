@@ -72,6 +72,14 @@ class Segment {
       std::shared_ptr<const std::vector<uint32_t>> live_slots,
       VectorEncoding encoding);
 
+  // The same for rows with several vectors: metrics[i] belongs to part i of the
+  // store's layout.
+  static Result<std::shared_ptr<const Segment>> BuildFromPacked(
+      uint64_t id, const std::vector<Metric>& metrics,
+      std::shared_ptr<const RowTable> rows,
+      std::shared_ptr<const CompactVectorStore> packed,
+      std::shared_ptr<const std::vector<uint32_t>> live_slots);
+
   uint64_t id() const { return id_; }
   size_t row_count() const { return rows_->size(); }
   // Rows that are not tombstones.
@@ -92,6 +100,18 @@ class Segment {
     return live_slots_;
   }
 
+  // The vectors of one part of the rows, "field" from here on. Rows without
+  // that vector have no slot in FieldSlots(). Rows usually have only one, and
+  // then this is the same as the two methods above.
+  size_t field_count() const { return fields_.size(); }
+  Metric field_metric(size_t field) const { return fields_[field].metric; }
+  std::shared_ptr<const CompactVectorStore> FieldVectors(size_t field) const {
+    return fields_[field].vectors;
+  }
+  std::shared_ptr<const std::vector<uint32_t>> FieldSlots(size_t field) const {
+    return fields_[field].slots;
+  }
+
   // Logical live vector payload bytes (on-disk / packed size).
   uint64_t VectorBytesUsed() const;
   // Anonymous heap retaining vector payloads (0 when file-backed).
@@ -104,9 +124,13 @@ class Segment {
     return index_state_.load(std::memory_order_acquire);
   }
 
-  // Installed HNSW index; null while not READY and when there is none.
-  const VectorIndex* hnsw_index() const {
-    return index_state() == SegState::kReady ? hnsw_index_.get() : nullptr;
+  // Installed HNSW or IVF index of a field; null while not READY and when there
+  // is none.
+  const VectorIndex* hnsw_index(size_t field = 0) const {
+    // Segments of nothing but tombstones have a single, empty field.
+    return index_state() == SegState::kReady && field < fields_.size()
+               ? fields_[field].index.get()
+               : nullptr;
   }
 
   // True when Search uses the HNSW graph (READY with a installed graph).
@@ -126,6 +150,9 @@ class Segment {
   // BUILDING → READY after installing `hnsw` (may be null on Tiny / empty).
   // No-op if not BUILDING.
   void CompleteIndexBuild(std::unique_ptr<VectorIndex> hnsw) const;
+  // The same with one index per field.
+  void CompleteIndexBuild(
+      std::vector<std::unique_ptr<VectorIndex>> indexes) const;
   // BUILDING → PENDING (build interrupted / abandoned).
   void AbortIndexBuild() const;
 
@@ -145,9 +172,9 @@ class Segment {
   // Copy of rows()[ordinal] with its vector filled in.
   Row MaterializeRow(uint32_t ordinal) const;
 
-  // Appends the codes of a live row's vector in `encoding`; a plain copy when
-  // that is how the segment stores it.
-  Status AppendCodes(uint32_t ordinal, VectorEncoding encoding,
+  // Appends the codes of a live row's vectors in `layout`; a plain copy when
+  // that is how the segment stores them.
+  Status AppendCodes(uint32_t ordinal, const VectorLayout& layout,
                      std::string* out) const;
 
   // ANN search over non-tombstoned rows of this segment.
@@ -159,36 +186,43 @@ class Segment {
       const std::set<std::string>& tags = {}) const;
 
   // Same search returning positions in rows(). Rows in `hidden` are neither
-  // returned nor counted.
+  // returned nor counted. `ef_search` is the number of lists to read when the
+  // field has an IVF index.
   std::vector<RowHit> SearchRows(VectorView query, uint32_t top_k,
                                  uint32_t ef_search,
                                  const std::set<std::string>& tags = {},
-                                 const RowMask* hidden = nullptr) const;
+                                 const RowMask* hidden = nullptr,
+                                 size_t field = 0) const;
 
  private:
-  Segment(uint64_t id, Metric metric,
-          std::shared_ptr<const RowTable> rows,
-          std::unique_ptr<VectorIndex> index, VectorEncoding encoding,
+  struct Field {
+    Metric metric = Metric::kCosine;
+    std::shared_ptr<const CompactVectorStore> vectors;
+    std::shared_ptr<const std::vector<uint32_t>> slots;
+    std::unique_ptr<VectorIndex> exact;  // always present
+    // Written only by the owner of a BUILDING state and read only after
+    // observing READY.
+    mutable std::unique_ptr<VectorIndex> index;
+  };
+
+  Segment(uint64_t id, std::shared_ptr<const RowTable> rows,
+          std::vector<Field> fields, VectorEncoding encoding,
           std::shared_ptr<const CompactVectorStore> packed,
           std::shared_ptr<const std::vector<uint32_t>> live_slots);
 
   Status DecodeRowVector(size_t ordinal, std::vector<float>* out) const;
 
   uint64_t id_;
-  Metric metric_;
   std::shared_ptr<const RowTable> rows_;  // never null
   uint32_t dimension_ = 0;
   IdFilter id_filter_;
-  std::unique_ptr<VectorIndex> index_;  // exact; always present
+  std::vector<Field> fields_;  // at least one
   VectorEncoding vector_encoding_ = VectorEncoding::kFloat32;
   std::shared_ptr<const CompactVectorStore> packed_;
   // Parallel to rows_: packed slot for live rows, else UINT32_MAX.
   std::shared_ptr<const std::vector<uint32_t>> live_slots_;
 
-  // hnsw_index_ is written only by the owner of a BUILDING state and read only
-  // after observing READY.
   mutable std::atomic<SegState> index_state_{SegState::kPending};
-  mutable std::unique_ptr<VectorIndex> hnsw_index_;
 
   mutable std::once_flag centroid_once_;
   mutable std::vector<float> centroid_;
