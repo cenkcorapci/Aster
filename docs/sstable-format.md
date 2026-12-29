@@ -154,7 +154,7 @@ All fields little-endian.
 
 | Bit | Name | Meaning |
 | --- | --- | --- |
-| 0 | `HAS_TREE` | Tree block present (`on_disk_len > 0`) |
+| 0 | `HAS_TREE` | Always 0. Version 4 tells that there may be a column block (§7.7) |
 | 1 | `HAS_TAGS` | Tag bitmap block present (`on_disk_len > 0`) |
 | 2–31 | reserved | MUST be `0` in v1 |
 
@@ -174,7 +174,7 @@ Immediately after the 128-byte header, seven descriptors in **block order**:
 | 3 | Vector |
 | 4 | Metadata |
 | 5 | Tag bitmap |
-| 6 | Tree |
+| 6 | Columns (§7.7) |
 
 Each descriptor is **16 bytes**:
 
@@ -411,13 +411,33 @@ roaring-compatible API in `aster/index/tags.h` (M2-T07). Sparse in-memory
 / `ParsePayload`. A future drop-in may emit portable CRoaring bytes in the
 same `roaring_blob` field without changing the frame layout.
 
-### 7.7 Tree block (optional)
+### 7.7 Column block (version 4)
 
-Hierarchical `attrs` / tree column from `design.md`. Exact node encoding
-is not specified in v1.
+Block 6, which was reserved for a tree and always empty before. Present only in files of version
+4: when a row has a [column](columns.md), or expires. The payload is not compressed as a whole; its
+parts are, and are read in place. All numbers are little-endian.
 
-**M1-T02 MUST** write an empty tree block (`on_disk_len = 0`,
-`HAS_TREE = 0`).
+```text
+u32 rows, u32 streams
+per stream: u8 column, u8 kind, u16 0, u32 0, u64 offset, u64 length
+the streams, each at a multiple of 8
+```
+
+`column` is the position in the collection's configuration, or 255 for the times at which rows
+expire (microseconds, as `int`). Kinds:
+
+| Kind | Name | Content |
+| --- | --- | --- |
+| 1 | ints | Blocks of 1,024 rows. Per block: `i64` base, `u32` offset, `u8` mode, `u8` bits, `u8` exponent, `u8` 0. Rows without a value take the number 0, others their distance to the base + 1 |
+| 2 | doubles | The same, for decimals as whole numbers divided by 10^exponent. Otherwise presence bits and float32 or float64 |
+| 3 | dictionary | Sorted distinct values, and the number of its value for each row |
+| 4 | chunks | About 8 KiB of values each, compressed with zstd where that helps, with a list of first rows |
+| 5 | postings | Inverted index of a searchable column |
+
+A postings stream has the lengths of the texts, one byte each, then the sorted terms (`u32` index of a
+sparse vector, `u64` hash of a word) and where their lists begin. A list is split into blocks of
+128 rows: bit-packed gaps between rows, and the weights as counts or float16. In front are the
+last row and the highest weight of every block, by which a search skips blocks.
 ---
 
 ## 8. Footer
@@ -523,6 +543,7 @@ tests may parse with a test-only decoder).
   block order, or CRC scope.
 - Version 2 (1.7.0) allows row lists in the tag block (§7.6); nothing else differs.
 - Version 3 (1.7.0) has named vectors (§7.4), and may have row lists.
+- Version 4 (1.9.0) has a column block (§7.7), and may have everything of version 3.
 - Metrics 3 to 5 and encoding 4 came with 1.7.0 without a new version: earlier releases
   refuse encodings they do not know, and catalogs with the new metrics.
 - Additive reserved fields stay zero until a version bump claims them.

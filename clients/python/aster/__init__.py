@@ -11,7 +11,9 @@ from aster.client import (
     CollectionBuilder,
     Document,
     DocumentBuilder,
+    Group,
     Hit,
+    Hits,
     NotFoundError,
     Query,
 )
@@ -25,7 +27,9 @@ __all__ = [
     "CollectionBuilder",
     "Document",
     "DocumentBuilder",
+    "Group",
     "Hit",
+    "Hits",
     "NotFoundError",
     "Query",
 ]

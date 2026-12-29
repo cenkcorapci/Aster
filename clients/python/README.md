@@ -58,6 +58,55 @@ shop.query({"title": title})              # only one of them
 shop.like("sku-1").fields("image")
 ```
 
+## Columns and full-text search
+
+```python
+shop = (
+    aster.new_collection("shop")
+    .dimension(384)
+    .column("title", "string", search=True, stemmer="english", stopwords="english")
+    .column("brand", "string")
+    .column("price", "float")
+    .column("terms", "sparse")
+    .ttl(timedelta(days=30))  # vanish after that, unless a document says otherwise
+    .create()
+)
+
+shop.upsert(
+    Document.builder("sku-1").vector(vector)
+    .columns(title="Brass desk lamp", brand="acme", price=49.5, terms={17: 0.8, 4211: 0.3})
+    .ttl(3600)
+    .build()
+)
+
+shop.match("title", "desk lamp")                          # words
+shop.match("terms", {17: 1.2})                            # a sparse vector
+shop.query(vector).match("title", "lamp", weight=2)       # both in one
+
+offers = (
+    shop.query(vector)
+    .where(price={"lt": 60}, brand=["acme", "other"])
+    .sort("price")
+    .group_by("brand")                                    # the best of each
+    .aggregate(offers="count", cheapest="min:price")
+    .select("title", "price")
+    .run()
+)
+for group in offers.groups:
+    print(group.value, group.aggregates, group.hits[0].columns)
+```
+
+What the types and settings mean: [columns](https://github.com/cenkcorapci/Aster/blob/main/docs/columns.md)
+(server 1.9.0 or newer).
+
+See what is running, and stop it:
+
+```python
+aster = Client.builder().url(url).name("shop-backend").build()
+aster.queries()                     # [{'id': ..., 'client': 'shop-backend', 'running_ms': 812, ...}]
+aster.stop_queries("shop-backend")
+```
+
 ## Configure and manage
 
 ```python
@@ -91,12 +140,10 @@ Changing a collection needs server 1.6.0 or newer; indexes, encodings, several v
 ## Clusters
 
 In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
-newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
-changed while it is in use:
+newer), replication and consistency (`one`, `quorum`, `all`) are set when a collection is created:
 
 ```python
-products = client.new_collection("products").dimension(384).replication(3, read="one").create()
-products.configure(replication_factor=2, write_consistency="all")
+products = client.new_collection("products").dimension(384).replication(3, read="one").virtual_nodes(16).create()
 products.with_consistency("quorum").get("sku-1")  # for one request
 client.cluster()                                  # the nodes and their state
 ```

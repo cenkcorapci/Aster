@@ -16,6 +16,14 @@ is safe to share across threads::
 
     products.like("sku-1").run()  # what is near a stored document
 
+Columns hold values to search, filter, sort and group by::
+
+    shop = (
+        client.new_collection("shop").dimension(3)
+        .column("title", "string", search=True).column("price", "float").create()
+    )
+    shop.query([0.1, 0.2, 0.3]).match("title", "lamp").where(price={"lt": 20}).run()
+
 Endpoints used (see ``aster/server/http_api.cc``)::
 
     GET    /health
@@ -44,8 +52,11 @@ import collections.abc
 import http.client
 import json
 import math
+import numbers
 import urllib.parse
 from dataclasses import dataclass, field, replace
+from datetime import timedelta
+from decimal import Decimal
 from typing import Any, Dict, Generator, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 
 __all__ = [
@@ -57,7 +68,9 @@ __all__ = [
     "CollectionBuilder",
     "Document",
     "DocumentBuilder",
+    "Group",
     "Hit",
+    "Hits",
     "NotFoundError",
     "Query",
 ]
@@ -90,12 +103,41 @@ class Hit:
     metadata: Optional[str] = None
     #: Searches over several named vectors: the score in each one the document has.
     scores: Dict[str, float] = field(default_factory=dict, hash=False)
+    #: The columns that :meth:`Query.select` asked for.
+    columns: Dict[str, Any] = field(default_factory=dict, hash=False)
+
+
+@dataclass(frozen=True)
+class Group:
+    """Documents with the same value of the column in :meth:`Query.group_by`."""
+
+    #: Of that column; ``None`` for documents without one, or without grouping.
+    value: Any
+    hits: List[Hit]
+    #: How many of the candidates were in it, those not among the hits too.
+    count: int
+    #: What :meth:`Query.aggregate` asked for, of all of them.
+    aggregates: Dict[str, Any] = field(default_factory=dict)
+
+
+class Hits(List[Hit]):
+    """The hits of a search, best first, and with :meth:`Query.group_by` or
+    :meth:`Query.aggregate` their ``groups``."""
+
+    groups: List[Group]
+
+    def __init__(self, hits: Iterable[Hit] = (), groups: Iterable[Group] = ()) -> None:
+        super().__init__(hits)
+        self.groups = list(groups)
 
 
 @dataclass(frozen=True)
 class Document:
     """A stored vector, or several named ones in ``vectors``. ``timestamp`` is in
-    microseconds and the newest write wins; 0 means now."""
+    microseconds and the newest write wins; 0 means now. ``columns`` are values by
+    the name of the column. The document vanishes after ``ttl`` seconds; ``None``
+    is what the collection says, 0 never. One from the server has ``expires_at``
+    instead, in microseconds, if it expires."""
 
     id: str
     vector: Sequence[float] = ()
@@ -103,6 +145,9 @@ class Document:
     timestamp: int = 0
     metadata: str = ""
     vectors: Mapping[str, Sequence[float]] = field(default_factory=dict)
+    columns: Mapping[str, Any] = field(default_factory=dict)
+    ttl: Union[int, timedelta, None] = None
+    expires_at: Optional[int] = None
 
     @staticmethod
     def builder(id: str) -> "DocumentBuilder":
@@ -120,6 +165,8 @@ class DocumentBuilder:
         self._tags: List[str] = []
         self._timestamp = 0
         self._metadata = ""
+        self._columns: Dict[str, Any] = {}
+        self._ttl: Union[int, timedelta, None] = None
 
     def vector(
         self, name: Union[str, Sequence[float]], values: Optional[Sequence[float]] = None
@@ -148,9 +195,27 @@ class DocumentBuilder:
         self._timestamp = microseconds
         return self
 
+    def column(self, name: str, value: Any) -> "DocumentBuilder":
+        """``column("price", 9.99)``. Sparse columns take ``{index: weight}``, json
+        columns anything that JSON can say, bignumbers a ``Decimal`` too."""
+        self._columns[name] = value
+        return self
+
+    def columns(self, **values: Any) -> "DocumentBuilder":
+        """``columns(price=9.99, title="Lamp")``"""
+        self._columns.update(values)
+        return self
+
+    def ttl(self, ttl: Union[int, timedelta]) -> "DocumentBuilder":
+        """The document vanishes after this many seconds; 0: never."""
+        self._ttl = ttl
+        return self
+
     def build(self) -> Document:
-        if (self._vector is None) == (not self._vectors):
+        if self._vector is not None and self._vectors:
             raise ValueError(f"document {self._id!r} needs a vector, or named vectors")
+        if self._vector is None and not self._vectors and not self._columns:
+            raise ValueError(f"document {self._id!r} needs a vector, or columns")
         return Document(
             self._id,
             [] if self._vector is None else _vector(self._vector),
@@ -158,6 +223,8 @@ class DocumentBuilder:
             self._timestamp,
             self._metadata,
             _vectors(self._vectors),
+            dict(self._columns),
+            self._ttl,
         )
 
 
@@ -175,6 +242,70 @@ class Query:
     vectors: Mapping[str, Sequence[float]] = field(default_factory=dict)
     like_id: Optional[str] = None
     options: Mapping[str, Any] = field(default_factory=dict)
+    matches: Tuple[Mapping[str, Any], ...] = ()
+    refinement: Mapping[str, Any] = field(default_factory=dict)
+
+    def match(
+        self,
+        column: str,
+        what: Union[str, Mapping[int, float]],
+        *,
+        weight: float = 1.0,
+        all: bool = False,
+    ) -> "Query":
+        """Also searches a column made with ``search=True`` for the words of a
+        text, or a sparse one for ``{index: weight}``. Several searches in one are
+        combined like those of several vectors. With ``all`` every word must be
+        there."""
+        return replace(self, matches=self.matches + (_match(column, what, weight, all),))
+
+    def weight(self, weight: float) -> "Query":
+        """How much the vector counts beside what is matched. Default 1."""
+        return self._with(weight=float(weight))
+
+    def select(self, *columns: str) -> "Query":
+        """The columns that hits have; ``select("*")`` for all."""
+        return self._with(columns=list(columns))
+
+    def candidates(self, count: int) -> "Query":
+        """How many of the best the steps below choose from, up to 10,000. Left
+        out, the server looks further until there are enough."""
+        return self._refine(candidates=int(count))
+
+    def where(self, *any_of: Mapping[str, Any], **columns: Any) -> "Query":
+        """Only documents with these values: ``where(brand="acme", price={"lt": 20})``.
+        A list is any of its values, ``None`` a missing one. The operators are
+        ``eq``, ``ne``, ``lt``, ``lte``, ``gt``, ``gte``, ``in``, ``not_in``, ``prefix`` and
+        ``contains``. Conditions given as several mappings are alternatives:
+        ``where({"brand": "acme"}, {"stock": {"gt": 0}})``. A second call replaces
+        the first."""
+        if any_of and columns:
+            raise TypeError("give conditions by name or as mappings, not both")
+        conditions = [_plain(c) for c in any_of] or [_plain(columns)]
+        return self._refine(where=conditions[0] if len(conditions) == 1 else conditions)
+
+    def sort(self, *keys: str) -> "Query":
+        """By columns instead of the score: ``sort("price")``, ``sort("-price")`` for
+        the highest first, ``sort("brand", "score")``."""
+        return self._refine(sort=list(keys))
+
+    def group_by(self, column: str, *, size: int = 1) -> "Query":
+        """At most ``size`` documents with the same value, for example to show every
+        product once. ``top_k`` counts the groups; see :attr:`Hits.groups`."""
+        return self._refine(group_by=column, group_size=int(size))
+
+    def aggregate(self, **how: str) -> "Query":
+        """Numbers of each group, or of all: ``aggregate(offers="count",
+        cheapest="min:price")``. There are ``count``, ``min``, ``max``, ``sum`` and
+        ``avg``."""
+        parsed: Dict[str, Any] = {}
+        for name, text in how.items():
+            function, _, column = text.partition(":")
+            parsed[name] = {function: column} if column else function
+        return self._refine(aggregate=parsed)
+
+    def _refine(self, **options: Any) -> "Query":
+        return replace(self, refinement={**self.refinement, **options})
 
     def top_k(self, count: int) -> "Query":
         """How many documents to return. Default 10."""
@@ -217,26 +348,32 @@ class Query:
     def _with(self, **options: Any) -> "Query":
         return replace(self, options={**self.options, **options})
 
-    def run(self) -> List["Hit"]:
+    def run(self) -> Hits:
         """The nearest documents, best first."""
         body: Dict[str, Any]
         if self.like_id is not None:
             body = {"like": self.like_id}
         elif self.vectors:
             body = {"vectors": self.vectors}
-        else:
+        elif self.vector or not self.matches:
             body = {"vector": self.vector}
+        else:
+            body = {}
+        if self.matches:
+            body["match"] = list(self.matches)
         body["top_k"] = int(self.limit)
         if self.ef is not None:
             body["ef_search"] = int(self.ef)
         if self.filter_tags:
             body["tags"] = list(self.filter_tags)
+        if self.refinement:
+            body["refine"] = dict(self.refinement)
         return self._collection._search({**body, **self.options})
 
     def __iter__(self) -> Iterator["Hit"]:
         return iter(self.run())
 
-    def __await__(self) -> Generator[Any, None, List["Hit"]]:
+    def __await__(self) -> Generator[Any, None, Hits]:
         return asyncio.to_thread(self.run).__await__()
 
 
@@ -251,15 +388,83 @@ def _vectors(vectors: Mapping[str, Sequence[float]]) -> Dict[str, List[float]]:
     return {name: _vector(values) for name, values in vectors.items()}
 
 
+def _seconds(ttl: Union[int, float, timedelta]) -> int:
+    # Rounds up: 0 would mean forever.
+    return math.ceil(ttl.total_seconds() if isinstance(ttl, timedelta) else ttl)
+
+
+def _sparse(value: Mapping[Any, float]) -> Dict[str, List[Any]]:
+    pairs = sorted((int(i), float(w)) for i, w in value.items())
+    return {"indices": [i for i, _ in pairs], "values": [w for _, w in pairs]}
+
+
+def _plain(value: Any) -> Any:
+    """What JSON has no word for, as the server reads it."""
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if isinstance(value, collections.abc.Mapping):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_plain(v) for v in value]
+    if not isinstance(value, (str, int, float, bool, type(None))) and hasattr(value, "item"):
+        return value.item()  # a number of NumPy
+    return value
+
+
+def _column(value: Any) -> Any:
+    if isinstance(value, collections.abc.Mapping) and value:
+        if all(isinstance(i, numbers.Integral) for i in value):
+            return _sparse(value)
+    return _plain(value)
+
+
+def _columns(values: Mapping[str, Any]) -> Dict[str, Any]:
+    """Sparse values as they were given. (Json ones that look the same are not
+    told apart: both keys, and lists of the same length.)"""
+    out = dict(values)
+    for name, value in out.items():
+        if (
+            isinstance(value, dict)
+            and value.keys() == {"indices", "values"}
+            and isinstance(value["indices"], list)
+            and isinstance(value["values"], list)
+            and len(value["indices"]) == len(value["values"])
+        ):
+            out[name] = dict(zip(value["indices"], value["values"]))
+    return out
+
+
+def _match(
+    column: str, what: Union[str, Mapping[int, float]], weight: float, all: bool
+) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"column": column}
+    out.update({"text": what} if isinstance(what, str) else {"sparse": _sparse(what)})
+    if weight != 1.0:
+        out["weight"] = float(weight)
+    if all:
+        out["all"] = True
+    return out
+
+
 def _document_body(
     vector: Optional[Sequence[float]],
     vectors: Mapping[str, Sequence[float]],
     tags: Iterable[str],
     metadata: Union[str, bytes, None],
     timestamp: Optional[int],
+    columns: Optional[Mapping[str, Any]] = None,
+    ttl: Union[int, timedelta, None] = None,
 ) -> Dict[str, Any]:
-    body: Dict[str, Any] = {"vectors": _vectors(vectors)} if vectors else {"vector": _vector(() if vector is None else vector)}
+    body: Dict[str, Any] = {}
+    if vectors:
+        body["vectors"] = _vectors(vectors)
+    elif not columns or (vector is not None and len(vector) > 0):
+        body["vector"] = _vector(() if vector is None else vector)
     body["tags"] = list(tags)
+    if columns:
+        body["columns"] = {name: _column(value) for name, value in columns.items()}
+    if ttl is not None:
+        body["ttl_seconds"] = _seconds(ttl)
     if timestamp is not None:
         body["timestamp"] = int(timestamp)
     text = _metadata(metadata)
@@ -328,10 +533,13 @@ class Collection:
         metadata: Union[str, bytes, None] = None,
         timestamp: Optional[int] = None,
         consistency: Optional[str] = None,
+        columns: Optional[Mapping[str, Any]] = None,
+        ttl: Union[int, timedelta, None] = None,
     ) -> None:
         """Insert or replace a document: ``upsert(document)``, or
         ``upsert("sku-1", vector, tags=[...])``. Named vectors are a mapping:
-        ``upsert("sku-1", {"title": [...], "image": [...]})``. ``consistency`` is that of
+        ``upsert("sku-1", {"title": [...], "image": [...]})``. ``columns`` and ``ttl``
+        are those of :class:`Document`, ``consistency`` is that of
         :meth:`with_consistency`, for this call."""
         if isinstance(id, Document):
             if vector is not None:
@@ -339,18 +547,26 @@ class Collection:
             doc = id
             id, vector, tags = doc.id, doc.vectors or doc.vector, doc.tags
             metadata, timestamp = doc.metadata, doc.timestamp or None
-        elif vector is None:
+            columns, ttl = doc.columns, doc.ttl
+        elif vector is None and not columns:
             raise TypeError("vector is missing")
         named = isinstance(vector, collections.abc.Mapping)
         body = _document_body(
-            None if named else vector, vector if named else {}, tags, metadata, timestamp
+            None if named else vector,
+            vector if named else {},
+            tags,
+            metadata,
+            timestamp,
+            columns,
+            ttl,
         )
         self._c()._request("PUT", self._at(self._path("docs", _quote(id)), consistency), body)
 
     def upsert_batch(self, documents: Iterable[Union[Document, Mapping[str, Any]]]) -> None:
         """Insert or replace many documents in one request (server 1.2.0 or
         newer). Takes documents, or mappings with ``id``, ``vector`` (or
-        ``vectors``) and optional ``tags``, ``timestamp`` and ``metadata``. Limited to 16 MiB and 10,000 documents
+        ``vectors``) and optional ``tags``, ``timestamp``, ``metadata``, ``columns`` and
+        ``ttl``. Limited to 16 MiB and 10,000 documents
         with distinct ids."""
         docs = []
         for d in documents:
@@ -361,11 +577,13 @@ class Collection:
                 {
                     "id": d["id"],
                     **_document_body(
-                        None if vectors else d["vector"],
+                        None if vectors else d.get("vector") if d.get("columns") else d["vector"],
                         vectors,
                         d.get("tags", ()),
                         d.get("metadata"),
                         d.get("timestamp"),
+                        d.get("columns"),
+                        d.get("ttl"),
                     ),
                 }
             )
@@ -386,6 +604,8 @@ class Collection:
             timestamp=int(data.get("timestamp", 0)),
             metadata=data.get("metadata", ""),
             vectors=_vectors(data.get("vectors", {})),
+            columns=_columns(data.get("columns", {})),
+            expires_at=data.get("expires_at"),
         )
 
     def delete(
@@ -411,6 +631,19 @@ class Collection:
         hits (server 1.7.0 or newer). Raises :class:`NotFoundError` if there is no
         such document."""
         return Query(self, like_id=id)
+
+    def match(
+        self,
+        column: str,
+        what: Union[str, Mapping[int, float]],
+        *,
+        weight: float = 1.0,
+        all: bool = False,
+    ) -> Query:
+        """Starts a search in a column instead of a vector (server 1.9.0 or newer):
+        ``match("title", "desk lamp")``, or ``match("terms", {17: 0.8, 4211: 0.3})``
+        for a sparse one. ``query(v).match(...)`` searches both."""
+        return Query(self).match(column, what, weight=weight, all=all)
 
     def search(
         self,
@@ -443,12 +676,25 @@ class Collection:
             hits = enriched
         return hits
 
-    def _search(self, body: Dict[str, Any], consistency: Optional[str] = None) -> List[Hit]:
+    def _search(self, body: Dict[str, Any], consistency: Optional[str] = None) -> Hits:
         data = self._c()._request("POST", self._at(self._path("search"), consistency), body)
-        return [
-            Hit(id=h["id"], score=float(h["score"]), scores=h.get("scores", {}))
+        hits = [
+            Hit(
+                id=h["id"],
+                score=float(h["score"]),
+                scores=h.get("scores", {}),
+                columns=_columns(h.get("columns", {})),
+            )
             for h in data.get("hits", [])
         ]
+        groups = []
+        at = 0
+        for g in data.get("groups", []):
+            groups.append(
+                Group(g.get("value"), hits[at : at + g["hits"]], g["count"], g.get("aggregates", {}))
+            )
+            at += g["hits"]
+        return Hits(hits, groups)
 
     # -- management ---------------------------------------------------------
 
@@ -467,14 +713,12 @@ class Collection:
         memory_budget_bytes: Optional[int] = None,
         max_qps: Optional[int] = None,
         storage_quota_bytes: Optional[int] = None,
-        replication_factor: Optional[int] = None,
-        write_consistency: Optional[str] = None,
-        read_consistency: Optional[str] = None,
+        ttl: Union[int, timedelta, None] = None,
     ) -> Dict[str, Any]:
         """Changes settings of the running collection (server 1.6.0 or newer).
-        What you leave out stays as it is; a limit of 0 means unlimited. The last
-        three are for a cluster, see :meth:`CollectionBuilder.replication`; a new
-        ``replication_factor`` moves the data in the background. Returns the new
+        What you leave out stays as it is; a limit of 0 means unlimited. ``ttl`` is
+        for documents written from now on. Everything else, such as columns and
+        replication, is fixed when a collection is created. Returns the new
         :meth:`info`."""
         settings = {
             "hnsw_ef_search": hnsw_ef_search,
@@ -483,10 +727,9 @@ class Collection:
             "memory_budget_bytes": memory_budget_bytes,
             "max_qps": max_qps,
             "storage_quota_bytes": storage_quota_bytes,
-            "replication_factor": replication_factor,
+            "ttl_seconds": None if ttl is None else _seconds(ttl),
         }
         body: Dict[str, Any] = {k: int(v) for k, v in settings.items() if v is not None}
-        body.update(_levels(write_consistency, read_consistency))
         return self._c()._request("PATCH", self._path(), body)
 
     def stats(self) -> Dict[str, Any]:
@@ -515,6 +758,7 @@ class ClientBuilder:
         self._url = "http://127.0.0.1:8080"
         self._api_key: Optional[str] = None
         self._timeout = 5.0
+        self._name: Optional[str] = None
 
     def url(self, url: str) -> "ClientBuilder":
         self._url = url
@@ -528,9 +772,18 @@ class ClientBuilder:
         self._timeout = seconds
         return self
 
+    def name(self, name: str) -> "ClientBuilder":
+        """Who is asking, such as the name of your service: see
+        :meth:`Client.queries`."""
+        self._name = name
+        return self
+
     def build(self) -> "Client":
         return Client(
-            base_url=self._url, api_key=self._api_key, timeout_ms=int(self._timeout * 1000)
+            base_url=self._url,
+            api_key=self._api_key,
+            timeout_ms=int(self._timeout * 1000),
+            name=self._name,
         )
 
 
@@ -550,6 +803,7 @@ class CollectionBuilder:
         self._dimension: Optional[int] = None
         self._metric: Optional[str] = None
         self._vectors: Dict[str, Dict[str, Any]] = {}
+        self._columns: Dict[str, Any] = {}
         self._options: Dict[str, Any] = {}
 
     def dimension(self, dimension: int) -> "CollectionBuilder":
@@ -591,6 +845,27 @@ class CollectionBuilder:
             **{k: v for k, v in given.items() if v is not None},
         }
         return self
+
+    def column(self, name: str, type: str, *, search: bool = False, **text: Any) -> "CollectionBuilder":
+        """Adds a column that documents can have a value in (server 1.9.0 or
+        newer): ``int``, ``float``, ``bignumber``, ``string`` (up to 256 characters),
+        ``text`` (2,000), ``json`` or ``sparse``. With ``search`` the words of a string or
+        text are indexed for :meth:`Collection.match`. How they are found can be
+        set: ``tokenizer`` (``word``, ``whitespace``, ``prefix``), ``stemmer`` (``english``),
+        ``stopwords`` (``"english"`` or a list), ``lowercase``, ``fold_accents``,
+        ``turkish``, ``min_length``, ``max_length``, ``min_prefix``, ``max_prefix``, ``k1`` and
+        ``b``."""
+        self._columns[name] = {"type": type, "search": True, **text} if search or text else type
+        return self
+
+    def ttl(self, ttl: Union[int, timedelta]) -> "CollectionBuilder":
+        """Documents vanish after this many seconds, unless they say otherwise."""
+        return self._set(ttl_seconds=_seconds(ttl))
+
+    def virtual_nodes(self, count: int) -> "CollectionBuilder":
+        """Splits the collection into so many parts, 1 to 64, that each find their
+        own nodes in a cluster. Default 1. Fixed once the collection exists."""
+        return self._set(virtual_nodes=count)
 
     def hnsw(
         self,
@@ -640,7 +915,8 @@ class CollectionBuilder:
     ) -> "CollectionBuilder":
         """In a cluster (server 1.8.0 or newer): how many nodes have a copy, and how
         many of them a write and a read wait for: ``one``, ``quorum`` or ``all``.
-        The defaults are those of the server, normally 3 copies and ``quorum``."""
+        The defaults are those of the server, normally 3 copies and ``quorum``.
+        Fixed once the collection exists."""
         self._options.update(_levels(write, read))
         return self._set(replication_factor=factor)
 
@@ -655,14 +931,20 @@ class CollectionBuilder:
 
     def create(self) -> Collection:
         """Creates the collection, or returns the existing one of that name."""
-        if (self._dimension is None) == (not self._vectors):
+        if self._dimension is not None and self._vectors:
             raise ValueError(f"collection {self._name!r} needs a dimension, or named vectors")
+        if self._dimension is None and not self._vectors and not self._columns:
+            raise ValueError(f"collection {self._name!r} needs a dimension, or columns")
+        if self._columns:
+            self._options["columns"] = self._columns
         if self._vectors:
             if self._metric is not None:
                 raise ValueError("each named vector has its own metric")
             return self._client.create_collection(
                 self._name, vectors=self._vectors, **self._options
             )
+        if self._dimension is None:
+            return self._client.create_collection(self._name, **self._options)
         return self._client.create_collection(
             self._name, self._dimension, metric=self._metric or "cosine", **self._options
         )
@@ -682,6 +964,8 @@ class Client:
     timeout_ms: int = 5000
     base_url: Optional[str] = None
     api_key: Optional[str] = None
+    #: Who is asking, see :meth:`queries`.
+    name: Optional[str] = None
 
     def __post_init__(self) -> None:
         self._targets: List[tuple] = []
@@ -741,16 +1025,17 @@ class Client:
         Extra ``options`` are passed through: ``hnsw_m``,
         ``hnsw_ef_construction``, ``hnsw_ef_search``, ``storage_mode``,
         ``max_vectors``, ``max_qps``, ... Instead of ``dimension``, ``vectors``
-        gives documents named vectors: ``{"title": {"dimension": 384}, ...}``. With ``exist_ok=False`` an existing
+        gives documents named vectors: ``{"title": {"dimension": 384}, ...}``.
+        With ``columns`` neither is needed. With ``exist_ok=False`` an existing
         collection raises :class:`AsterError`.
         """
-        if (dimension is None) == (vectors is None):
+        body: Dict[str, Any] = {}
+        if dimension is not None and vectors is None:
+            body = {"dimension": int(dimension), "metric": metric}
+        elif dimension is None and vectors is not None:
+            body = {"vectors": vectors}
+        elif dimension is not None or not options.get("columns"):
             raise ValueError("give either dimension or vectors")
-        body: Dict[str, Any] = (
-            {"vectors": vectors}
-            if dimension is None
-            else {"dimension": int(dimension), "metric": metric}
-        )
         body.update(options)
         data = self._request("PUT", f"/v1/collections/{_quote(name)}", body)
         if data.get("status") == "exists" and not exist_ok:
@@ -784,6 +1069,22 @@ class Client:
         ``address``, ``up``, ``ready`` and, if something is wrong, ``error``."""
         return self._request("GET", "/v1/cluster")
 
+    def queries(self, name: Optional[str] = None) -> List[Dict[str, Any]]:
+        """The searches that are running, longest first (server 1.9.0 or newer):
+        ``id``, ``client``, ``collection``, ``operation`` and ``running_ms``. With ``name``
+        only those of clients with that :meth:`ClientBuilder.name`."""
+        path = "/v1/queries" + ("" if name is None else "?client=" + _quote(name))
+        return self._request("GET", path)["queries"]
+
+    def stop_query(self, id: str) -> None:
+        """Stops one of :meth:`queries`; whoever waits for it gets an
+        :class:`AsterError` with status 499."""
+        self._request("DELETE", "/v1/queries/" + _quote(id))
+
+    def stop_queries(self, name: str) -> int:
+        """Stops all searches of the clients with that name. Returns how many."""
+        return self._request("DELETE", "/v1/queries?client=" + _quote(name))["stopped"]
+
     def flush_all(self) -> int:
         """Flushes every collection, for example before a shutdown or a backup.
         Returns how many."""
@@ -812,6 +1113,8 @@ class Client:
             headers["Content-Type"] = "application/json"
         if self.api_key:
             headers["X-API-Key"] = self.api_key
+        if self.name:
+            headers["X-Aster-Client"] = self.name
 
         last_err: Optional[Exception] = None
         for target in self._targets:

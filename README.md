@@ -176,7 +176,9 @@ search or rich metadata filtering. Aster filters by tags only.
 | Metrics: cosine, dot, L2, L1, Hamming, Jaccard | Available |
 | Several vectors per document, searched together | Available |
 | Search by stored document, paging, score limit | Available |
-| Sparse vectors, keyword search (BM25) | Not available |
+| [Columns](docs/columns.md): typed, compressed values; filter, sort, group and sum up hits | Available |
+| Full-text (BM25) and sparse vector search, alone or with vectors | Available |
+| Expiry of documents, per document and per collection | Available |
 | float32, float16, int8, binary encodings | Available |
 | Tag filters | Available |
 | HTTP API: concurrent, keep-alive, batch writes, Prometheus metrics | Available |
@@ -186,7 +188,7 @@ search or rich metadata filtering. Aster filters by tags only.
 | TLS on HTTP | Not available; terminate it in a proxy |
 | Object storage tiers | Engine code only, not reachable from `aster serve` |
 | [Cluster](docs/cluster.md): replication and failover, set per collection | Available since 1.8.0 |
-| Splitting one collection over several nodes | Not available |
+| [Virtual nodes](docs/cluster.md#virtual-nodes): one collection over several nodes | Available |
 
 Milestones are in the [development plan](docs/development-plan.md).
 
@@ -340,6 +342,7 @@ building a real release.
 | Need | Start here |
 | --- | --- |
 | HTTP endpoints and examples | [HTTP API tutorial](docs/tutorials/http-api.md) |
+| Values, full-text and sparse search, refining, expiry | [Columns](docs/columns.md) |
 | Clients | [Client tutorial](docs/tutorials/client-libraries.md) |
 | C++ embedding, durability, compaction | [Database management](docs/tutorials/database-management.md) |
 | Server configuration | [Server configuration](docs/server-config.md) |

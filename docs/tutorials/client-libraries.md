@@ -12,6 +12,8 @@ the same:
 | batch upsert | One request for up to 10,000 documents or 16 MiB (server 1.2.0 or newer) |
 | get, delete | By id |
 | search | The nearest documents to a vector, to several at once, or to a stored document; best first |
+| match, refine | Find words or sparse vectors in [columns](#columns-and-full-text-search); filter, sort and group what was found (1.9.0 or newer) |
+| queries | See and stop running searches (1.9.0 or newer) |
 | info, stats, list | Configuration and live numbers of one collection or all |
 | configure | Change limits and the search default while the collection is in use |
 | flush, compact, drop | Seal recent writes; merge segments; delete the collection |
@@ -89,6 +91,52 @@ products.compact()
 aster.list_collections()
 aster.usage()
 aster.flush_all()
+```
+
+### Python: columns and full-text search
+
+```python
+shop = (
+    aster.new_collection("shop")
+    .dimension(384)
+    .column("title", "string", search=True, stemmer="english", stopwords="english")
+    .column("brand", "string")
+    .column("price", "float")
+    .column("terms", "sparse")
+    .ttl(timedelta(days=30))  # vanish after that, unless a document says otherwise
+    .create()
+)
+
+shop.upsert(
+    Document.builder("sku-1").vector(vector)
+    .columns(title="Brass desk lamp", brand="acme", price=49.5, terms={17: 0.8, 4211: 0.3})
+    .ttl(3600)
+    .build()
+)
+
+shop.match("title", "desk lamp")                          # words
+shop.match("terms", {17: 1.2})                            # a sparse vector
+shop.query(vector).match("title", "lamp", weight=2)       # both in one
+
+offers = (
+    shop.query(vector)
+    .where(price={"lt": 60}, brand=["acme", "other"])
+    .sort("price")
+    .group_by("brand")                                    # the best of each
+    .aggregate(offers="count", cheapest="min:price")
+    .select("title", "price")
+    .run()
+)
+for group in offers.groups:
+    print(group.value, group.aggregates, group.hits[0].columns)
+```
+
+See what is running, and stop it:
+
+```python
+aster = Client.builder().url(url).name("shop-backend").build()
+aster.queries()                     # [{'id': ..., 'client': 'shop-backend', 'running_ms': 812, ...}]
+aster.stop_queries("shop-backend")
 ```
 
 ### Python: more ways to search
@@ -702,6 +750,20 @@ target is `//clients/cpp:aster_client`.
 This is the remote client. To run the engine inside your process use
 [`aster::Db`](database-management.md).
 
+## Columns and full-text search
+
+Documents can have typed values, which searches find, filter, sort, group and return. What they
+mean and all settings are in [columns](../columns.md). In every language there are:
+
+| Step | What it does |
+| --- | --- |
+| column | When creating a collection: a name, a type, and for strings and texts whether to search them |
+| columns of a document | Values by name. Bignumbers are text or the exact type of the language, sparse vectors indices with weights |
+| match | Search the words of a column, or a sparse one, alone or together with vectors |
+| where, sort, group by, aggregate | Refine the best candidates |
+| select | Which columns the hits have |
+| ttl | Of a document, or for all documents of a collection |
+
 ## Configuration and management
 
 Every client takes these settings when it creates a collection. The names follow
@@ -717,13 +779,16 @@ each language's style.
 | `hnsw_ef_search` | 64 | `ef search` of searches that give none | yes |
 | `ivf_lists` | √vectors | Lists per segment of an `ivf` index | no |
 | `ivf_probes` | a tenth, at least 8 | Lists read by searches that give no `probes` | yes |
+| `columns` | none | Typed values of documents, see [columns](../columns.md) | no |
+| `ttl_seconds` | 0 | Documents vanish after this time | yes, for new ones |
 | `max_vectors` | 0 | Most documents | yes |
 | `memory_budget_bytes` | 0 | Most memory for writes that are not on disk yet | yes |
 | `max_qps` | 0 | Most searches per second | yes |
 | `storage_quota_bytes` | 0 | Largest size of the vectors: count × dimension × 4 bytes | yes |
-| `replication_factor` | the server's, normally 3 | [In a cluster](#clusters): how many nodes have a copy | yes |
-| `write_consistency` | `quorum` | In a cluster: how many copies a write waits for | yes |
-| `read_consistency` | `quorum` | In a cluster: how many copies a read or a search asks | yes |
+| `replication_factor` | the server's, normally 3 | [In a cluster](#clusters): how many nodes have a copy | no |
+| `write_consistency` | `quorum` | In a cluster: how many copies a write waits for | no |
+| `read_consistency` | `quorum` | In a cluster: how many copies a read or a search asks | no |
+| `virtual_nodes` | 1 | [Parts](../cluster.md#virtual-nodes) that each find their own nodes | no |
 
 - A limit of 0 means unlimited. A request over a limit fails with HTTP status 429.
 - `configure` needs server 1.6.0 or newer. It takes effect at once, survives a
@@ -740,8 +805,7 @@ each language's style.
 ## Clusters
 
 In a [cluster](../cluster.md) (client and server 1.8.0 or newer), each collection has its own
-replication factor and consistency levels. Set them when you create it, or later with
-`configure`; a new replication factor moves the data in the background. For single requests, take
+replication factor and consistency levels, given when you create it. For single requests, take
 a handle with another level: everything done with it waits for that many copies.
 
 | Language | Create a collection on 3 nodes | Another level for one request |
@@ -764,7 +828,6 @@ products = (
     .replication(3, write="quorum", read="one")
     .create()
 )
-products.configure(read_consistency="quorum")          # later, for everybody
 products.with_consistency("one").query(vector).run()   # only here
 client.cluster()["nodes"]                              # who is up
 ```

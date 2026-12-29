@@ -68,22 +68,20 @@ restart them one after the other to change them.
 
 ## Settings of a collection
 
-Three settings can be given when a collection is created and changed while it is in use, over
-the [HTTP API](tutorials/http-api.md) and in all
+Four settings are given when a collection is created and stay as they are, over the [HTTP API](tutorials/http-api.md) and in all
 [client libraries](tutorials/client-libraries.md#clusters):
 
 ```bash
 curl -s -H 'X-Api-Key: secret' -X PUT http://10.0.0.1:8080/v1/collections/products \
   -d '{"dimension":384,"replication_factor":3,"write_consistency":"quorum","read_consistency":"one"}'
-curl -s -H 'X-Api-Key: secret' -X PATCH http://10.0.0.1:8080/v1/collections/products \
-  -d '{"replication_factor":2}'
 ```
 
 A single request can ask for another level with `?consistency=one|quorum|all`.
 
-- **`replication_factor`** is how many nodes have the whole collection. After a change, copies
-  are made or removed in the background, and reads and writes go on meanwhile. `GET` on the
+- **`replication_factor`** is how many nodes have every document. When [nodes come or go](#change-the-nodes),
+  copies are made or removed in the background, and reads and writes go on meanwhile. `GET` on the
   collection shows `"moving":true` until that is done, and in `replicas` who has a copy.
+- **`virtual_nodes`** splits the collection, see [below](#virtual-nodes).
 - **`write_consistency`** and **`read_consistency`** say how many copies must answer:
 
 | Level | Of 3 copies | Of 2 copies | Goes on when a node is down |
@@ -91,6 +89,31 @@ A single request can ask for another level with `?consistency=one|quorum|all`.
 | `one` | 1 | 1 | Yes, as long as one copy is left |
 | `quorum` | 2 | 2 | With 3 copies one may be down, with 5 two; with 2 copies none |
 | `all` | 3 | 2 | No |
+
+Until 1.8.1 the first three could be changed later. Since 1.9.0 they are fixed, because a wrong
+moment for such a change is a way to lose guarantees that nobody needs. Every request can still
+ask for another level.
+
+### Virtual nodes
+
+Without them, each copy of a collection is whole and on one node. With `"virtual_nodes": 16`
+(up to 64), the documents are divided by the hash of their ids into 16 parts, and each part finds
+its own nodes:
+
+- **A collection can be larger than one node**, and all nodes share its writes.
+- **When a node fails**, its work goes to all others instead of to one or two, and they copy only
+  parts when it is replaced.
+- **When a node is added**, some parts move there, not everything or nothing.
+
+| Your collection | `virtual_nodes` |
+| --- | --- |
+| Fits on a node, and searches should be cheap | 1, the default |
+| On more nodes than it has copies | 2 to 4 times the number of nodes, such as 16 for 6 |
+| On as many nodes as copies | 1. All nodes have everything anyway |
+
+A search asks every part and joins what they find, so it costs more in all: many small indexes
+take more work than a large one. On a single server that is all it does. Limits such as
+`max_vectors` are shared out among the parts, which are filled a little unevenly.
 
 ### Which levels to choose
 
@@ -206,12 +229,12 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   Keep their port inside a private network, or use WireGuard or the like.
 - **Limits of a collection** are checked by each copy. `max_qps` therefore counts the searches
   that reach a copy, not all of them.
-- **Updates.** Restart one node at a time with the new version, and wait for `/ready`.
+- **Updates.** Restart one node at a time with the new version, and wait for `/ready`. Collections
+  with columns, `ttl_seconds` or virtual nodes can be created once all nodes have 1.9.0.
 
 ## Limits of this version
 
-- **A collection is not split.** Each copy has all of it, so the largest collection must fit on
-  one node. More nodes give room for more collections, and more copies.
+- **Virtual nodes are chosen once.** The number of parts of a collection cannot change later.
 - Up to 64 nodes. There are no racks or data centers: all nodes should be near each other.
 - Nodes are configured, not discovered.
 - Names of dropped collections are remembered forever, in a few bytes each.
@@ -220,15 +243,16 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
 
 | | Cassandra | Aster |
 | --- | --- | --- |
-| Placement | Rows, by a hash ring | Whole collections, by rendezvous hashing |
+| Placement | Rows, by a hash ring | Whole collections or their virtual nodes, by rendezvous hashing |
 | Nodes | Found by gossip from seeds | Listed in the configuration; heartbeats tell who is up |
-| Replication | Per keyspace | Per collection, changed without a manual repair |
+| Virtual nodes | Per node, 16 by default | Per collection, 1 by default |
+| Replication | Per keyspace | Per collection, decided when it is created |
 | Consistency | Per request | Default per collection, overridden per request |
 | Deletes | Forgotten after `gc_grace_seconds` | Forgotten when all copies have them |
 | Schema and membership | Paxos (since 5.1) | Paxos for collections and where their copies are |
 | Repair | `nodetool repair`, hints | Automatic: after failures and every hour |
 
-Why whole collections: a vector search has to ask every part of a collection anyway. With a
+Why whole collections by default: a vector search has to ask every part of a collection anyway. With a
 complete copy on a node, that node answers alone, with one index and full accuracy.
 
 ## How this is checked

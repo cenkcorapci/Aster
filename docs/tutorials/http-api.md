@@ -33,6 +33,8 @@ bazel run //aster/cli:aster -- serve --data-dir /tmp/aster-data --port 8080
 | `GET` | `/v1/collections/{name}/docs/{id}` | Get document |
 | `DELETE` | `/v1/collections/{name}/docs/{id}` | Tombstone delete |
 | `POST` | `/v1/collections/{name}/search` | Top-k search, see [searching](#searching) |
+| `GET` | `/v1/queries` | Searches that are running, see [below](#see-and-stop-searches) (1.9.0 or newer) |
+| `DELETE` | `/v1/queries/{id}`, `/v1/queries?client=NAME` | Stop one, or all of a client |
 | `POST` | `/v1/admin/drain` | Flush all collections (scale-down / preStop) |
 | `POST` | `/v1/collections/{name}/flush` | Flush memtable |
 | `POST` | `/v1/collections/{name}/compact` | Full compact |
@@ -46,8 +48,8 @@ fit a 32-bit float; `float16` ends at ±65,504.
 
 ## Collection options
 
-`PUT /v1/collections/{name}` needs `dimension`, or `vectors` for documents with
-[several vectors](#several-vectors-per-document). Everything else is optional:
+`PUT /v1/collections/{name}` needs `dimension`, `vectors` for documents with
+[several vectors](#several-vectors-per-document), or only `columns`. Everything else is optional:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
@@ -59,6 +61,8 @@ fit a 32-bit float; `float16` ends at ±65,504.
 | `hnsw_ef_search` | 64 | Used when a search has no `ef_search`, 1 to 100,000 |
 | `ivf_lists` | √vectors | Lists per segment of an `ivf` index, 1 to 65,536 |
 | `ivf_probes` | a tenth, at least 8 | Lists read when a search has no `probes` |
+| `columns` | none | Typed values of documents, to search, refine and show: [columns](../columns.md) |
+| `ttl_seconds` | 0 | Documents [vanish](../columns.md#expiry) after this time; 0: never |
 | `max_vectors` | 0 | Most documents |
 | `memory_budget_bytes` | 0 | Most memory for writes that are not on disk yet |
 | `max_qps` | 0 | Most searches per second |
@@ -66,14 +70,15 @@ fit a 32-bit float; `float16` ends at ±65,504.
 | `replication_factor` | the server's, normally 3 | In a cluster: how many nodes have a copy |
 | `write_consistency` | `quorum` | In a cluster: copies a write waits for, `one`, `quorum` or `all` |
 | `read_consistency` | `quorum` | In a cluster: copies a read or a search asks |
+| `virtual_nodes` | 1 | Parts, 1 to 64, that each find [their own nodes](../cluster.md#virtual-nodes) |
 
 A limit of 0 means unlimited. Requests over a limit get 429.
 
 If the collection exists, the request returns `"status":"exists"` and changes nothing.
 
 `index`, `encoding`, `vectors`, the `ivf_` fields and the metrics after `dot` need
-1.7.0 or newer. The last three need 1.8.0 and a [cluster](../cluster.md): a single server
-refuses a `replication_factor` above 1, and takes the levels without effect.
+1.7.0 or newer; `columns`, `ttl_seconds` and `virtual_nodes` need 1.9.0. The settings for replication
+need 1.8.0 and a [cluster](../cluster.md): a single server refuses a `replication_factor` above 1, and takes the levels without effect.
 
 ### Metrics
 
@@ -113,8 +118,8 @@ slightly from what was sent. Details: [vector encoding](../vector-encoding.md).
 
 ### Change a collection
 
-`PATCH /v1/collections/{name}` changes `hnsw_ef_search`, `ivf_probes`, the four limits and the
-three settings for clusters while the collection is in use. Fields left out keep their value. The change is stored, and the
+`PATCH /v1/collections/{name}` changes `hnsw_ef_search`, `ivf_probes`, `ttl_seconds` and the four
+limits while the collection is in use. Fields left out keep their value. The change is stored, and the
 answer is the new configuration, as from `GET`:
 
 ```bash
@@ -125,8 +130,9 @@ curl -s "${KEY[@]}" -X PATCH "$BASE/v1/collections/products" \
 #  "memory_budget_bytes":0,"max_qps":0,"storage_quota_bytes":0,"isolation":"shared"}
 ```
 
-The vectors, metric, encoding and index are fixed: to change them, create a new
-collection.
+Everything else is fixed when a collection is created: vectors, metric, encoding, index, columns,
+and since 1.9.0 also replication, consistency levels and virtual nodes. To change them, create a
+new collection.
 
 ## Example
 
@@ -231,6 +237,12 @@ curl -s "${KEY[@]}" -X POST "$BASE/v1/collections/shop/search" \
 There is no search for sparse vectors or keywords (BM25), and no request with several
 independent searches: send those in parallel.
 
+## Columns, full-text and sparse search
+
+Documents can carry typed values, `"columns": {"title": "Desk lamp", "price": 19}`. Searches find
+words in them (`match`), filter, sort, group and sum up by them (`refine`), and return them
+(`columns`). All of it, with examples: [columns](../columns.md).
+
 ## Batch writes
 
 One request can carry up to 10,000 documents within the 16 MiB body limit:
@@ -270,6 +282,24 @@ curl -s "${KEY[@]}" "$BASE/v1/collections/products/docs/sku-1?consistency=all"
 
 If not enough copies answer, the request fails with 503. A write can still take effect then;
 sending it again is safe.
+
+## See and stop searches
+
+`GET /v1/queries` lists the searches that are running now, the longest first. Name your service in
+the header `X-Aster-Client` to recognise its searches, and send an id of your own in
+`X-Request-Id` if you want to stop a certain one:
+
+```bash
+curl -s "${KEY[@]}" "$BASE/v1/queries?client=shop"
+# {"queries":[{"id":"q-1f03…-7","client":"shop","collection":"products","operation":"search","running_ms":812}]}
+curl -s "${KEY[@]}" -X DELETE "$BASE/v1/queries/q-1f03…-7"
+curl -s "${KEY[@]}" -X DELETE "$BASE/v1/queries?client=shop"
+# {"stopped":3}
+```
+
+A stopped search answers 499 with `{"error":"query stopped"}`. Only searches are listed and can be
+stopped. In a cluster every node knows about all of them. The names are for
+finding things, not for protection: whoever has the API key can stop any search.
 
 ## Connections
 

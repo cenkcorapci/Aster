@@ -3,6 +3,37 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
+## [Unreleased]
+
+Documents have typed values, and searches find words and sparse vectors in them, filter, sort,
+group and sum up by them. Documents can expire, collections can be split over the nodes of a
+cluster, and running searches can be seen and stopped.
+
+### Added
+- **[Columns](docs/columns.md)**: `int`, `float`, `bignumber`, `string`, `text`, `json` and `sparse`
+  values, stored compressed, column by column, and returned with hits on request.
+- **Full-text search** with BM25 in string and text columns. Tokenizer, stemmer, stopwords and more
+  are set per column.
+- **Sparse vector search**, exact, in `sparse` columns, read from disk like the rest.
+- **Hybrid search**: words, sparse and dense vectors in one request, combined by rank or score.
+- **Refining**: `where`, `sort`, `group_by` and `aggregate` over the best candidates, for example
+  to show each product once.
+- **Expiry**: `ttl_seconds` for a document, or for all of a collection.
+- **[Virtual nodes](docs/cluster.md#virtual-nodes)**: `virtual_nodes` splits a collection into up to
+  64 parts that each find their own nodes.
+- **`GET` and `DELETE /v1/queries`** list and stop running searches, by id or by the name that a
+  client gives in `X-Aster-Client`.
+- Collections without vectors, for text or sparse search only.
+- **All clients** have all of this.
+
+### Changed
+- `replication_factor`, `write_consistency` and `read_consistency` are fixed when a collection is
+  created. `PATCH` refuses them, and the clients no longer offer them in `configure`.
+
+### Fixed
+- A search over several named vectors that ran while a document was replaced could score its old
+  and new version together.
+
 ## [1.8.1] - 2026-12-29
 
 Fixes for clusters, found by killing the pods of one on Kubernetes. Use this instead of 1.8.0.

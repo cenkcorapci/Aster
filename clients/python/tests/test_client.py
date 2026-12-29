@@ -19,6 +19,8 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import timedelta
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -541,6 +543,92 @@ class LiveServerTests(unittest.TestCase):
                 self.assertAlmostEqual(hits[0].score, best, 1)
                 col.drop()
 
+    def test_columns(self):
+        col = (
+            self.client.new_collection("columns")
+            .dimension(2)
+            .metric("l2")
+            .column("title", "string", search=True, stemmer="english", stopwords="english")
+            .column("price", "float")
+            .column("stock", "int")
+            .column("debt", "bignumber")
+            .column("brand", "string")
+            .column("extra", "json")
+            .column("terms", "sparse")
+            .create()
+        )
+        info = col.info()
+        self.assertEqual(info["columns"]["price"]["type"], "float")
+        self.assertEqual(info["columns"]["title"]["stemmer"], "english")
+        a = {"title": "The desk lamps", "price": 9.5, "stock": 2**60, "debt": "0.10",
+             "brand": "acme", "extra": {"k": [1, None]}, "terms": {7: 1.5, 3: 0.5}}
+        col.upsert(
+            Document.builder("a").vector([1, 0]).columns(**{**a, "debt": Decimal("0.10")}).build()
+        )
+        col.upsert("b", [2, 0], columns={"title": "Lamp", "price": 20, "brand": "acme"})
+        col.upsert_batch(
+            [{"id": "c", "vector": [3, 0], "columns": {"title": "chair", "brand": "other", "price": 15}},
+             Document("d", [4, 0], columns={"terms": {3: 2}})]
+        )
+        self.assertEqual(col.get("a").columns, {**a, "debt": "0.1"})
+
+        def ids(query):
+            return [h.id for h in query]
+
+        near = col.query([1, 0])
+        self.assertEqual(ids(col.match("title", "the lamp")), ["b", "a"])
+        self.assertEqual(ids(col.match("title", "desk lamp", all=True)), ["a"])
+        self.assertEqual(ids(col.match("terms", {3: 1})), ["d", "a"])
+        both = near.match("title", "chair", weight=3).weight(0.5).run()
+        self.assertEqual((both[0].id, set(both[0].scores)), ("c", {"vector", "title"}))
+        self.assertEqual(ids(near.where(price={"lt": 16})), ["a", "c"])
+        self.assertEqual(ids(near.where(brand=["other"], price=15)), ["c"])
+        self.assertEqual(ids(near.where({"brand": "other"}, {"brand": None})), ["c", "d"])
+        self.assertEqual(ids(near.where(debt=Decimal("0.1"))), ["a"])
+        self.assertEqual(ids(near.sort("-price")), ["b", "c", "a", "d"])
+        self.assertEqual(ids(near.candidates(2).sort("-price")), ["b", "a"])
+        hits = near.top_k(2).select("price", "terms").run()
+        self.assertEqual(hits[0].columns, {"price": 9.5, "terms": {3: 0.5, 7: 1.5}})
+        self.assertEqual(hits.groups, [])
+
+        hits = near.group_by("brand").aggregate(n="count", cheapest="min:price").run()
+        self.assertEqual([h.id for h in hits], ["a", "c", "d"])
+        self.assertEqual([g.value for g in hits.groups], ["acme", "other", None])
+        self.assertEqual([h.id for h in hits.groups[1].hits], ["c"])
+        self.assertEqual(hits.groups[0].count, 2)
+        self.assertEqual(hits.groups[0].aggregates, {"n": 2, "cheapest": 9.5})
+        with self.assertRaises(AsterError):
+            near.where(nope=1).run()
+        col.drop()
+
+        texts = self.client.new_collection("texts").column("body", "text", search=True).create()
+        texts.upsert("1", columns={"body": "hello world"})
+        self.assertEqual(ids(texts.match("body", "World")), ["1"])
+        self.assertEqual(texts.get("1").vector, [])
+        texts.drop()
+
+    def test_time_to_live(self):
+        col = self.client.new_collection("ttl").dimension(1).ttl(timedelta(hours=1)).create()
+        self.assertEqual(col.info()["ttl_seconds"], 3600)
+        col.upsert("hour", [1])
+        col.upsert("short", [1], ttl=1)
+        col.upsert(Document.builder("stays").vector([1]).ttl(0).build())
+        self.assertIsNone(col.get("stays").expires_at)
+        hour = col.get("hour")
+        self.assertEqual(hour.expires_at // 10**6 - hour.timestamp // 10**6, 3600)
+        self.assertEqual(col.configure(ttl=0)["ttl_seconds"], 0)
+        time.sleep(1.1)
+        self.assertIsNone(col.get("short"))
+        self.assertEqual({h.id for h in col.query([1])}, {"hour", "stays"})
+        col.drop()
+
+    def test_queries(self):
+        named = Client(base_url=f"http://127.0.0.1:{self.port}", api_key=self.API_KEY, name="py tests")
+        self.assertEqual(named.queries("py tests"), [])
+        self.assertEqual(named.stop_queries("py tests"), 0)
+        with self.assertRaises(NotFoundError):
+            named.stop_query("nothing")
+
     def test_validation_errors(self):
         col = self.client.create_collection("val", 2)
         with self.assertRaises(AsterError) as cm:
@@ -591,11 +679,11 @@ class ClusterTests(unittest.TestCase):
             self.assertEqual([h.id for h in col.search([1, 0], consistency="QUORUM")], ["a", "b"])
             careful.delete("b")
             self.assertIsNone(col.get("b", consistency="all"))
-            info = col.configure(
-                replication_factor=3, write_consistency="quorum", read_consistency="quorum"
-            )
-            self.assertEqual((info["replication_factor"], info["read_consistency"]), (3, "quorum"))
-            self.assertEqual(col.get("a").id, "a")
+            split = client.new_collection("py-parts").dimension(2).virtual_nodes(8).create()
+            self.assertEqual(split.info()["virtual_nodes"], 8)
+            split.upsert_batch([{"id": str(i), "vector": [1, i]} for i in range(50)])
+            self.assertEqual([h.id for h in split.query([1, 0]).top_k(3)], ["0", "1", "2"])
+            split.drop()
             with self.assertRaises(AsterError) as cm:
                 col.get("a", consistency="most")
             self.assertEqual(cm.exception.status, 400)
