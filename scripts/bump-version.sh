@@ -175,7 +175,12 @@ if [[ "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
       's/(ghcr\.io\/cenkcorapci\/aster:|<version>|"dev\.asterdb" %% "aster-client-[a-z]+" % "|GIT_TAG v|dev\.asterdb:+aster-client[a-z_0-9.-]*:)\d+\.\d+\.\d+/${1}'"$NEW_VERSION"'/g;
        s/(aster-client = (?:\{ version = )?")\d+\.\d+(")/${1}'"$VER_MAJOR.$VER_MINOR"'${2}/g'
   done
-  echo "  README.md, client docs"
+  # The tutorials install the published packages, so test them after publishing.
+  for file in tutorials/*/requirements.txt tutorials/ann-cpp/CMakeLists.txt tutorials/local-setup/compose.yaml; do
+    replace_in_file "$file" \
+      's/(aster-client==|GIT_TAG v|cenkcorapci\/aster:)\d+\.\d+\.\d+/${1}'"$NEW_VERSION"'/g'
+  done
+  echo "  README.md, client docs, tutorials"
 fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
