@@ -1,0 +1,2234 @@
+{
+ "environment": {
+  "compiler": "cc (Debian 12.2.0-14+deb12u1) 12.2.0",
+  "docker": {
+   "CgroupVersion": "2",
+   "ContainersRunning": 0,
+   "KernelVersion": "6.1.0-59-amd64",
+   "MemTotal": 32857604096,
+   "NCPU": 8,
+   "OperatingSystem": "Debian GNU/Linux 12 (bookworm)",
+   "ServerVersion": "20.10.24+dfsg1"
+  },
+  "git_commit": "3e6993af5d897a7dfc7f0763b626f9f880be9ae1",
+  "git_dirty": false,
+  "host": {
+   "cpu": "AMD EPYC-Milan Processor",
+   "machine": "x86_64",
+   "ncpu": 8,
+   "platform": "Linux-6.1.0-59-amd64-x86_64-with-glibc2.36",
+   "python": "3.12.16"
+  },
+  "images": {
+   "Aster 1.7.0": {
+    "arch": "amd64",
+    "digests": [],
+    "id": "sha256:4691563f73f82433b4073a76c614b3c8c94f75900be407ff4ca9ec12eefd7ec5",
+    "image": "aster:local"
+   },
+   "Cassandra 5.0.9": {
+    "arch": "amd64",
+    "digests": [
+     "python@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76"
+    ],
+    "id": "sha256:723f5e668f1236dad0dddf33cafd94cf6761ae91d42885cc04213133fb41d6d9",
+    "image": "python:3.12-slim"
+   }
+  },
+  "load_average": "08:10:38 up 15 min,  0 user,  load average: 0.15, 2.34, 2.34",
+  "time_utc": "2026-12-29T08:10:38+00:00"
+ },
+ "level": "L3",
+ "manifest": {
+  "config": {
+   "ef_grid": [
+    16,
+    32,
+    64,
+    128,
+    256,
+    512
+   ],
+   "index": {
+    "ef_construction": 200,
+    "m": 16
+   },
+   "ingest": {
+    "batch": 256,
+    "concurrency": 4
+   },
+   "loads": [
+    {
+     "concurrency": 1,
+     "mode": "closed",
+     "seconds": 8
+    },
+    {
+     "concurrency": 16,
+     "mode": "closed",
+     "seconds": 8
+    }
+   ],
+   "queries": 2000,
+   "ready_timeout_s": 900,
+   "recall_targets": [
+    0.9,
+    0.95,
+    0.99
+   ],
+   "top_k": 10,
+   "tuning_queries": 500,
+   "warmup_s": 15
+  },
+  "datasets": [
+   {
+    "n": 100000,
+    "name": "glove"
+   },
+   {
+    "n": 30000,
+    "name": "clustered-768"
+   }
+  ],
+  "level": "L3",
+  "name": "cassandra",
+  "profile": {
+   "client_cpuset": "4-7",
+   "cores": 4,
+   "data_root": "~/.cache/aster-lab/data",
+   "memory": "3g",
+   "name": "standard-4c-3g",
+   "server_cpuset": "0-3"
+  },
+  "repetitions": 3,
+  "schema": 1,
+  "seed": 42,
+  "systems": [
+   {
+    "adapter": "aster",
+    "image": "aster:local",
+    "name": "Aster 1.7.0"
+   },
+   {
+    "adapter": "cassandra",
+    "ef_grid": [
+     10,
+     15,
+     20,
+     30,
+     50,
+     80,
+     120,
+     200,
+     400,
+     800
+    ],
+    "home": "/root/cass/x",
+    "image": "python:3.12-slim",
+    "name": "Cassandra 5.0.9"
+   }
+  ]
+ },
+ "manifest_sha256": "cfe5b4ed072bf714b02909f4a24767fb76794e844ee93212d446958012c8f3b2",
+ "results": [
+  {
+   "adapter": "cassandra",
+   "build_cpu_s": 483.771184,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 936532614,
+    "major_faults": 0,
+    "memory_anon": 2105958400,
+    "memory_current": 2273849344,
+    "memory_file": 149434368,
+    "memory_peak": 2423808000
+   },
+   "compact_s": 247.42308020591736,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 151519232,
+   "durability": "commit log synced every 10 s (cassandra_latest.yaml)",
+   "flush_s": 17.464066743850708,
+   "healthy_s": 34.81515693664551,
+   "index_wait_s": 248.52875089645386,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 47.426912958000116,
+   "rep": 0,
+   "searchable_s": 295.955663854454,
+   "segments": 1,
+   "settled_cpu_s": 483.995673,
+   "settled_s": 296.0386176109314,
+   "system": "Cassandra 5.0.9",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 120,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 3.79465,
+       "p95_ms": 4.243550000000001,
+       "p99_ms": 6.31855,
+       "qps": 259.4094281709426,
+       "requests": 2076,
+       "seconds": 8.002793169999904,
+       "server_cpu_ms_per_query": 3.901789980732177
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 15.153,
+       "p95_ms": 42.127500000000005,
+       "p99_ms": 64.96930499999988,
+       "qps": 858.4120384147074,
+       "requests": 6886,
+       "seconds": 8.021788711999989,
+       "server_cpu_ms_per_query": 4.615372640139413
+      }
+     ],
+     "recall": 0.91605,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 200,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 6.3368,
+       "p95_ms": 6.89914,
+       "p99_ms": 8.593204000000007,
+       "qps": 156.83921403574067,
+       "requests": 1255,
+       "seconds": 8.001825358000133,
+       "server_cpu_ms_per_query": 6.5148079681274895
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 26.5161,
+       "p95_ms": 63.430990000000016,
+       "p99_ms": 89.497168,
+       "qps": 521.263966078831,
+       "requests": 4183,
+       "seconds": 8.024725038000042,
+       "server_cpu_ms_per_query": 7.610336361463065
+      }
+     ],
+     "recall": 0.94775,
+     "target": 0.95
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 800,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 21.7171,
+       "p95_ms": 23.869,
+       "p99_ms": 27.063836000000045,
+       "qps": 45.62034456359029,
+       "requests": 365,
+       "seconds": 8.00081637900007,
+       "server_cpu_ms_per_query": 22.739142465753424
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 121.62385,
+       "p95_ms": 193.821125,
+       "p99_ms": 220.95284500000002,
+       "qps": 128.11060424169665,
+       "requests": 1036,
+       "seconds": 8.086762264000072,
+       "server_cpu_ms_per_query": 31.027572393822393
+      }
+     ],
+     "recall": 0.99335,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     10,
+     0.6692
+    ],
+    [
+     15,
+     0.7124
+    ],
+    [
+     20,
+     0.7472
+    ],
+    [
+     30,
+     0.791
+    ],
+    [
+     50,
+     0.8498
+    ],
+    [
+     80,
+     0.8858
+    ],
+    [
+     120,
+     0.9184
+    ],
+    [
+     200,
+     0.952
+    ],
+    [
+     400,
+     0.9794
+    ],
+    [
+     800,
+     0.9954
+    ]
+   ]
+  },
+  {
+   "adapter": "aster",
+   "build_cpu_s": 65.410614,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 268833711,
+    "major_faults": 0,
+    "memory_anon": 4173824,
+    "memory_current": 64671744,
+    "memory_file": 57368576,
+    "memory_peak": 164237312
+   },
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 57372672,
+   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
+   "healthy_s": 0.46783447265625,
+   "index_wait_s": 16.425230741500854,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 0.676995179999949,
+   "rep": 0,
+   "searchable_s": 17.102225921500803,
+   "segments": 1,
+   "settled_cpu_s": 65.424153,
+   "settled_s": 17.184033393859863,
+   "system": "Aster 1.7.0",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 128,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.359,
+       "p95_ms": 0.423,
+       "p99_ms": 0.4634220000000001,
+       "qps": 2784.769152316898,
+       "requests": 22279,
+       "seconds": 8.00030407600002,
+       "server_cpu_ms_per_query": 0.32876430719511646
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.6605,
+       "p95_ms": 3.0481550000000004,
+       "p99_ms": 4.307962,
+       "qps": 9175.746947140444,
+       "requests": 73570,
+       "seconds": 8.01787586599994,
+       "server_cpu_ms_per_query": 0.43417054505912733
+      }
+     ],
+     "recall": 0.90835,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 256,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.6717,
+       "p95_ms": 0.8160950000000001,
+       "p99_ms": 0.8725590000000001,
+       "qps": 1492.7136511164576,
+       "requests": 11942,
+       "seconds": 8.00019480700007,
+       "server_cpu_ms_per_query": 0.6365501591023279
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 3.2968,
+       "p95_ms": 5.251179999999999,
+       "p99_ms": 7.022162000000006,
+       "qps": 4803.862504359576,
+       "requests": 38507,
+       "seconds": 8.0158414120001,
+       "server_cpu_ms_per_query": 0.831500376554912
+      }
+     ],
+     "recall": 0.95605,
+     "target": 0.95
+    },
+    {
+     "attained": false,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.7812
+    ],
+    [
+     32,
+     0.7812
+    ],
+    [
+     64,
+     0.8516
+    ],
+    [
+     128,
+     0.9134
+    ],
+    [
+     256,
+     0.9612
+    ],
+    [
+     512,
+     0.9848
+    ]
+   ]
+  },
+  {
+   "adapter": "cassandra",
+   "build_cpu_s": 488.425602,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 941816745,
+    "major_faults": 0,
+    "memory_anon": 2105458688,
+    "memory_current": 2273558528,
+    "memory_file": 149692416,
+    "memory_peak": 2431823872
+   },
+   "compact_s": 251.58575320243835,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 151523328,
+   "durability": "commit log synced every 10 s (cassandra_latest.yaml)",
+   "flush_s": 17.546447277069092,
+   "healthy_s": 34.69734978675842,
+   "index_wait_s": 252.51774430274963,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 47.42642692300001,
+   "rep": 1,
+   "searchable_s": 299.94417122574964,
+   "segments": 1,
+   "settled_cpu_s": 488.638323,
+   "settled_s": 300.0318877696991,
+   "system": "Cassandra 5.0.9",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 120,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 3.82355,
+       "p95_ms": 4.249745000000001,
+       "p99_ms": 6.086402999999988,
+       "qps": 258.4042808203785,
+       "requests": 2068,
+       "seconds": 8.002963393000073,
+       "server_cpu_ms_per_query": 3.900995164410058
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 14.7991,
+       "p95_ms": 42.818805,
+       "p99_ms": 65.524803,
+       "qps": 863.7949527579573,
+       "requests": 6930,
+       "seconds": 8.022737315000086,
+       "server_cpu_ms_per_query": 4.581868975468975
+      }
+     ],
+     "recall": 0.91565,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 200,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 6.2528,
+       "p95_ms": 6.77943,
+       "p99_ms": 7.701292,
+       "qps": 159.35666613507658,
+       "requests": 1275,
+       "seconds": 8.000920394000104,
+       "server_cpu_ms_per_query": 6.367687843137254
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 26.046,
+       "p95_ms": 64.71375,
+       "p99_ms": 88.14037399999997,
+       "qps": 523.3331399366409,
+       "requests": 4203,
+       "seconds": 8.031213159000117,
+       "server_cpu_ms_per_query": 7.572361170592433
+      }
+     ],
+     "recall": 0.94845,
+     "target": 0.95
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 800,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 21.4319,
+       "p95_ms": 22.765939999999997,
+       "p99_ms": 24.873295999999986,
+       "qps": 46.622057845106895,
+       "requests": 373,
+       "seconds": 8.000504851999949,
+       "server_cpu_ms_per_query": 22.325517426273457
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 117.0257,
+       "p95_ms": 187.362625,
+       "p99_ms": 218.711675,
+       "qps": 133.06109741801018,
+       "requests": 1076,
+       "seconds": 8.086510790000148,
+       "server_cpu_ms_per_query": 29.871184944237918
+      }
+     ],
+     "recall": 0.9936,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     10,
+     0.6656
+    ],
+    [
+     15,
+     0.7178
+    ],
+    [
+     20,
+     0.7464
+    ],
+    [
+     30,
+     0.8006
+    ],
+    [
+     50,
+     0.8504
+    ],
+    [
+     80,
+     0.8872
+    ],
+    [
+     120,
+     0.918
+    ],
+    [
+     200,
+     0.9504
+    ],
+    [
+     400,
+     0.982
+    ],
+    [
+     800,
+     0.9948
+    ]
+   ]
+  },
+  {
+   "adapter": "aster",
+   "build_cpu_s": 64.135933,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 267526949,
+    "major_faults": 0,
+    "memory_anon": 4165632,
+    "memory_current": 64651264,
+    "memory_file": 57360384,
+    "memory_peak": 163954688
+   },
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 57372672,
+   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
+   "healthy_s": 0.46504735946655273,
+   "index_wait_s": 16.057987451553345,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 0.6849153279999882,
+   "rep": 1,
+   "searchable_s": 16.742902779553333,
+   "segments": 1,
+   "settled_cpu_s": 64.149119,
+   "settled_s": 16.810522079467773,
+   "system": "Aster 1.7.0",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 128,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.3498,
+       "p95_ms": 0.4097,
+       "p99_ms": 0.4456,
+       "qps": 2870.542091209225,
+       "requests": 22965,
+       "seconds": 8.000231061000022,
+       "server_cpu_ms_per_query": 0.3198028303940779
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.6117,
+       "p95_ms": 2.5856550000000005,
+       "p99_ms": 3.722274000000005,
+       "qps": 9681.145012464378,
+       "requests": 77610,
+       "seconds": 8.016613727000049,
+       "server_cpu_ms_per_query": 0.41214918180646826
+      }
+     ],
+     "recall": 0.90835,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 256,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.6683,
+       "p95_ms": 0.81,
+       "p99_ms": 0.8604,
+       "qps": 1511.6721624886482,
+       "requests": 12094,
+       "seconds": 8.000411928000176,
+       "server_cpu_ms_per_query": 0.6333102364808996
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 3.2951,
+       "p95_ms": 5.006830000000001,
+       "p99_ms": 6.38635200000001,
+       "qps": 4825.684612782577,
+       "requests": 38675,
+       "seconds": 8.01440688799994,
+       "server_cpu_ms_per_query": 0.8279556561085973
+      }
+     ],
+     "recall": 0.95605,
+     "target": 0.95
+    },
+    {
+     "attained": false,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.7812
+    ],
+    [
+     32,
+     0.7812
+    ],
+    [
+     64,
+     0.8516
+    ],
+    [
+     128,
+     0.9134
+    ],
+    [
+     256,
+     0.9612
+    ],
+    [
+     512,
+     0.9848
+    ]
+   ]
+  },
+  {
+   "adapter": "aster",
+   "build_cpu_s": 63.604954,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 266993093,
+    "major_faults": 0,
+    "memory_anon": 4173824,
+    "memory_current": 64774144,
+    "memory_file": 57368576,
+    "memory_peak": 164659200
+   },
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 57372672,
+   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
+   "healthy_s": 0.5457425117492676,
+   "index_wait_s": 15.953076124191284,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 0.6459350660002201,
+   "rep": 2,
+   "searchable_s": 16.599011190191504,
+   "segments": 1,
+   "settled_cpu_s": 63.618245,
+   "settled_s": 16.70290231704712,
+   "system": "Aster 1.7.0",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 128,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.3524,
+       "p95_ms": 0.4134,
+       "p99_ms": 0.4536,
+       "qps": 2847.550867928602,
+       "requests": 22781,
+       "seconds": 8.000208268999813,
+       "server_cpu_ms_per_query": 0.3225660418770028
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.5807,
+       "p95_ms": 2.4564100000000004,
+       "p99_ms": 3.4241099999999993,
+       "qps": 9924.705041792802,
+       "requests": 79559,
+       "seconds": 8.016258384000139,
+       "server_cpu_ms_per_query": 0.40220431377971066
+      }
+     ],
+     "recall": 0.90835,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 256,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.6637,
+       "p95_ms": 0.809625,
+       "p99_ms": 0.8643600000000006,
+       "qps": 1514.4295523340252,
+       "requests": 12116,
+       "seconds": 8.000372140999843,
+       "server_cpu_ms_per_query": 0.6298204027731925
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 3.3023,
+       "p95_ms": 4.914729999999998,
+       "p99_ms": 6.359238000000007,
+       "qps": 4842.43907828289,
+       "requests": 38807,
+       "seconds": 8.013936648999788,
+       "server_cpu_ms_per_query": 0.8252550570773314
+      }
+     ],
+     "recall": 0.95605,
+     "target": 0.95
+    },
+    {
+     "attained": false,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.7812
+    ],
+    [
+     32,
+     0.7812
+    ],
+    [
+     64,
+     0.8516
+    ],
+    [
+     128,
+     0.9134
+    ],
+    [
+     256,
+     0.9612
+    ],
+    [
+     512,
+     0.9848
+    ]
+   ]
+  },
+  {
+   "adapter": "cassandra",
+   "build_cpu_s": 471.286965,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 924221859,
+    "major_faults": 0,
+    "memory_anon": 2104438784,
+    "memory_current": 2271776768,
+    "memory_file": 149180416,
+    "memory_peak": 2430214144
+   },
+   "compact_s": 237.62044620513916,
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 151523328,
+   "durability": "commit log synced every 10 s (cassandra_latest.yaml)",
+   "flush_s": 16.304900407791138,
+   "healthy_s": 34.62964916229248,
+   "index_wait_s": 238.58876633644104,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 47.72779579099961,
+   "rep": 2,
+   "searchable_s": 286.31656212744065,
+   "segments": 1,
+   "settled_cpu_s": 471.468507,
+   "settled_s": 286.41926527023315,
+   "system": "Cassandra 5.0.9",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 120,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 3.8678,
+       "p95_ms": 4.33012,
+       "p99_ms": 5.495991999999999,
+       "qps": 256.1117781654183,
+       "requests": 2049,
+       "seconds": 8.000413002000187,
+       "server_cpu_ms_per_query": 3.968566617862372
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 15.0789,
+       "p95_ms": 43.6321,
+       "p99_ms": 65.16624500000005,
+       "qps": 860.7004330856142,
+       "requests": 6904,
+       "seconds": 8.021373911999945,
+       "server_cpu_ms_per_query": 4.587673812282735
+      }
+     ],
+     "recall": 0.9159,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 200,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 6.342700000000001,
+       "p95_ms": 6.969885,
+       "p99_ms": 9.336466999999999,
+       "qps": 156.15815612703074,
+       "requests": 1250,
+       "seconds": 8.00470517199983,
+       "server_cpu_ms_per_query": 6.548934399999999
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 26.300600000000003,
+       "p95_ms": 66.197375,
+       "p99_ms": 94.90061500000003,
+       "qps": 522.2937817743148,
+       "requests": 4196,
+       "seconds": 8.033792754999922,
+       "server_cpu_ms_per_query": 7.609103431839848
+      }
+     ],
+     "recall": 0.9488,
+     "target": 0.95
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 800,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 21.91155,
+       "p95_ms": 23.439675,
+       "p99_ms": 25.292160000000006,
+       "qps": 45.64892720955699,
+       "requests": 366,
+       "seconds": 8.017713062999974,
+       "server_cpu_ms_per_query": 22.89014480874317
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 116.938,
+       "p95_ms": 183.90192,
+       "p99_ms": 208.15729800000003,
+       "qps": 133.4398221369142,
+       "requests": 1079,
+       "seconds": 8.086041953000404,
+       "server_cpu_ms_per_query": 29.794545875810936
+      }
+     ],
+     "recall": 0.99325,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     10,
+     0.6704
+    ],
+    [
+     15,
+     0.72
+    ],
+    [
+     20,
+     0.7506
+    ],
+    [
+     30,
+     0.793
+    ],
+    [
+     50,
+     0.8404
+    ],
+    [
+     80,
+     0.8836
+    ],
+    [
+     120,
+     0.9188
+    ],
+    [
+     200,
+     0.9518
+    ],
+    [
+     400,
+     0.9784
+    ],
+    [
+     800,
+     0.9942
+    ]
+   ]
+  },
+  {
+   "adapter": "cassandra",
+   "build_cpu_s": 608.549128,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 1023645080,
+    "major_faults": 0,
+    "memory_anon": 2116431872,
+    "memory_current": 2398076928,
+    "memory_file": 260108288,
+    "memory_peak": 2637029376
+   },
+   "compact_s": 306.6541266441345,
+   "dataset": {
+    "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
+    "dim": 768,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "d3f660877f3bfe52d3092518a4bee1e8e15c723e287bfb3d77e81f7a0dccdde9",
+    "metric": "cosine",
+    "n": 30000,
+    "name": "clustered-768",
+    "queries": 2000,
+    "queries_sha256": "584bb88745975c238703504407649a7f58ac384f945759dd84b4412d34bebbd7",
+    "seed": 42,
+    "source": "synthetic: 256 Gaussian clusters, unit-normalized",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 264503296,
+   "durability": "commit log synced every 10 s (cassandra_latest.yaml)",
+   "flush_s": 36.38043141365051,
+   "healthy_s": 34.69030046463013,
+   "index_wait_s": 307.30435514450073,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 52.75495204900017,
+   "rep": 0,
+   "searchable_s": 360.0593071935009,
+   "segments": 1,
+   "settled_cpu_s": 608.566113,
+   "settled_s": 360.1548068523407,
+   "system": "Cassandra 5.0.9",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 10,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.3913,
+       "p95_ms": 1.5573799999999998,
+       "p99_ms": 2.0010760000000003,
+       "qps": 702.0956136125658,
+       "requests": 5617,
+       "seconds": 8.00033484200003,
+       "server_cpu_ms_per_query": 1.3798552608153818
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 6.5577,
+       "p95_ms": 17.732815,
+       "p99_ms": 28.01298499999999,
+       "qps": 2011.342240993782,
+       "requests": 16128,
+       "seconds": 8.018525972999669,
+       "server_cpu_ms_per_query": 1.956879154265873
+      }
+     ],
+     "recall": 0.97095,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 10,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.4315,
+       "p95_ms": 1.6231,
+       "p99_ms": 2.3147600000000086,
+       "qps": 677.6031733006748,
+       "requests": 5421,
+       "seconds": 8.000257693000094,
+       "server_cpu_ms_per_query": 1.4063812949640289
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 6.8077,
+       "p95_ms": 17.99893,
+       "p99_ms": 28.785895999999983,
+       "qps": 1953.3152504661075,
+       "requests": 15663,
+       "seconds": 8.018674915000247,
+       "server_cpu_ms_per_query": 2.0138050820404776
+      }
+     ],
+     "recall": 0.97095,
+     "target": 0.95
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 15,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.6082,
+       "p95_ms": 1.7826499999999998,
+       "p99_ms": 2.3545499999999997,
+       "qps": 606.2833192006154,
+       "requests": 4851,
+       "seconds": 8.0012097419999,
+       "server_cpu_ms_per_query": 1.597992166563595
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 7.680400000000001,
+       "p95_ms": 19.955949999999998,
+       "p99_ms": 31.43100299999998,
+       "qps": 1749.0032813595556,
+       "requests": 14020,
+       "seconds": 8.015994109000076,
+       "server_cpu_ms_per_query": 2.251660485021398
+      }
+     ],
+     "recall": 0.9941,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     10,
+     0.969
+    ],
+    [
+     15,
+     0.994
+    ],
+    [
+     20,
+     0.9988
+    ],
+    [
+     30,
+     0.9998
+    ],
+    [
+     50,
+     1.0
+    ],
+    [
+     80,
+     1.0
+    ],
+    [
+     120,
+     1.0
+    ],
+    [
+     200,
+     1.0
+    ],
+    [
+     400,
+     1.0
+    ],
+    [
+     800,
+     1.0
+    ]
+   ]
+  },
+  {
+   "adapter": "aster",
+   "build_cpu_s": 31.178025,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 320799100,
+    "major_faults": 0,
+    "memory_anon": 1880064,
+    "memory_current": 103297024,
+    "memory_file": 96935936,
+    "memory_peak": 249606144
+   },
+   "dataset": {
+    "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
+    "dim": 768,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "d3f660877f3bfe52d3092518a4bee1e8e15c723e287bfb3d77e81f7a0dccdde9",
+    "metric": "cosine",
+    "n": 30000,
+    "name": "clustered-768",
+    "queries": 2000,
+    "queries_sha256": "584bb88745975c238703504407649a7f58ac384f945759dd84b4412d34bebbd7",
+    "seed": 42,
+    "source": "synthetic: 256 Gaussian clusters, unit-normalized",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 96931840,
+   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
+   "healthy_s": 0.4980945587158203,
+   "index_wait_s": 6.753747224807739,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 1.402480561000175,
+   "rep": 0,
+   "searchable_s": 8.156227785807914,
+   "segments": 1,
+   "settled_cpu_s": 40.651533,
+   "settled_s": 14.504160642623901,
+   "system": "Aster 1.7.0",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 16,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.2422,
+       "p95_ms": 0.2852,
+       "p99_ms": 0.33057099999999995,
+       "qps": 4028.6344648066097,
+       "requests": 32230,
+       "seconds": 8.000229427999784,
+       "server_cpu_ms_per_query": 0.2178360223394353
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.761,
+       "p95_ms": 4.466685,
+       "p99_ms": 5.844667000000001,
+       "qps": 7960.560676487008,
+       "requests": 63804,
+       "seconds": 8.01501333799979,
+       "server_cpu_ms_per_query": 0.46069429816312457
+      }
+     ],
+     "recall": 0.99655,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 16,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.2452,
+       "p95_ms": 0.30104500000000006,
+       "p99_ms": 0.35114900000000016,
+       "qps": 3956.4095035618757,
+       "requests": 31652,
+       "seconds": 8.00018298699979,
+       "server_cpu_ms_per_query": 0.22293077846581574
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.7486,
+       "p95_ms": 4.49446,
+       "p99_ms": 5.91949200000001,
+       "qps": 7953.7783745229335,
+       "requests": 63753,
+       "seconds": 8.015435808999882,
+       "server_cpu_ms_per_query": 0.4592866061204963
+      }
+     ],
+     "recall": 0.99655,
+     "target": 0.95
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 16,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.2395,
+       "p95_ms": 0.2823,
+       "p99_ms": 0.3252470000000001,
+       "qps": 4069.1172557310133,
+       "requests": 32554,
+       "seconds": 8.000260978999904,
+       "server_cpu_ms_per_query": 0.2154523253670824
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.65095,
+       "p95_ms": 4.401610000000001,
+       "p99_ms": 5.8363,
+       "qps": 8284.288588579902,
+       "requests": 66390,
+       "seconds": 8.01396514499993,
+       "server_cpu_ms_per_query": 0.4466273233920771
+      }
+     ],
+     "recall": 0.99655,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.9952
+    ],
+    [
+     32,
+     0.9952
+    ],
+    [
+     64,
+     0.9998
+    ],
+    [
+     128,
+     1.0
+    ],
+    [
+     256,
+     1.0
+    ],
+    [
+     512,
+     1.0
+    ]
+   ]
+  },
+  {
+   "adapter": "cassandra",
+   "build_cpu_s": 616.48103,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 1025323640,
+    "major_faults": 0,
+    "memory_anon": 2137722880,
+    "memory_current": 2419347456,
+    "memory_file": 260169728,
+    "memory_peak": 2687451136
+   },
+   "compact_s": 314.78933119773865,
+   "dataset": {
+    "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
+    "dim": 768,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "d3f660877f3bfe52d3092518a4bee1e8e15c723e287bfb3d77e81f7a0dccdde9",
+    "metric": "cosine",
+    "n": 30000,
+    "name": "clustered-768",
+    "queries": 2000,
+    "queries_sha256": "584bb88745975c238703504407649a7f58ac384f945759dd84b4412d34bebbd7",
+    "seed": 42,
+    "source": "synthetic: 256 Gaussian clusters, unit-normalized",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 264503296,
+   "durability": "commit log synced every 10 s (cassandra_latest.yaml)",
+   "flush_s": 37.10974097251892,
+   "healthy_s": 34.65690469741821,
+   "index_wait_s": 315.3414409160614,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 52.80218354899989,
+   "rep": 1,
+   "searchable_s": 368.1436244650613,
+   "segments": 1,
+   "settled_cpu_s": 616.496763,
+   "settled_s": 368.21716809272766,
+   "system": "Cassandra 5.0.9",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 10,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.2777500000000002,
+       "p95_ms": 1.4539850000000005,
+       "p99_ms": 1.9049329999999993,
+       "qps": 764.1973460386887,
+       "requests": 6114,
+       "seconds": 8.000551207999706,
+       "server_cpu_ms_per_query": 1.2499038272816487
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 5.98235,
+       "p95_ms": 16.121735,
+       "p99_ms": 26.021995999999923,
+       "qps": 2199.30963845076,
+       "requests": 17632,
+       "seconds": 8.017061214000023,
+       "server_cpu_ms_per_query": 1.7897080875680582
+      }
+     ],
+     "recall": 0.9713,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 10,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.2851499999999998,
+       "p95_ms": 1.485615,
+       "p99_ms": 1.958645,
+       "qps": 758.9004438349657,
+       "requests": 6072,
+       "seconds": 8.001049478000368,
+       "server_cpu_ms_per_query": 1.2592414361001316
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 5.8498,
+       "p95_ms": 16.61282,
+       "p99_ms": 26.824867999999995,
+       "qps": 2210.5895795025563,
+       "requests": 17719,
+       "seconds": 8.01550869699986,
+       "server_cpu_ms_per_query": 1.7807230656357582
+      }
+     ],
+     "recall": 0.9713,
+     "target": 0.95
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 15,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.4286,
+       "p95_ms": 1.622085,
+       "p99_ms": 1.9897380000000013,
+       "qps": 682.6599719122358,
+       "requests": 5462,
+       "seconds": 8.001055026999893,
+       "server_cpu_ms_per_query": 1.4312460637129258
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 6.8286,
+       "p95_ms": 19.256349999999998,
+       "p99_ms": 31.296,
+       "qps": 1903.3742728818004,
+       "requests": 15251,
+       "seconds": 8.012612241999705,
+       "server_cpu_ms_per_query": 2.0700703560422267
+      }
+     ],
+     "recall": 0.994,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     10,
+     0.97
+    ],
+    [
+     15,
+     0.9942
+    ],
+    [
+     20,
+     0.9988
+    ],
+    [
+     30,
+     0.9998
+    ],
+    [
+     50,
+     1.0
+    ],
+    [
+     80,
+     1.0
+    ],
+    [
+     120,
+     1.0
+    ],
+    [
+     200,
+     1.0
+    ],
+    [
+     400,
+     1.0
+    ],
+    [
+     800,
+     1.0
+    ]
+   ]
+  },
+  {
+   "adapter": "aster",
+   "build_cpu_s": 28.019278,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 317799104,
+    "major_faults": 0,
+    "memory_anon": 1839104,
+    "memory_current": 103260160,
+    "memory_file": 96919552,
+    "memory_peak": 259928064
+   },
+   "dataset": {
+    "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
+    "dim": 768,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "d3f660877f3bfe52d3092518a4bee1e8e15c723e287bfb3d77e81f7a0dccdde9",
+    "metric": "cosine",
+    "n": 30000,
+    "name": "clustered-768",
+    "queries": 2000,
+    "queries_sha256": "584bb88745975c238703504407649a7f58ac384f945759dd84b4412d34bebbd7",
+    "seed": 42,
+    "source": "synthetic: 256 Gaussian clusters, unit-normalized",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 96931840,
+   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
+   "healthy_s": 0.4471457004547119,
+   "index_wait_s": 6.051184892654419,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 1.2158406749999813,
+   "rep": 1,
+   "searchable_s": 7.2670255676544,
+   "segments": 1,
+   "settled_cpu_s": 36.911247,
+   "settled_s": 14.032010078430176,
+   "system": "Aster 1.7.0",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 16,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.2254,
+       "p95_ms": 0.2606,
+       "p99_ms": 0.2977,
+       "qps": 4323.987859860687,
+       "requests": 34593,
+       "seconds": 8.000253728999724,
+       "server_cpu_ms_per_query": 0.20347605006793282
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.5995,
+       "p95_ms": 4.363935,
+       "p99_ms": 5.746570000000004,
+       "qps": 8497.4065250957,
+       "requests": 68074,
+       "seconds": 8.011150202000408,
+       "server_cpu_ms_per_query": 0.43242947380791497
+      }
+     ],
+     "recall": 0.99665,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 16,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.2268,
+       "p95_ms": 0.2637,
+       "p99_ms": 0.3026,
+       "qps": 4294.602613533116,
+       "requests": 34358,
+       "seconds": 8.00027455199961,
+       "server_cpu_ms_per_query": 0.20501993713254554
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.6075,
+       "p95_ms": 4.3712599999999995,
+       "p99_ms": 5.750855999999991,
+       "qps": 8488.217159750864,
+       "requests": 67997,
+       "seconds": 8.010751694999726,
+       "server_cpu_ms_per_query": 0.4326382046266747
+      }
+     ],
+     "recall": 0.99665,
+     "target": 0.95
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 16,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.2247,
+       "p95_ms": 0.2636300000000003,
+       "p99_ms": 0.303,
+       "qps": 4329.275596044135,
+       "requests": 34635,
+       "seconds": 8.000183687000117,
+       "server_cpu_ms_per_query": 0.2031883354987729
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.488,
+       "p95_ms": 4.220915,
+       "p99_ms": 5.651672999999993,
+       "qps": 8956.750985564277,
+       "requests": 71758,
+       "seconds": 8.011610473000019,
+       "server_cpu_ms_per_query": 0.4160456534463056
+      }
+     ],
+     "recall": 0.99665,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.9964
+    ],
+    [
+     32,
+     0.9964
+    ],
+    [
+     64,
+     0.9998
+    ],
+    [
+     128,
+     1.0
+    ],
+    [
+     256,
+     1.0
+    ],
+    [
+     512,
+     1.0
+    ]
+   ]
+  },
+  {
+   "adapter": "cassandra",
+   "build_cpu_s": 593.182259,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 1006682836,
+    "major_faults": 0,
+    "memory_anon": 2111434752,
+    "memory_current": 2393202688,
+    "memory_file": 260075520,
+    "memory_peak": 2660638720
+   },
+   "compact_s": 308.98421597480774,
+   "dataset": {
+    "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
+    "dim": 768,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "d3f660877f3bfe52d3092518a4bee1e8e15c723e287bfb3d77e81f7a0dccdde9",
+    "metric": "cosine",
+    "n": 30000,
+    "name": "clustered-768",
+    "queries": 2000,
+    "queries_sha256": "584bb88745975c238703504407649a7f58ac384f945759dd84b4412d34bebbd7",
+    "seed": 42,
+    "source": "synthetic: 256 Gaussian clusters, unit-normalized",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 264503296,
+   "durability": "commit log synced every 10 s (cassandra_latest.yaml)",
+   "flush_s": 34.079474687576294,
+   "healthy_s": 34.222094774246216,
+   "index_wait_s": 309.6234996318817,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 48.97123331700004,
+   "rep": 2,
+   "searchable_s": 358.59473294888176,
+   "segments": 1,
+   "settled_cpu_s": 593.389641,
+   "settled_s": 358.6714210510254,
+   "system": "Cassandra 5.0.9",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 10,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.3982,
+       "p95_ms": 1.5947200000000001,
+       "p99_ms": 2.1109119999999897,
+       "qps": 696.0130924049904,
+       "requests": 5569,
+       "seconds": 8.001286269999582,
+       "server_cpu_ms_per_query": 1.4046893517687198
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 6.4298,
+       "p95_ms": 17.94346,
+       "p99_ms": 29.084305999999994,
+       "qps": 2022.395877024324,
+       "requests": 16219,
+       "seconds": 8.01969593800004,
+       "server_cpu_ms_per_query": 1.9495439916147728
+      }
+     ],
+     "recall": 0.9706,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 10,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.3788,
+       "p95_ms": 1.5603500000000001,
+       "p99_ms": 2.110395000000001,
+       "qps": 705.6450649336153,
+       "requests": 5646,
+       "seconds": 8.001189664000776,
+       "server_cpu_ms_per_query": 1.341804286220333
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 6.2655,
+       "p95_ms": 17.50312999999998,
+       "p99_ms": 29.115298,
+       "qps": 2063.6597662398067,
+       "requests": 16543,
+       "seconds": 8.016340809000212,
+       "server_cpu_ms_per_query": 1.9085117572387111
+      }
+     ],
+     "recall": 0.9706,
+     "target": 0.95
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 15,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.569,
+       "p95_ms": 1.798825,
+       "p99_ms": 2.550009999999988,
+       "qps": 623.1651687592339,
+       "requests": 4986,
+       "seconds": 8.001089037000384,
+       "server_cpu_ms_per_query": 1.5514386281588448
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 7.3737,
+       "p95_ms": 20.718800000000005,
+       "p99_ms": 34.34846799999999,
+       "qps": 1761.4840575370336,
+       "requests": 14119,
+       "seconds": 8.015400389000206,
+       "server_cpu_ms_per_query": 2.2360264183015794
+      }
+     ],
+     "recall": 0.99365,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     10,
+     0.9694
+    ],
+    [
+     15,
+     0.9938
+    ],
+    [
+     20,
+     0.998
+    ],
+    [
+     30,
+     0.9996
+    ],
+    [
+     50,
+     0.9998
+    ],
+    [
+     80,
+     1.0
+    ],
+    [
+     120,
+     1.0
+    ],
+    [
+     200,
+     1.0
+    ],
+    [
+     400,
+     1.0
+    ],
+    [
+     800,
+     1.0
+    ]
+   ]
+  },
+  {
+   "adapter": "aster",
+   "build_cpu_s": 30.275815,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 319158438,
+    "major_faults": 0,
+    "memory_anon": 1875968,
+    "memory_current": 103202816,
+    "memory_file": 96919552,
+    "memory_peak": 259883008
+   },
+   "dataset": {
+    "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
+    "dim": 768,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "d3f660877f3bfe52d3092518a4bee1e8e15c723e287bfb3d77e81f7a0dccdde9",
+    "metric": "cosine",
+    "n": 30000,
+    "name": "clustered-768",
+    "queries": 2000,
+    "queries_sha256": "584bb88745975c238703504407649a7f58ac384f945759dd84b4412d34bebbd7",
+    "seed": 42,
+    "source": "synthetic: 256 Gaussian clusters, unit-normalized",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 96931840,
+   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
+   "healthy_s": 0.4880554676055908,
+   "index_wait_s": 6.5993757247924805,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 1.3216318009999668,
+   "rep": 2,
+   "searchable_s": 7.921007525792447,
+   "segments": 1,
+   "settled_cpu_s": 39.666915,
+   "settled_s": 14.219828367233276,
+   "system": "Aster 1.7.0",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 16,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.2453,
+       "p95_ms": 0.2875,
+       "p99_ms": 0.32610999999999984,
+       "qps": 3961.876352810505,
+       "requests": 31696,
+       "seconds": 8.00024967399986,
+       "server_cpu_ms_per_query": 0.22041292276627963
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.8534,
+       "p95_ms": 4.706950000000001,
+       "p99_ms": 6.143913999999998,
+       "qps": 7535.99836809644,
+       "requests": 60423,
+       "seconds": 8.017915749000167,
+       "server_cpu_ms_per_query": 0.48441883057776014
+      }
+     ],
+     "recall": 0.99665,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 16,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.2429,
+       "p95_ms": 0.2854,
+       "p99_ms": 0.3231,
+       "qps": 4014.0611568590607,
+       "requests": 32113,
+       "seconds": 8.000127238999994,
+       "server_cpu_ms_per_query": 0.21955631675645376
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.8564500000000002,
+       "p95_ms": 4.682269999999999,
+       "p99_ms": 6.125238999999998,
+       "qps": 7552.345356011635,
+       "requests": 60524,
+       "seconds": 8.01393436700073,
+       "server_cpu_ms_per_query": 0.4830600092525279
+      }
+     ],
+     "recall": 0.99665,
+     "target": 0.95
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 16,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.2453,
+       "p95_ms": 0.2899,
+       "p99_ms": 0.3292440000000002,
+       "qps": 3953.5377577765853,
+       "requests": 31629,
+       "seconds": 8.00017653499981,
+       "server_cpu_ms_per_query": 0.22124983401308926
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.7454,
+       "p95_ms": 4.5701600000000004,
+       "p99_ms": 6.06823200000001,
+       "qps": 7881.521377227103,
+       "requests": 63185,
+       "seconds": 8.016853216000527,
+       "server_cpu_ms_per_query": 0.46840857798528135
+      }
+     ],
+     "recall": 0.99665,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.9964
+    ],
+    [
+     32,
+     0.9964
+    ],
+    [
+     64,
+     0.9998
+    ],
+    [
+     128,
+     1.0
+    ],
+    [
+     256,
+     1.0
+    ],
+    [
+     512,
+     1.0
+    ]
+   ]
+  }
+ ],
+ "run_id": "cassandra-20261229T081038Z",
+ "schema": 1
+}

@@ -4,6 +4,7 @@ Reproducible benchmarks with exact ground truth, equal resource limits and
 published losses. The harness lives in [`benchmarks/`](../../benchmarks).
 
 - [Results](results.md): current tables and charts, generated from result files
+- [Aster and Apache Cassandra](cassandra.md): vector search in 1.7.0 and Cassandra 5.0.9
 - [Methodology](methodology.md): what is measured, how, and what it cannot show
 - [Datasets](datasets.md): sources, checksums, splits and ground truth
 - [Reproducing](reproducing.md): commands, run time, adding a system
@@ -17,7 +18,7 @@ Levels are never combined into one ranking.
 | L0 | Distance kernels | Not implemented as a separate suite |
 | L1 | In-process ANN: Aster, hnswlib, Faiss, USearch | **Measured** |
 | L2 | Durable embedded engines, LanceDB | Pending |
-| L3 | Standalone HTTP service: Aster, Qdrant | **Measured**; Milvus pending |
+| L3 | Standalone service: Aster, Qdrant, [Cassandra](cassandra.md) | **Measured**; Milvus pending |
 | L4 | Distributed, matched replication | Pending; Aster has no production cluster |
 | L5 | Multi-tenant economics and edge | Pending |
 

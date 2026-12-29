@@ -201,7 +201,7 @@ def service_chart(run, path):
     li = max((i for i, x in enumerate(cfg["loads"]) if x["mode"] == "closed"),
              key=lambda i: cfg["loads"][i]["concurrency"])
     p = run["manifest"]["profile"]
-    fig, axes = _figure(len(data), "HTTP service, recall@10 ≥ 0.95, "
+    fig, axes = _figure(len(data), "Service, recall@10 ≥ 0.95, "
                         f"{load_name(cfg['loads'][li])}, {p['cores']} cores, {p['memory']}")
     for ax, systems in zip(axes, data.values()):
         top = 0

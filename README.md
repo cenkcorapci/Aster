@@ -93,15 +93,19 @@ These are short runs on a laptop that was doing other work, so the
 | HTTP, 768 dimensions, recall ≥ 0.95, 1 client | **Aster** 4,188/s, Qdrant 1,932/s |
 | One core and 1 GiB, GloVe 100k, 8 clients | **Aster** 2,873/s, Qdrant 1,322/s |
 | Time until 100k GloVe rows are searchable by index | **Aster** 10.4 s, Qdrant 31.6 s |
+| Cassandra, GloVe 100k, recall ≥ 0.95, 16 clients | **Aster 1.7.0** 4,826/s, Cassandra 5.0.9 522/s |
+| Cassandra, GloVe 100k, recall ≥ 0.99 | **Cassandra** 133/s; Aster did not get there with `ef` 512 |
 | In-process index build, GloVe 100k | **Faiss** 6.0 s, Aster 7.7 s |
 | In-process search, Fashion-MNIST, recall ≥ 0.95 | **Faiss** 11,674/s, Aster 9,680/s |
 | In-process search, all datasets, against Aster 1.2.0 | No measurable gain; ranges overlap |
 | Recall 0.99 on GloVe with `ef` up to 512 | Not reached by any engine |
 
 Not measured yet: more than 100,000 vectors in this suite, data larger than RAM,
-many collections, sustained load, x86, and Milvus at equal recall.
+many collections, sustained load, and Milvus at equal recall. The Cassandra rows were
+measured on a rented x86 server, the others on an Apple M4 laptop.
 
 [All results](docs/benchmarks/results.md) ·
+[Cassandra comparison](docs/benchmarks/cassandra.md) ·
 [Methodology](docs/benchmarks/methodology.md) ·
 [Raw result files](docs/benchmarks/results) ·
 [Reproduce them](docs/benchmarks/reproducing.md)

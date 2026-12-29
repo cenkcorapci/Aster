@@ -11,6 +11,8 @@ make bench-server          # services, 4 cores / 2 GiB
 make bench-single-core     # services, 1 core / 1 GiB
 ```
 
+The Cassandra comparison needs a download first; see [its page](cassandra.md#reproduce).
+
 `python -m aster_lab run --dry-run <manifest>` prints the plan (set
 `PYTHONPATH=benchmarks`). Each run writes `bench-results/<run-id>/`:
 `results.json` (manifest, environment, image digests, all points), raw latency
