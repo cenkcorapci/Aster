@@ -181,6 +181,9 @@ void AsterHandler::upsert(const std::string& collection, const Document& doc,
   } else {
     row.timestamp = now;
   }
+  const auto shape = catalog_->Shape(collection);
+  if (!shape.ok()) ThrowStatus(shape.status());
+  row.expires_at = ExpiryOf(*shape.value(), std::nullopt, now);
   std::vector<Row> rows;
   rows.push_back(std::move(row));
   ThrowIfNotOk(catalog_->Write(collection, std::move(rows),
@@ -195,8 +198,8 @@ void AsterHandler::get(Document& _return, const std::string& collection,
   if (!got.value().has_value()) {
     ThrowStatus(Status::NotFound("document not found"));
   }
-  const auto schema = catalog_->Schema(collection);
-  if (schema.ok() && schema.value()->named()) {
+  const auto shape = catalog_->Shape(collection);
+  if (shape.ok() && shape.value()->vectors.named()) {
     ThrowStatus(Status::InvalidArgument(
         "collections with named vectors need the HTTP API"));
   }

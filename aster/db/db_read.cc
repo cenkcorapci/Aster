@@ -11,6 +11,7 @@
 
 #include "aster/core/features.h"
 #include "aster/core/hash.h"
+#include "aster/core/stop.h"
 #include "aster/core/thread_pool.h"
 #include "aster/db/db_impl.h"
 #include "aster/index/distance.h"
@@ -763,6 +764,7 @@ std::vector<SearchHit> Db::Impl::SearchTarget(
   };
 
   const auto fetch = [&](Source& s) {
+    const ScopedStop stop(request.cancel);
     const auto want = static_cast<uint32_t>(s.want);
     if (request.cancel != nullptr && *request.cancel) {
       s.hits.clear();

@@ -249,7 +249,14 @@ TEST(ClusterWireTest, RecordsSurviveAndGarbageIsRefused) {
                          {.name = "image", .dimension = 2,
                           .metric = Metric::kL2}};
   record.info.resource_limits.max_qps = 5;
-  ASSERT_TRUE(Catalog::CheckVectors(&record.info).ok());
+  record.info.columns = {
+      {"text", ColumnType::kText, true,
+       {.tokenizer = TextOptions::Tokenizer::kPrefix, .turkish = true,
+        .k1 = 0.1f, .stopwords_name = "english",
+        .stopwords = {"%41", "a,b", "\t"}}},
+      {"n", ColumnType::kBigNumber}};
+  record.info.ttl_seconds = 60;
+  ASSERT_TRUE(Catalog::Check(&record.info).ok());
   record.info.replication = {2, Consistency::kAll, Consistency::kOne};
   record.replicas = {"a", "b"};
   record.target = {"b", "c"};
@@ -260,6 +267,9 @@ TEST(ClusterWireTest, RecordsSurviveAndGarbageIsRefused) {
   ASSERT_TRUE(got.ok());
   EXPECT_TRUE(in.Done());
   EXPECT_EQ(got.value().info.vectors.size(), 2u);
+  EXPECT_EQ(got.value().info.columns, record.info.columns);
+  EXPECT_EQ(got.value().info.ttl_seconds, 60u);
+  EXPECT_EQ(KnownRecord(got.value()).wire, out.str());
   EXPECT_EQ(got.value().info.resource_limits.max_qps, 5u);
   EXPECT_EQ(got.value().info.replication.write, Consistency::kAll);
   EXPECT_EQ(got.value().info.replication.read, Consistency::kOne);
@@ -340,13 +350,13 @@ TEST_F(ClusterTest, NamedVectorsAndLimits) {
                   {.name = "b", .dimension = 1, .metric = Metric::kL2}};
   info.resource_limits.max_vectors = 5;
   ASSERT_TRUE(At(0).CreateCollection(info).ok());
-  const auto schema = At(1).Schema("c");
+  const auto schema = At(1).Shape("c");
   ASSERT_TRUE(schema.ok());
   for (int i = 0; i < 5; ++i) {
     Row row;
     row.id = std::to_string(i);
     ASSERT_TRUE(schema.value()
-                    ->Join({{"a", {static_cast<float>(i), 0}},
+                    ->vectors.Join({{"a", {static_cast<float>(i), 0}},
                             {"b", {static_cast<float>(-i)}}},
                            &row.vector)
                     .ok());
@@ -367,7 +377,7 @@ TEST_F(ClusterTest, NamedVectorsAndLimits) {
             StatusCode::kInvalidArgument);
   Row more;
   more.id = "more";
-  ASSERT_TRUE(schema.value()->Join({{"b", {1.0f}}}, &more.vector).ok());
+  ASSERT_TRUE(schema.value()->vectors.Join({{"b", {1.0f}}}, &more.vector).ok());
   more.timestamp = Now();
   EXPECT_EQ(At(0).Write("c", {more}, {}).code(),
             StatusCode::kResourceExhausted);
@@ -811,6 +821,131 @@ TEST_F(ClusterTest, StrangersAreRefused) {
   EXPECT_NE(ask("n2", "secret").find("belongs to node n1"), std::string::npos);
 }
 
+TEST_F(ClusterTest, ColumnsMatchesAndExpiry) {
+  StartAll(4);
+  const auto call = [&](int node, const std::string& method,
+                        const std::string& path, const std::string& body = "",
+                        const std::string& query = "") {
+    HttpRequest request;
+    request.method = method;
+    request.path = "/v1/collections/" + path;
+    request.query = query;
+    request.body = body;
+    request.request_id = "a request";
+    return ApiHandler(&At(node)).Handle(request);
+  };
+  const auto put = [&](int node, const std::string& path,
+                       const std::string& body, const std::string& query = "") {
+    const HttpResponse r = call(node, "PUT", path, body, query);
+    EXPECT_LT(r.status, 300) << path << body << r.body;
+  };
+  put(0, "c", R"({"columns":{"title":{"type":"string","search":true,
+      "stopwords":["a:b","ü"]},"price":"float","terms":"sparse"},
+      "replication_factor":3})");
+  put(1, "c/docs/one", R"({"columns":{"title":"red lamp","price":3,
+      "terms":{"indices":[1],"values":[1]}}})");
+  put(2, "c/docs/two", R"({"columns":{"title":"blue lamp","price":2}})");
+  const std::string info = call(3, "GET", "c").body;
+  for (int node = 0; node < 4; ++node) {
+    EXPECT_EQ(call(node, "GET", "c").body, info);
+    EXPECT_NE(call(node, "GET", "c/docs/one")
+                  .body.find(R"("columns":{"title":"red lamp","price":3,)"),
+              std::string::npos);
+    const std::string found =
+        call(node, "POST", "c/search",
+             R"({"match":{"column":"title","text":"lamp"},"columns":["price"],
+                 "refine":{"sort":"price"}})").body;
+    EXPECT_LT(found.find(R"("columns":{"price":2}})"),
+              found.find(R"("columns":{"price":3}})"))
+        << found;
+    EXPECT_NE(call(node, "POST", "c/search",
+                   R"({"match":{"column":"terms","sparse":{"indices":[1],
+                       "values":[2]}}})")
+                  .body.find(R"([{"id":"one","score":2}])"),
+              std::string::npos);
+  }
+
+  // A node that was away while a document came and expired must not bring the
+  // version before it back.
+  put(0, "c/docs/x", R"({"columns":{"title":"old"}})", "consistency=all");
+  const auto replicas = At(0).Describe("c").value().replicas;
+  const int away = replicas[0][1] - '1';
+  const int here = replicas[1][1] - '1';
+  StopNode(away);
+  put(here, "c/docs/x", R"({"columns":{"title":"new"},"ttl_seconds":1})");
+  EXPECT_EQ(call(here, "GET", "c/docs/x").status, 200);
+  ASSERT_TRUE(Eventually(
+      [&] { return call(here, "GET", "c/docs/x").status == 404; }, 5));
+  ASSERT_TRUE(At(here).Compact("c").ok());
+  StartNode(away);
+  ASSERT_TRUE(AllReady());
+  for (int node = 0; node < 4; ++node) {
+    EXPECT_EQ(call(node, "GET", "c/docs/x").status, 404);
+  }
+  EXPECT_TRUE(Eventually([&] {
+    return call(away, "GET", "c/docs/x", "", "consistency=one").status == 404;
+  }));
+
+  // The usual life time can change, on all nodes.
+  EXPECT_EQ(call(1, "PATCH", "c", R"({"ttl_seconds":1})").status, 200);
+  for (int node = 0; node < 4; ++node) {
+    put(node, "c/docs/t" + std::to_string(node), "{}");
+  }
+  std::this_thread::sleep_for(milliseconds(1100));
+  for (int node = 0; node < 4; ++node) {
+    EXPECT_EQ(call(node, "GET", "c/docs/t" + std::to_string(node)).status, 404);
+  }
+}
+
+TEST_F(ClusterTest, StopsQueriesOnAllNodes) {
+  StartAll(3);
+  CollectionInfo info;
+  info.name = "c";
+  info.columns = {{"body", ColumnType::kText, true, {}}};
+  ASSERT_TRUE(At(0).CreateCollection(info).ok());
+  std::vector<Row> rows(4000);
+  const Timestamp now = Now();
+  for (size_t i = 0; i < rows.size(); ++i) {
+    rows[i].id = std::to_string(i);
+    AppendField(0, "one two three four", &rows[i].fields);
+    rows[i].timestamp = now;
+  }
+  ASSERT_TRUE(At(0).Write("c", std::move(rows), {{}, now}).ok());
+  std::atomic<bool> done{false};
+  std::atomic<int> stopped{0};
+  std::vector<std::thread> clients;
+  for (int node = 0; node < 3; ++node) {
+    clients.emplace_back([&, node] {
+      const ApiHandler api(&At(node));
+      HttpRequest request;
+      request.method = "POST";
+      request.path = "/v1/collections/c/search";
+      request.body = R"({"top_k":1000,"match":{"column":"body","text":"one two"}})";
+      request.client = "svc";
+      while (!done) {
+        const int status = api.Handle(request).status;
+        EXPECT_TRUE(status == 200 || status == 499) << status;
+        if (status == 499) ++stopped;
+      }
+    });
+  }
+  // Seen from one node, stopped on every node.
+  std::set<std::string> nodes;
+  const bool found = Eventually([&] {
+    for (const QueryInfo& query : At(1).Queries("svc")) {
+      EXPECT_EQ(query.collection, "c");
+      nodes.insert(query.node);
+    }
+    EXPECT_TRUE(At(1).Queries("nobody").empty());
+    (void)At(1).StopQueries("", "svc");
+    return nodes.size() == 3 && stopped > 10;
+  });
+  done = true;
+  for (std::thread& client : clients) client.join();
+  EXPECT_TRUE(found) << nodes.size() << ' ' << stopped;
+  EXPECT_TRUE(At(0).Queries("").empty());
+}
+
 TEST_F(ClusterTest, HttpApi) {
   StartAll(3);
   const auto call = [&](int node, const std::string& method,
@@ -854,10 +989,11 @@ TEST_F(ClusterTest, HttpApi) {
   EXPECT_EQ(call(2, "GET", "/v1/collections/c/docs/x", "", "consistency=x")
                 .status,
             400);
+  // How a collection is replicated is decided once.
   EXPECT_EQ(call(1, "PATCH", "/v1/collections/c",
                  R"({"read_consistency":"quorum"})")
                 .status,
-            200);
+            400);
   EXPECT_NE(call(1, "POST", "/v1/collections/c/search",
                  R"({"vector":[1,2]})")
                 .body.find("\"id\":\"x\""),

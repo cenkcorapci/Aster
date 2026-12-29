@@ -47,10 +47,10 @@ ClusterCatalog::EntryPtr ClusterCatalog::GetEntry(
   EntryPtr& entry = entries_[name];
   if (entry == nullptr) {
     entry = std::make_shared<Entry>();
-    auto none = std::make_shared<Record>();
-    none->name = name;
-    none->info.name = name;
-    entry->known = std::move(none);
+    Record none;
+    none.name = name;
+    none.info.name = name;
+    entry->known = std::make_shared<KnownRecord>(std::move(none));
   }
   return entry;
 }
@@ -63,13 +63,13 @@ std::vector<ClusterCatalog::EntryPtr> ClusterCatalog::Entries() const {
   return out;
 }
 
-ClusterCatalog::RecordPtr ClusterCatalog::Known(const std::string& name) const {
+RecordPtr ClusterCatalog::Known(const std::string& name) const {
   std::lock_guard lock(mu_);
   const auto it = entries_.find(name);
   return it == entries_.end() ? nullptr : it->second->known;
 }
 
-Result<ClusterCatalog::RecordPtr> ClusterCatalog::Lookup(
+Result<RecordPtr> ClusterCatalog::Lookup(
     const std::string& name) const {
   {
     std::lock_guard lock(mu_);
@@ -208,7 +208,7 @@ Status ClusterCatalog::Learn(const Record& record) const {
       entry->synced.clear();
     }
     entry->copy = copy;
-    entry->known = std::make_shared<Record>(record);
+    entry->known = std::make_shared<KnownRecord>(record);
   }
   const Status st = Apply(*entry);
   Wake();
@@ -227,7 +227,7 @@ Status ClusterCatalog::Apply(Entry& entry) const {
   }
   const std::string& name = record->name;
   std::lock_guard one(apply_mu_);
-  const bool wanted = record->Has(self_) && record->info.dimension > 0;
+  const bool wanted = record->Has(self_) && record->info.configured();
   bool exists = local_->GetCollection(name).has_value();
   if (exists && (!wanted || copy.wipe)) {
     if (auto st = local_->DropCollection(name); !st.ok()) return st;
@@ -250,6 +250,7 @@ Status ClusterCatalog::Apply(Entry& entry) const {
         changes.hnsw_ef_search_default = info.hnsw_ef_search_default;
       }
 #endif
+      changes.ttl_seconds = info.ttl_seconds;
       if (info.ivf_probes > 0) changes.ivf_probes = info.ivf_probes;
       if (auto updated = local_->UpdateCollection(name, changes);
           !updated.ok()) {
@@ -324,7 +325,7 @@ Reply ClusterCatalog::Accept(std::string_view payload) const {
     }
     entry->promised = ballot;
     entry->accepted = ballot;
-    entry->value = std::make_shared<Record>(std::move(record).value());
+    entry->value = std::make_shared<KnownRecord>(std::move(record).value());
   }
   if (auto st = Save(); !st.ok()) return {st, false, {}};
   out.Bool(true);
@@ -332,7 +333,7 @@ Reply ClusterCatalog::Accept(std::string_view payload) const {
   return {Status::Ok(), false, out.Take()};
 }
 
-Result<ClusterCatalog::RecordPtr> ClusterCatalog::Propose(
+Result<RecordPtr> ClusterCatalog::Propose(
     const std::string& name, const Change& change) {
   {
     std::lock_guard lock(mu_);
@@ -512,7 +513,7 @@ Result<std::vector<std::string>> ClusterCatalog::Place(
 }
 
 Status ClusterCatalog::Rearrange(Record* record) const {
-  if (!record->exists() || record->moving() || record->info.dimension == 0) {
+  if (!record->exists() || record->moving() || !record->info.configured()) {
     return Status::Ok();
   }
   const std::vector<std::string>& now = record->replicas;
@@ -545,12 +546,25 @@ Status ClusterCatalog::Rearrange(Record* record) const {
   return Status::Ok();
 }
 
+Status ClusterCatalog::CheckLevel(const CollectionInfo& info) const {
+  if (info.columns.empty() && info.ttl_seconds == 0) return Status::Ok();
+  for (const auto& peer : peers_) {
+    if (peer->up() && peer->level() < 1) {
+      return Status::Unavailable(
+          "columns and ttl need Aster 1.9 on every node; node " + peer->id() +
+          " has an older release");
+    }
+  }
+  return Status::Ok();
+}
+
 Status ClusterCatalog::Create(const CollectionInfo& requested,
                               bool placeholder) {
   if (auto st = Catalog::ValidateName(requested.name); !st.ok()) return st;
   CollectionInfo info = requested;
   if (!placeholder) {
-    if (auto st = Catalog::CheckVectors(&info); !st.ok()) return st;
+    if (auto st = Catalog::Check(&info); !st.ok()) return st;
+    if (auto st = CheckLevel(info); !st.ok()) return st;
   }
   Replication& replication = info.replication;
   if (replication.factor == 0) {
@@ -578,7 +592,7 @@ Status ClusterCatalog::Create(const CollectionInfo& requested,
     const auto made = Propose(
         info.name, [&](const Record& current) -> Result<Record> {
           if (current.exists() &&
-              (placeholder || current.info.dimension > 0)) {
+              (placeholder || current.info.configured())) {
             return Status::InvalidArgument("collection already exists");
           }
           Record next;
@@ -615,11 +629,19 @@ Result<CollectionInfo> ClusterCatalog::UpdateCollection(
                                    std::to_string(*changes.replication_factor) +
                                    " needs as many nodes");
   }
+  if (changes.ttl_seconds.value_or(0) > kMaxTtlSeconds) {
+    return Status::InvalidArgument("ttl_seconds too large");
+  }
   if (auto found = Lookup(name); !found.ok()) return found.status();
+  if (changes.ttl_seconds) {
+    CollectionInfo info;
+    info.ttl_seconds = *changes.ttl_seconds;
+    if (auto st = CheckLevel(info); !st.ok()) return st;
+  }
   const auto updated =
       Propose(name, [&](const Record& current) -> Result<Record> {
         if (!current.exists()) return Status::NotFound("collection not found");
-        if (current.info.dimension == 0) {
+        if (!current.info.configured()) {
           return Status::Unavailable("collection not configured");
         }
         Record next = current;
@@ -664,16 +686,14 @@ Result<CollectionInfo> ClusterCatalog::Describe(const std::string& name) const {
   return record.value()->Info();
 }
 
-Result<std::shared_ptr<const VectorSchema>> ClusterCatalog::Schema(
+Result<std::shared_ptr<const CollectionShape>> ClusterCatalog::Shape(
     const std::string& collection) const {
   const auto record = Lookup(collection);
   if (!record.ok()) return record.status();
-  if (record.value()->info.dimension == 0) {
+  if (record.value()->shape == nullptr) {
     return Status::Unavailable("collection not configured");
   }
-  auto schema = Catalog::SchemaFor(record.value()->info);
-  if (!schema.ok()) return schema.status();
-  return std::make_shared<const VectorSchema>(std::move(schema).value());
+  return record.value()->shape;
 }
 
 // ---------------------------------------------------------------------------
@@ -717,17 +737,18 @@ Status ClusterCatalog::Load() {
     // made stay, with this node as their only replica for now.
     std::lock_guard lock(mu_);
     for (const CollectionInfo& info : collections) {
-      if (info.dimension == 0) continue;
-      auto record = std::make_shared<Record>();
-      record->name = info.name;
-      record->seq = record->incarnation = record->stage = 1;
-      record->change = RandomBits();
-      record->info = info;
-      record->info.replication = {
+      if (!info.configured()) continue;
+      Record first;
+      first.name = info.name;
+      first.seq = first.incarnation = first.stage = 1;
+      first.change = RandomBits();
+      first.info = info;
+      first.info.replication = {
           std::min<uint32_t>(options_.replication_factor,
                              static_cast<uint32_t>(node_ids_.size())),
           options_.write_consistency, options_.read_consistency};
-      record->replicas = {self_};
+      first.replicas = {self_};
+      const auto record = std::make_shared<KnownRecord>(std::move(first));
       auto entry = std::make_shared<Entry>();
       entry->known = record;
       entry->value = record;
@@ -771,15 +792,15 @@ Status ClusterCatalog::Load() {
     if (in.Bool()) {
       auto value = DecodeRecord(&in);
       if (!value.ok()) return bad;
-      entry->value = std::make_shared<Record>(std::move(value).value());
+      entry->value = std::make_shared<KnownRecord>(std::move(value).value());
     }
     const Record& record = known.value();
-    if (record.Has(self_) && record.info.dimension > 0 &&
+    if (record.Has(self_) && record.info.configured() &&
         entry->copy.applied && !local_->GetCollection(record.name)) {
       // Somebody deleted the files.
       entry->copy = {};
     }
-    entry->known = std::make_shared<Record>(record);
+    entry->known = std::make_shared<KnownRecord>(record);
     entries_[record.name] = std::move(entry);
   }
   return in.Done() ? Status::Ok() : bad;
@@ -828,11 +849,11 @@ bool ClusterCatalog::TryJoin() {
         ballot->round = in.U64();
         ballot->node = in.String();
       }
-      std::shared_ptr<Record> value;
+      RecordPtr value;
       if (in.Bool()) {
         auto decoded = DecodeRecord(&in);
         if (!decoded.ok()) return false;
-        value = std::make_shared<Record>(std::move(decoded).value());
+        value = std::make_shared<KnownRecord>(std::move(decoded).value());
       }
       const EntryPtr entry = GetEntry(known.value().name);
       bool conflict = false;

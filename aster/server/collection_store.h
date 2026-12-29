@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -10,6 +11,9 @@
 #include "aster/core/status.h"
 #include "aster/core/types.h"
 #include "aster/db/db.h"
+#include "aster/db/vector_schema.h"
+#include "aster/index/column.h"
+#include "aster/server/queries.h"
 
 namespace aster {
 
@@ -41,7 +45,7 @@ struct Replication {
 
 struct CollectionInfo {
   std::string name;
-  // 0 = not configured yet. With named vectors: all of theirs together.
+  // With named vectors: all of theirs together. 0 = rows have no vectors.
   uint32_t dimension = 0;
   Metric metric = Metric::kCosine;
   VectorEncoding encoding = VectorEncoding::kFloat32;
@@ -51,6 +55,9 @@ struct CollectionInfo {
   // Not empty: documents have these named vectors, and metric, encoding and
   // index above do not count.
   std::vector<VectorInfo> vectors;
+  std::vector<ColumnInfo> columns;  // docs/columns.md
+  // For how long documents live that do not say; 0 = forever.
+  uint64_t ttl_seconds = 0;
   StorageMode storage_mode = StorageMode::kHot;
   ResourceLimits resource_limits{};
   Replication replication{};
@@ -64,7 +71,27 @@ struct CollectionInfo {
   uint32_t hnsw_ef_construction = 0;
   uint32_t hnsw_ef_search_default = 0;
 #endif
+
+  // False between the two steps of creating a collection.
+  bool configured() const { return dimension > 0 || !columns.empty(); }
 };
+
+// What requests need to know about a collection.
+struct CollectionShape {
+  VectorSchema vectors;
+  ColumnSchema columns;
+  uint64_t ttl_seconds = 0;
+};
+
+// The longest ttl: 100 years.
+inline constexpr uint64_t kMaxTtlSeconds = uint64_t{100} * 366 * 86400;
+// Row::expires_at of a document written at `now` that lives for `ttl_seconds`,
+// or for as long as is usual in its collection. A ttl of 0 is forever.
+inline Timestamp ExpiryOf(const CollectionShape& shape,
+                          std::optional<uint64_t> ttl_seconds, Timestamp now) {
+  const uint64_t ttl = ttl_seconds.value_or(shape.ttl_seconds);
+  return ttl == 0 ? 0 : now + std::min(ttl, kMaxTtlSeconds) * 1'000'000;
+}
 
 // Settings that can change while a collection is in use. Unset fields keep
 // their value.
@@ -78,6 +105,7 @@ struct CollectionChanges {
   std::optional<uint32_t> hnsw_ef_search_default;
 #endif
   std::optional<uint32_t> ivf_probes;
+  std::optional<uint64_t> ttl_seconds;  // of documents written from then on
   // Clusters only.
   std::optional<uint32_t> replication_factor;
   std::optional<Consistency> write_consistency;
@@ -175,8 +203,8 @@ class CollectionStore {
   // Writes out everything that this server has in memory. Counts collections.
   virtual Status FlushAll(size_t* flushed) = 0;
 
-  // What the vectors of a collection are. Do not hold on to it.
-  virtual Result<std::shared_ptr<const VectorSchema>> Schema(
+  // What the documents of a collection look like.
+  virtual Result<std::shared_ptr<const CollectionShape>> Shape(
       const std::string& collection) const = 0;
   // Of this server alone.
   virtual UsageStats Usage() const = 0;
@@ -188,6 +216,17 @@ class CollectionStore {
   virtual bool Ready() const { return true; }
   // nullopt when this is not a node of a cluster.
   virtual std::optional<ClusterState> Cluster() const { return std::nullopt; }
+
+  // The requests that this server answers right now.
+  virtual QueryRegistry& queries() const = 0;
+  // Those of the whole cluster; see QueryRegistry::List() and Stop().
+  virtual std::vector<QueryInfo> Queries(const std::string& client) const {
+    return queries().List(client);
+  }
+  virtual size_t StopQueries(const std::string& id,
+                             const std::string& client) const {
+    return queries().Stop(id, client);
+  }
 };
 
 }  // namespace aster

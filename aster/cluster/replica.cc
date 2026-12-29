@@ -77,6 +77,7 @@ Reply ClusterCatalog::Handle(uint8_t op, std::string_view payload) const {
       out.Bool(joined_);
       out.Bool(ready);
       out.U64(RecordsDigestLocked());
+      out.U32(kLevel);
       return Answered(out);
     }
     case kRecords:
@@ -91,12 +92,50 @@ Reply ClusterCatalog::Handle(uint8_t op, std::string_view payload) const {
       if (!record.ok() || !in.Done()) return Malformed();
       return Refuse(Learn(record.value()));
     }
+    case kQueries: {
+      Reader in(payload);
+      const std::string client = in.String();
+      if (!in.Done()) return Malformed();
+      const std::vector<QueryInfo> list = queries_.List(client);
+      Writer out;
+      out.U32(static_cast<uint32_t>(list.size()));
+      for (const QueryInfo& query : list) {
+        out.Bytes(query.id);
+        out.Bytes(query.client);
+        out.Bytes(query.collection);
+        out.Bytes(query.operation);
+        out.U64(query.running_ms);
+      }
+      return Answered(out);
+    }
+    case kStop: {
+      Reader in(payload);
+      const std::string id = in.String();
+      const std::string client = in.String();
+      if (!in.Done()) return Malformed();
+      Writer out;
+      out.U64(queries_.Stop(id, client));
+      return Answered(out);
+    }
     default:
       return HandleCopy(op, Reader(payload));
   }
 }
 
-bool ClusterCatalog::Admit(const Record& record, Hold* hold,
+RecordPtr ClusterCatalog::TakeRecord(Reader* in) const {
+  // Nearly always it is the one that this node knows, byte for byte.
+  if (const RecordPtr known = Known(Reader(in->rest()).String());
+      known != nullptr && in->rest().starts_with(known->wire)) {
+    in->Skip(known->wire.size());
+    return known;
+  }
+  auto record = DecodeRecord(in);
+  return record.ok()
+             ? std::make_shared<KnownRecord>(std::move(record).value())
+             : nullptr;
+}
+
+bool ClusterCatalog::Admit(const KnownRecord& record, Hold* hold,
                            Reply* reply) const {
   {
     std::lock_guard lock(mu_);
@@ -124,7 +163,7 @@ bool ClusterCatalog::Admit(const Record& record, Hold* hold,
     return false;
   }
   if (!hold->record->Has(self_) || !hold->copy.applied ||
-      hold->record->info.dimension == 0) {
+      !hold->record->info.configured()) {
     *reply = Refuse(Status::Unavailable("node " + self_ +
                                         " does not have the collection yet"));
     return false;
@@ -146,7 +185,9 @@ Reply ClusterCatalog::ApplyRows(Hold& hold, Db& db, Reader& in,
       timed.push_back(row.id);
       stamps.push_back(StampOf(row));
     }
-    if (row.tombstone &&
+    // Those that expire become deletes, on each node at its own time
+    // (tla/AsterTombstones.tla).
+    if ((row.tombstone || row.expires_at != 0) &&
         row.timestamp / 1000 + options_.tombstone_margin_ms <= WallMs()) {
       old_deletes.push_back(row.id);
       delete_stamps.push_back(StampOf(row));
@@ -181,11 +222,11 @@ Reply ClusterCatalog::ApplyRows(Hold& hold, Db& db, Reader& in,
 }
 
 Reply ClusterCatalog::HandleCopy(uint8_t op, Reader in) const {
-  const auto record = DecodeRecord(&in);
-  if (!record.ok()) return Malformed();
+  const RecordPtr record = TakeRecord(&in);
+  if (record == nullptr) return Malformed();
   Hold hold;
   Reply reply;
-  if (!Admit(record.value(), &hold, &reply)) return reply;
+  if (!Admit(*record, &hold, &reply)) return reply;
   const std::string& name = hold.record->name;
   if (op == kFlush || op == kCompact) {
     // These take long, and must not keep others from changing the record.
@@ -223,8 +264,12 @@ Reply ClusterCatalog::HandleCopy(uint8_t op, Reader in) const {
       return Answered(out);
     }
     case kSearch: {
-      const SearchRequest request = DecodeSearch(&in);
+      SearchRequest request = DecodeSearch(&in);
       if (!in.Done()) return Malformed();
+      const QueryRegistry::Running running = queries_.Begin(
+          {request.query_id, request.client, name, "search", 0, {}},
+          /*can_stop=*/true, /*part=*/true);
+      request.cancel = running.cancel();
       const auto hits = db.TrySearch(request);
       if (!hits.ok()) return Refuse(hits.status());
       out.Bool(hold.copy.complete);
@@ -291,7 +336,7 @@ Reply ClusterCatalog::HandleCopy(uint8_t op, Reader in) const {
         Row row = db.GetRaw(id);
         if (row.id.empty()) continue;  // there is none
         bytes += row.vector.size() * sizeof(float) + row.metadata.size() +
-                 row.id.size() + 64;
+                 row.fields.size() + row.id.size() + 64;
         rows.push_back(std::move(row));
       }
       out.U32(looked_at);

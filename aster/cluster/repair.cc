@@ -273,6 +273,7 @@ void ClusterCatalog::Heartbeat(Peer& peer) {
   const bool joined = in.Bool();
   const bool ready = in.Bool();
   const uint64_t digest = in.U64();
+  if (reply.ok()) peer.set_level(in.More() ? in.U32() : 0);
   bool was_up = false;
   bool behind = false;
   Writer payload;
@@ -357,7 +358,7 @@ bool ClusterCatalog::MaintainCollection(const EntryPtr& entry) {
     if (!Apply(*entry).ok()) return false;  // tries again after a pause
     look();
   }
-  if (!record->Has(self_) || record->info.dimension == 0) return false;
+  if (!record->Has(self_) || !record->info.configured()) return false;
   const auto up = [&](const std::string& node) {
     if (node == self_) return true;
     const Peer* const peer = FindPeer(node);
@@ -658,7 +659,8 @@ Status ClusterCatalog::Sync(const EntryPtr& entry, const RecordPtr& record,
                  ++i) {
               Row row = db.GetRaw(give[i]);
               if (row.id.empty()) continue;
-              bytes += row.vector.size() * sizeof(float) + row.metadata.size();
+              bytes += row.vector.size() * sizeof(float) + row.metadata.size() +
+                       row.fields.size();
               some.push_back(std::move(row));
             }
             return Status::Ok();

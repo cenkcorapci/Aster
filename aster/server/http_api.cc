@@ -18,6 +18,7 @@
 #include <exception>
 #include <limits>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <string_view>
 #include <system_error>
@@ -25,6 +26,8 @@
 #include <vector>
 
 #include "aster/metrics/metrics.h"
+#include "aster/query/refine.h"
+#include "aster/server/column_json.h"
 #include "aster/server/json.h"
 
 namespace aster {
@@ -101,6 +104,9 @@ HttpResponse FromStatus(const Status& st) {
     case StatusCode::kUnavailable:
       code = 503;
       break;
+    case StatusCode::kCancelled:
+      code = 499;
+      break;
     default:
       code = 500;
       break;
@@ -121,6 +127,14 @@ std::string QueryParam(const std::string& query, const char* key) {
   return {};
 }
 
+std::string NewQueryId() {
+  static const uint64_t start = std::random_device{}();
+  static std::atomic<uint64_t> next{0};
+  std::ostringstream id;
+  id << "q-" << std::hex << start << '-' << ++next;
+  return id.str();
+}
+
 Timestamp NowMicros() {
   return static_cast<Timestamp>(
       std::chrono::duration_cast<std::chrono::microseconds>(
@@ -139,31 +153,33 @@ bool ParseNamedVectors(const json::Object& vectors, NamedVectors* out) {
   return !out->empty();
 }
 
-// Finds out what a collection's vectors are, once and only if needed.
-class SchemaOf {
+// Finds out what a collection's documents look like, once.
+class ShapeOf {
  public:
-  SchemaOf(const CollectionStore* catalog, const std::string& collection)
+  ShapeOf(const CollectionStore* catalog, const std::string& collection)
       : catalog_(catalog), collection_(collection) {}
-  Status Get(const VectorSchema** out) {
-    if (schema_ == nullptr) {
-      auto schema = catalog_->Schema(collection_);
-      if (!schema.ok()) return schema.status();
-      schema_ = std::move(schema).value();
+  Status Get(const CollectionShape** out) {
+    if (shape_ == nullptr) {
+      auto shape = catalog_->Shape(collection_);
+      if (!shape.ok()) return shape.status();
+      shape_ = std::move(shape).value();
     }
-    *out = schema_.get();
+    *out = shape_.get();
     return Status::Ok();
   }
 
  private:
   const CollectionStore* catalog_;
   const std::string& collection_;
-  std::shared_ptr<const VectorSchema> schema_;
+  std::shared_ptr<const CollectionShape> shape_;
 };
 
-// Reads vector or vectors, tags, metadata and timestamp (default: `now`) of a
-// document.
-Status ParseDocument(const json::Object& doc, Timestamp now, SchemaOf& schema,
+// Reads everything but the id of a document. `now`: its timestamp if it has
+// none.
+Status ParseDocument(const json::Object& doc, Timestamp now, ShapeOf& shape,
                      Row* row) {
+  const CollectionShape* known = nullptr;
+  if (auto st = shape.Get(&known); !st.ok()) return st;
   if (doc.Has("vectors")) {
     if (doc.Has("vector")) {
       return Status::InvalidArgument("give either vector or vectors");
@@ -174,14 +190,37 @@ Status ParseDocument(const json::Object& doc, Timestamp now, SchemaOf& schema,
       return Status::InvalidArgument(
           "vectors must be an object of number arrays");
     }
-    const VectorSchema* known = nullptr;
-    if (auto st = schema.Get(&known); !st.ok()) return st;
-    if (auto st = known->Join(vectors, &row->vector); !st.ok()) return st;
-  } else {
+    if (auto st = known->vectors.Join(vectors, &row->vector); !st.ok()) {
+      return st;
+    }
+  } else if (doc.Has("vector")) {
     auto vector = doc.GetFloatArray("vector");
-    if (!vector) return Status::InvalidArgument("vector required");
+    if (!vector) {
+      return Status::InvalidArgument("vector must be an array of numbers");
+    }
     row->vector = std::move(*vector);
+  } else if (known->columns.empty() ||
+             (!known->vectors.named() && !known->vectors.none())) {
+    return Status::InvalidArgument("vector required");
   }
+  if (doc.Has("columns")) {
+    const auto columns = doc.GetObject("columns");
+    if (!columns) return Status::InvalidArgument("columns must be an object");
+    auto fields = ParseFields(*columns, known->columns);
+    if (!fields.ok()) return fields.status();
+    row->fields = std::move(fields).value();
+  }
+  std::optional<uint64_t> ttl;
+  if (doc.Has("ttl_seconds")) {
+    const auto seconds = doc.GetInt("ttl_seconds");
+    if (!seconds || *seconds < 0 ||
+        static_cast<uint64_t>(*seconds) > kMaxTtlSeconds) {
+      return Status::InvalidArgument(
+          "ttl_seconds must be a whole number, 0 for a document that stays");
+    }
+    ttl = static_cast<uint64_t>(*seconds);
+  }
+  row->expires_at = ExpiryOf(*known, ttl, now);
   if (doc.Has("tags")) {
     const auto tags = doc.GetStringArray("tags");
     if (!tags) return Status::InvalidArgument("tags must be strings");
@@ -269,6 +308,10 @@ std::optional<HttpResponse> ParseChanges(const json::Object& body,
                    &changes->ivf_probes)) {
     return BadSetting("ivf_probes", 1, kMaxIvfLists);
   }
+  constexpr int64_t kMaxTtl = static_cast<int64_t>(kMaxTtlSeconds);
+  if (!ReadSetting(body, "ttl_seconds", 0, kMaxTtl, &changes->ttl_seconds)) {
+    return BadSetting("ttl_seconds", 0, kMaxTtl);
+  }
   if (!ReadSetting(body, "replication_factor", 1, kMaxReplicas,
                    &changes->replication_factor)) {
     return BadSetting("replication_factor", 1, kMaxReplicas);
@@ -284,7 +327,7 @@ std::optional<HttpResponse> ParseChanges(const json::Object& body,
     }
     *level = parsed.value();
   }
-  bool found = changes->replication_factor || changes->write_consistency ||
+  bool found = changes->ttl_seconds || changes->replication_factor || changes->write_consistency ||
                changes->read_consistency || changes->max_vectors || changes->memory_budget_bytes ||
                changes->max_qps || changes->storage_quota_bytes ||
                changes->isolation || changes->ivf_probes;
@@ -382,7 +425,9 @@ std::string DescribeCollection(const CollectionInfo& info) {
     if (probes > 0) os << ",\"ivf_probes\":" << probes;
   };
   const HnswParams defaults;
-  if (info.vectors.empty()) {
+  if (info.vectors.empty() && info.dimension == 0) {
+    // Only columns.
+  } else if (info.vectors.empty()) {
     os << ',';
     DescribeVector(os, info.metric, info.encoding, info.index);
   } else {
@@ -412,7 +457,7 @@ std::string DescribeCollection(const CollectionInfo& info) {
     os << '}';
   }
   os << ",\"storage_mode\":\"" << Lower(ToString(info.storage_mode)) << "\"";
-  if (info.vectors.empty()) {
+  if (info.vectors.empty() && info.dimension > 0) {
     os << ",\"hnsw_m\":" << or_default(info.hnsw_m, defaults.m)
        << ",\"hnsw_ef_construction\":"
        << or_default(info.hnsw_ef_construction, defaults.ef_construction)
@@ -424,6 +469,12 @@ std::string DescribeCollection(const CollectionInfo& info) {
     }
     ivf(info.ivf_lists, info.ivf_probes);
   }
+  if (!info.columns.empty()) {
+    std::string columns;
+    AppendColumns(info.columns, &columns);
+    os << ",\"columns\":" << columns;
+  }
+  os << ",\"ttl_seconds\":" << info.ttl_seconds;
   os << ",\"max_vectors\":" << limits.max_vectors
      << ",\"memory_budget_bytes\":" << limits.memory_budget_bytes
      << ",\"max_qps\":" << limits.max_qps
@@ -479,9 +530,23 @@ Status ParseSearch(const json::Object& body, SearchRequest* out) {
     out->tags.insert(tags->begin(), tags->end());
   }
 
-  if (int{body.Has("vector")} + int{body.Has("vectors")} +
-          int{body.Has("like")} != 1) {
-    return bad("vector required (or vectors, or like; only one of them)");
+  if (body.Has("match")) {
+    if (auto st = ParseMatch(body.Raw("match"), &out->match); !st.ok()) {
+      return st;
+    }
+  }
+  if (body.Has("weight")) {
+    const auto weight = body.GetNumber("weight");
+    if (!weight || *weight < 0 || *weight > 1e6) {
+      return bad("weight must be a number from 0 to 1000000");
+    }
+    out->weight = static_cast<float>(*weight);
+  }
+  const int given = int{body.Has("vector")} + int{body.Has("vectors")} +
+                    int{body.Has("like")};
+  if (given > 1 || (given == 0 && out->match.empty())) {
+    return bad(
+        "vector required (or vectors, or like; only one of them), or match");
   }
   if (body.Has("vector")) {
     auto vector = body.GetFloatArray("vector");
@@ -496,7 +561,7 @@ Status ParseSearch(const json::Object& body, SearchRequest* out) {
     for (auto& [name, vector] : vectors) {
       out->fields.push_back({name, std::move(vector), 1.0f});
     }
-  } else {
+  } else if (body.Has("like")) {
     auto id = body.GetString("like");
     if (!id || !ValidDocId(*id)) return bad("like must be a document id");
     out->like = std::move(*id);
@@ -544,6 +609,139 @@ Status ParseSearch(const json::Object& body, SearchRequest* out) {
     out->fusion = fusion == "rank" ? Fusion::kRank : Fusion::kScore;
   }
   return Status::Ok();
+}
+
+// Reads "columns" of a search: names, or "*" for all of them.
+Status ParseReturned(const json::Object& body, const ColumnSchema& schema,
+                     std::vector<size_t>* out) {
+  if (!body.Has("columns")) return Status::Ok();
+  const auto names = body.GetStringArray("columns");
+  if (!names) return Status::InvalidArgument("columns must be names of columns");
+  for (const std::string& name : *names) {
+    if (name == "*") {
+      for (size_t i = 0; i < schema.columns().size(); ++i) out->push_back(i);
+      continue;
+    }
+    const size_t column = schema.IndexOf(name);
+    if (column == ColumnSchema::kNone) {
+      return Status::InvalidArgument("unknown column: " + name);
+    }
+    out->push_back(column);
+  }
+  std::sort(out->begin(), out->end());
+  out->erase(std::unique(out->begin(), out->end()), out->end());
+  return Status::Ok();
+}
+
+// Searches for as many candidates as it takes to fill the result.
+Result<RefinedHits> Search(const CollectionStore& store,
+                           const std::string& collection, SearchRequest search,
+                           const Refinement& refinement,
+                           const CollectionShape* shape,
+                           std::optional<Consistency> consistency) {
+  RefinedHits out;
+  if (!refinement.active()) {
+    auto hits = store.Find(collection, search, consistency);
+    if (!hits.ok()) return hits.status();
+    out.hits = std::move(hits).value();
+    return out;
+  }
+  const uint32_t limit = search.top_k;
+  const uint32_t offset = search.offset;
+  constexpr uint64_t kMinCandidates = 100;
+  // A group takes a few rows to show up.
+  const uint64_t wanted = uint64_t{limit} + offset;
+  uint64_t candidates =
+      refinement.candidates > 0
+          ? refinement.candidates
+          : std::clamp<uint64_t>(wanted * refinement.group_size * 4,
+                                 kMinCandidates, kMaxCandidates);
+  search.offset = 0;
+  for (;;) {
+    search.top_k = static_cast<uint32_t>(candidates);
+    auto hits = store.Find(collection, search, consistency);
+    if (!hits.ok()) return hits.status();
+    const bool more = hits.value().size() >= candidates;
+    out = Refine(refinement, shape->columns, std::move(hits).value(), offset,
+                 limit);
+    if (out.full || !more || refinement.candidates > 0 ||
+        candidates == kMaxCandidates) {
+      return out;
+    }
+    candidates = std::min<uint64_t>(candidates * 4, kMaxCandidates);
+  }
+}
+
+void AppendHits(const RefinedHits& found, const Refinement& refinement,
+                const CollectionShape* shape,
+                const std::vector<size_t>& returned, std::string* out) {
+  *out += "{\"hits\":[";
+  std::string fields;
+  for (const SearchHit& hit : found.hits) {
+    if (out->back() == '}') *out += ',';
+    *out += "{\"id\":\"" + json::Escape(hit.id) + "\",\"score\":";
+    json::AppendFloat(out, hit.score + 0.0f);  // no "-0"
+    if (!hit.field_scores.empty()) {
+      *out += ",\"scores\":{";
+      for (const FieldScore& field : hit.field_scores) {
+        if (out->back() != '{') *out += ',';
+        *out += '"' + json::Escape(field.field) + "\":";
+        json::AppendFloat(out, field.score + 0.0f);
+      }
+      *out += '}';
+    }
+    if (!returned.empty()) {
+      fields.clear();
+      FieldReader reader(hit.fields);
+      size_t column;
+      std::string_view value;
+      while (reader.Next(&column, &value)) {
+        if (std::binary_search(returned.begin(), returned.end(), column)) {
+          AppendField(column, value, &fields);
+        }
+      }
+      *out += ",\"columns\":";
+      AppendFields(fields, shape->columns, out);
+    }
+    *out += '}';
+  }
+  *out += ']';
+  if (refinement.group_by || !refinement.aggregates.empty()) {
+    *out += ",\"groups\":[";
+    for (const HitGroup& group : found.groups) {
+      if (out->back() == '}') *out += ',';
+      *out += '{';
+      if (refinement.group_by) {
+        *out += "\"value\":";
+        if (group.value) {
+          AppendValue(shape->columns.columns()[*refinement.group_by].type,
+                      *group.value, out);
+        } else {
+          *out += "null";
+        }
+        *out += ',';
+      }
+      *out += "\"hits\":" + std::to_string(group.hits) +
+              ",\"count\":" + std::to_string(group.count);
+      if (!group.aggregates.empty()) {
+        *out += ",\"aggregates\":{";
+        for (size_t i = 0; i < group.aggregates.size(); ++i) {
+          if (i > 0) *out += ',';
+          *out += '"' + json::Escape(refinement.aggregates[i].name) + "\":";
+          const HitGroup::Number& number = group.aggregates[i];
+          if (number.value) {
+            AppendValue(number.type, *number.value, out);
+          } else {
+            *out += "null";
+          }
+        }
+        *out += '}';
+      }
+      *out += '}';
+    }
+    *out += ']';
+  }
+  *out += '}';
 }
 
 // Decodes %XX escapes (invalid escapes are kept verbatim). '+' is left as-is
@@ -687,6 +885,9 @@ int ParseHead(std::string_view text, RequestHead* head) {
     } else if (key == "x-api-key") {
       if (val.size() > 512) return 400;
       req.api_key = val;
+    } else if (key == "x-aster-client" || key == "x-request-id") {
+      if (val.size() > 256 || !json::IsUtf8(val)) return 400;
+      (key == "x-request-id" ? req.request_id : req.client) = val;
     } else if (key == "authorization" && val.starts_with("Bearer ")) {
       if (val.size() > 512 + 7) return 400;
       req.api_key = val.substr(7);
@@ -707,6 +908,7 @@ const char* ReasonPhrase(int status) {
     case 411: return "Length Required";
     case 413: return "Content Too Large";
     case 429: return "Too Many Requests";
+    case 499: return "Query Stopped";
     case 503: return "Service Unavailable";
     default: return "Error";
   }
@@ -843,6 +1045,42 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
     return JsonStatus(405, "method not allowed");
   }
 
+  // /v1/queries, /v1/queries/{id}
+  if ((parts.size() == 2 || parts.size() == 3) && parts[0] == "v1" &&
+      parts[1] == "queries") {
+    const std::string client = PercentDecode(QueryParam(req.query, "client"));
+    if (req.method == "GET" && parts.size() == 2) {
+      std::string out = "{\"queries\":[";
+      for (const QueryInfo& query : catalog_->Queries(client)) {
+        if (out.back() == '}') out += ',';
+        out += "{\"id\":\"" + json::Escape(query.id) + "\",\"client\":\"" +
+               json::Escape(query.client) + "\",\"collection\":\"" +
+               json::Escape(query.collection) + "\",\"operation\":\"" +
+               json::Escape(query.operation) +
+               "\",\"running_ms\":" + std::to_string(query.running_ms);
+        if (!query.node.empty()) {
+          out += ",\"node\":\"" + json::Escape(query.node) + '"';
+        }
+        out += '}';
+      }
+      return {200, "application/json", out + "]}"};
+    }
+    if (req.method == "DELETE") {
+      const std::string id = parts.size() == 3 ? parts[2] : std::string();
+      if (id.empty() && client.empty()) {
+        return JsonStatus(400, "tell which queries: /v1/queries/{id}, or "
+                               "/v1/queries?client=...");
+      }
+      const size_t stopped = catalog_->StopQueries(id, client);
+      if (!id.empty() && stopped == 0) {
+        return JsonStatus(404, "no such query, or it cannot be stopped");
+      }
+      return {200, "application/json",
+              "{\"stopped\":" + std::to_string(stopped) + "}"};
+    }
+    return JsonStatus(405, "method not allowed");
+  }
+
   // /v1/collections/{name}
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "collections") {
     const std::string& name = parts[2];
@@ -854,7 +1092,8 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
     if (req.method == "PATCH") {
       const json::Object body(req.body);
       for (const char* key :
-           {"dimension", "metric", "encoding", "index", "vectors",
+           {"dimension", "metric", "encoding", "index", "vectors", "columns",
+            "replication_factor", "write_consistency", "read_consistency",
             "storage_mode", "hnsw_m", "hnsw_ef_construction", "ivf_lists"}) {
         if (body.Has(key)) {
           return JsonStatus(400, std::string(key) +
@@ -898,13 +1137,22 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
           }
           info.vectors.push_back(std::move(vector));
         }
-      } else {
+      } else if (body.Has("dimension") || !body.Has("columns")) {
         VectorInfo vector;
         if (auto error = ParseVectorInfo(body, &vector)) return *error;
         info.dimension = vector.dimension;
         info.metric = vector.metric;
         info.encoding = vector.encoding;
         info.index = vector.index;
+      }
+      if (body.Has("columns")) {
+        const auto columns = body.GetObject("columns");
+        if (!columns || columns->members().empty()) {
+          return JsonStatus(400, "columns must be an object of columns");
+        }
+        auto parsed = ParseColumns(*columns);
+        if (!parsed.ok()) return FromStatus(parsed.status());
+        info.columns = std::move(parsed).value();
       }
       if (body.Has("storage_mode")) {
         const std::string mode = body.GetString("storage_mode").value_or("");
@@ -964,6 +1212,14 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
     return JsonStatus(405, "method not allowed");
   }
 
+  const auto running = [&](const std::string& collection, const char* what,
+                           bool can_stop = false) {
+    return catalog_->queries().Begin(
+        {request.request_id.empty() ? NewQueryId() : request.request_id,
+         request.client, collection, what, 0, {}},
+        can_stop);
+  };
+
   // For this request only; else the collection's setting counts.
   std::optional<Consistency> consistency;
   if (const std::string level = QueryParam(req.query, "consistency");
@@ -1007,7 +1263,7 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
       std::vector<Row> rows;
       rows.reserve(docs->size());
       std::unordered_set<std::string> ids;
-      SchemaOf schema(catalog_, name);
+      ShapeOf shape(catalog_, name);
       for (size_t i = 0; i < docs->size(); ++i) {
         const auto fail = [i](const std::string& what) {
           return JsonStatus(400, "docs[" + std::to_string(i) + "]: " + what);
@@ -1017,13 +1273,14 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
         if (auto id = doc.GetString("id")) row.id = std::move(*id);
         if (!ValidDocId(row.id)) return fail("invalid document id");
         if (!ids.insert(row.id).second) return fail("duplicate document id");
-        if (auto st = ParseDocument(doc, now, schema, &row); !st.ok()) {
+        if (auto st = ParseDocument(doc, now, shape, &row); !st.ok()) {
           return st.code() == StatusCode::kInvalidArgument ? fail(st.message())
                                                            : FromStatus(st);
         }
         rows.push_back(std::move(row));
       }
       const size_t n = rows.size();
+      const auto query = running(name, "upsert");
       const auto t0 = std::chrono::steady_clock::now();
       const auto st = catalog_->Write(name, std::move(rows), {consistency, now});
       const auto ms = std::chrono::duration<double, std::milli>(
@@ -1036,6 +1293,7 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
               "{\"status\":\"ok\",\"upserted\":" + std::to_string(n) + "}"};
     }
     if (action == "flush" && req.method == "POST") {
+      const auto query = running(name, "flush");
       const auto t0 = std::chrono::steady_clock::now();
       CatalogFlushStats flush_stats;
       auto st = catalog_->Flush(name, &flush_stats);
@@ -1053,17 +1311,52 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
       return {200, "application/json", os.str()};
     }
     if (action == "compact" && req.method == "POST") {
+      const auto query = running(name, "compact");
       auto st = catalog_->Compact(name);
       if (!st.ok()) return FromStatus(st);
       return {200, "application/json", "{\"status\":\"compacted\"}"};
     }
     if (action == "search" && req.method == "POST") {
       SearchRequest search;
-      if (auto st = ParseSearch(json::Object(req.body), &search); !st.ok()) {
+      const json::Object body(req.body);
+      if (auto st = ParseSearch(body, &search); !st.ok()) {
         return FromStatus(st);
       }
+      std::shared_ptr<const CollectionShape> shape;
+      Refinement refinement;
+      std::vector<size_t> returned;  // columns
+      if (body.Has("columns") || body.Has("refine")) {
+        auto got = catalog_->Shape(name);
+        if (!got.ok()) return FromStatus(got.status());
+        shape = std::move(got).value();
+        const ColumnSchema& schema = shape->columns;
+        if (body.Has("refine")) {
+          const auto refine = body.GetObject("refine");
+          if (!refine) return JsonStatus(400, "refine must be an object");
+          if (auto st = ParseRefinement(*refine, schema, &refinement);
+              !st.ok()) {
+            return FromStatus(st);
+          }
+        }
+        if (auto st = ParseReturned(body, schema, &returned); !st.ok()) {
+          return FromStatus(st);
+        }
+        std::vector<size_t> needed = refinement.Columns();
+        needed.insert(needed.end(), returned.begin(), returned.end());
+        for (const size_t column : needed) {
+          search.columns.push_back(schema.columns()[column].name);
+        }
+      }
+      search.query_id =
+          request.request_id.empty() ? NewQueryId() : request.request_id;
+      search.client = request.client;
+      const auto query = catalog_->queries().Begin(
+          {search.query_id, search.client, name, "search", 0, {}},
+          /*can_stop=*/true);
+      search.cancel = query.cancel();
       const auto t0 = std::chrono::steady_clock::now();
-      auto hits = catalog_->Find(name, search, consistency);
+      auto found = Search(*catalog_, name, search, refinement, shape.get(),
+                          consistency);
       const auto ms =
           std::chrono::duration<double, std::milli>(
               std::chrono::steady_clock::now() - t0)
@@ -1072,25 +1365,10 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
       MetricsRegistry::Instance()
           .Histogram("hnsw_search_latency")
           .Observe(ms);
-      if (!hits.ok()) return FromStatus(hits.status());
+      if (!found.ok()) return FromStatus(found.status());
       MetricsRegistry::Instance().Counter("searches_total").Inc();
-      std::string out = "{\"hits\":[";
-      for (const SearchHit& hit : hits.value()) {
-        if (out.back() == '}') out += ',';
-        out += "{\"id\":\"" + json::Escape(hit.id) + "\",\"score\":";
-        json::AppendFloat(&out, hit.score + 0.0f);  // no "-0"
-        if (!hit.field_scores.empty()) {
-          out += ",\"scores\":{";
-          for (const FieldScore& field : hit.field_scores) {
-            if (out.back() != '{') out += ',';
-            out += '"' + json::Escape(field.field) + "\":";
-            json::AppendFloat(&out, field.score + 0.0f);
-          }
-          out += '}';
-        }
-        out += '}';
-      }
-      out += "]}";
+      std::string out;
+      AppendHits(found.value(), refinement, shape.get(), returned, &out);
       return {200, "application/json", std::move(out)};
     }
     return JsonStatus(404, "not found");
@@ -1103,27 +1381,40 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
     const std::string& id = parts[4];
     if (!ValidDocId(id)) return JsonStatus(400, "invalid document id");
     if (req.method == "GET") {
+      const auto query = running(name, "get");
       auto row = catalog_->Read(name, id, consistency);
       if (!row.ok()) return FromStatus(row.status());
       MetricsRegistry::Instance().Counter("gets_total").Inc();
       if (!row.value()) return JsonStatus(404, "document not found");
       const Row& r = *row.value();
-      auto schema = catalog_->Schema(name);
-      if (!schema.ok()) return FromStatus(schema.status());
+      auto shape = catalog_->Shape(name);
+      if (!shape.ok()) return FromStatus(shape.status());
+      const VectorSchema& vectors = shape.value()->vectors;
       std::string out = "{\"id\":\"" + json::Escape(r.id) + "\",";
-      if (schema.value()->named()) {
+      if (vectors.none()) {
+        // Only columns.
+      } else if (vectors.named()) {
         out += "\"vectors\":{";
-        for (const auto& [field, vector] : schema.value()->Split(r.vector)) {
+        for (const auto& [field, vector] : vectors.Split(r.vector)) {
           if (out.back() != '{') out += ',';
           out += '"' + json::Escape(field) + "\":";
           AppendVector(&out, vector);
         }
-        out += '}';
+        out += "},";
       } else {
         out += "\"vector\":";
         AppendVector(&out, r.vector);
+        out += ',';
       }
-      out += ",\"tags\":[";
+      if (!shape.value()->columns.empty()) {
+        out += "\"columns\":";
+        AppendFields(r.fields, shape.value()->columns, &out);
+        out += ',';
+      }
+      if (r.expires_at != 0) {
+        out += "\"expires_at\":" + std::to_string(r.expires_at) + ',';
+      }
+      out += "\"tags\":[";
       for (const std::string& tag : r.tags) {
         if (out.back() != '[') out += ',';
         out += '"' + json::Escape(tag) + '"';
@@ -1138,12 +1429,13 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
       Row row;
       row.id = id;
       {
-        SchemaOf schema(catalog_, name);
-        if (auto st = ParseDocument(json::Object(req.body), now, schema, &row);
+        ShapeOf shape(catalog_, name);
+        if (auto st = ParseDocument(json::Object(req.body), now, shape, &row);
             !st.ok()) {
           return FromStatus(st);
         }
       }
+      const auto query = running(name, "upsert");
       const auto t0 = std::chrono::steady_clock::now();
       std::vector<Row> rows;
       rows.push_back(std::move(row));
@@ -1176,6 +1468,7 @@ HttpResponse ApiHandler::Handle(const HttpRequest& request) const {
         }
         ts = static_cast<Timestamp>(given);
       }
+      const auto query = running(name, "delete");
       const auto t0 = std::chrono::steady_clock::now();
       auto st = catalog_->Remove(name, id, ts, {consistency, now});
       const auto ms =

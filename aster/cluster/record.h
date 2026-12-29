@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -29,7 +30,7 @@ struct Record {
   uint64_t stage = 0;
   uint64_t change = 0;  // random, to recognize one's own change
   bool dropped = false;
-  CollectionInfo info;                // dimension 0: not configured yet
+  CollectionInfo info;
   std::vector<std::string> replicas;  // nodes that have it
   std::vector<std::string> target;    // where it is being copied to, if it is
 
@@ -55,6 +56,17 @@ struct Record {
 
 void Encode(const Record& record, Writer* out);
 Result<Record> DecodeRecord(Reader* in);
+
+// A record that does not change any more, with what every request needs of it.
+struct KnownRecord : Record {
+  explicit KnownRecord(Record record);
+  std::string wire;  // encoded
+  std::shared_ptr<const CollectionShape> shape;  // null if not configured
+};
+using RecordPtr = std::shared_ptr<const KnownRecord>;
+inline void Encode(const KnownRecord& record, Writer* out) {
+  out->Raw(record.wire);
+}
 
 void EncodeNames(const std::vector<std::string>& names, Writer* out);
 std::vector<std::string> DecodeNames(Reader* in);

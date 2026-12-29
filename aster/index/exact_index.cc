@@ -8,6 +8,7 @@
 
 #include "aster/core/features.h"
 #include "aster/core/memory.h"
+#include "aster/core/stop.h"
 #include "aster/core/thread_pool.h"
 #include "aster/index/distance.h"
 #include "aster/index/packed_scorer.h"
@@ -84,9 +85,11 @@ std::vector<TopKHeap::Entry> ScanPacked(const PackedQuery& query, size_t n,
     std::mutex mu;
     TopKHeap best(top_k);
     std::atomic<float> cut{kNone};
+    const std::atomic<bool>* const stop = ScopedStop::Current();
     ThreadPool::Shared().ParallelFor(
         n, std::max<size_t>(1, kChunkBytes / stride),
         [&](size_t begin, size_t end) {
+          if (stop != nullptr && stop->load(std::memory_order_relaxed)) return;
           TopKHeap heap(top_k);
           ScanRange(query, slot_of, skip, begin, end,
                     cut.load(std::memory_order_relaxed), heap);

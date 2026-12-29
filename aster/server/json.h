@@ -59,6 +59,16 @@ class Object {
 // An array of finite numbers; `text` as Object::Raw() gives it.
 std::optional<std::vector<float>> ParseFloatArray(std::string_view text);
 std::optional<double> ParseNumber(std::string_view text);
+// Whole numbers of 32 bits.
+std::optional<std::vector<uint32_t>> ParseIndexArray(std::string_view text);
+// `text` begins with the opening quote.
+std::string ParseString(std::string_view text);
+// The text of each value in an array.
+std::optional<std::vector<std::string_view>> ParseArray(std::string_view text);
+
+// Whether `text` is exactly one JSON value, nested at most 64 deep. The rest of
+// this file is less strict.
+bool IsValid(std::string_view text);
 
 // Shorthands for reading a single member.
 std::optional<std::string> GetString(const std::string& obj, const char* key);

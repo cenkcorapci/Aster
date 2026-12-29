@@ -94,21 +94,23 @@ class ClusterCatalog : public CollectionStore {
                CatalogFlushStats* stats = nullptr) override;
   Status Compact(const std::string& collection) override;
   Status FlushAll(size_t* flushed) override;
-  Result<std::shared_ptr<const VectorSchema>> Schema(
+  Result<std::shared_ptr<const CollectionShape>> Shape(
       const std::string& collection) const override;
   UsageStats Usage() const override;
   Result<CollectionStats> Statistics(
       const std::string& collection) const override;
   bool Ready() const override;
   std::optional<ClusterState> Cluster() const override;
+  QueryRegistry& queries() const override { return queries_; }
+  std::vector<QueryInfo> Queries(const std::string& client) const override;
+  size_t StopQueries(const std::string& id,
+                     const std::string& client) const override;
 
   uint16_t port() const { return server_->port(); }
   // The copies here, for tests.
   Catalog& local() { return *local_; }
 
  private:
-  using RecordPtr = std::shared_ptr<const Record>;
-
   // How far this node's copy of a collection is.
   struct Copy {
     bool complete = false;  // may answer quorum reads
@@ -195,9 +197,11 @@ class ClusterCatalog : public CollectionStore {
     kPrepare,
     kAccept,
     kLearn,
+    kQueries = 100,  // since 1.9
+    kStop,
     // From here on: about the copy of one collection. They begin with its
     // record.
-    kState,
+    kState = 6,
     kWrite,
     kMerge,
     kGet,
@@ -277,7 +281,8 @@ class ClusterCatalog : public CollectionStore {
                              const std::vector<std::string>& nodes,
                              size_t initial, Clock::time_point deadline,
                              const Judge& judge,
-                             std::function<void(const Answer&)> each = {}) const;
+                             std::function<void(const Answer&)> each = {},
+                             const std::atomic<bool>* cancel = nullptr) const;
   // Members in the order to ask them for a read, and how many are enough.
   std::pair<std::vector<std::string>, size_t> ReadOrder(const Record& record,
                                                         const Need& need) const;
@@ -295,22 +300,24 @@ class ClusterCatalog : public CollectionStore {
   Status AskMembers(const std::string& name, Op op,
                     const std::function<void(Reader&)>& each) const;
   // The newest versions that `node` has of some rows.
-  Result<std::vector<Row>> FetchRows(const Record& record,
+  Result<std::vector<Row>> FetchRows(const KnownRecord& record,
                                      const std::string& node,
                                      const std::vector<RowId>& ids,
                                      Clock::time_point deadline) const;
   // Rows that lack in copies.
   using Behind = std::map<std::string, std::vector<RowId>>;  // node -> ids
   // `holders`: which node to get a row from.
-  Status Repair(const Record& record, const Behind& behind,
+  Status Repair(const KnownRecord& record, const Behind& behind,
                 const std::unordered_map<RowId, std::string>& holders,
                 Clock::time_point deadline) const;
   // Looks at one set of answers to a search. True: `out` is the result; false:
   // ask again.
-  Result<bool> MergeHits(const Record& record,
+  Result<bool> MergeHits(const KnownRecord& record,
                          const std::vector<Answer>& answers, bool last_try,
                          Clock::time_point deadline,
                          std::vector<SearchHit>* out) const;
+  // Whether all nodes are of a release that knows columns and expiry.
+  Status CheckLevel(const CollectionInfo& info) const;
   void MarkDirty(const std::string& name, const std::string& node) const;
   Peer* FindPeer(const std::string& id) const;
 
@@ -319,7 +326,9 @@ class ClusterCatalog : public CollectionStore {
   Reply HandleCopy(uint8_t op, Reader in) const;
   // Lets a request with this record use the copy here. False: `reply` says
   // why not.
-  bool Admit(const Record& record, Hold* hold, Reply* reply) const;
+  bool Admit(const KnownRecord& record, Hold* hold, Reply* reply) const;
+  // The record that a request begins with; null if it is malformed.
+  RecordPtr TakeRecord(Reader* in) const;
   Reply ApplyRows(Hold& hold, Db& db, Reader& in, bool limited) const;
 
   // --- repair.cc ---
@@ -356,6 +365,7 @@ class ClusterCatalog : public CollectionStore {
   const Clock::time_point started_ = Clock::now();
   mutable std::atomic<Timestamp> last_timestamp_{0};
   mutable std::atomic<uint64_t> max_round_{0};
+  mutable QueryRegistry queries_;
   mutable std::atomic<uint64_t> upserts_{0}, deletes_{0}, searches_{0}, gets_{0};
 
   std::atomic<bool> stop_{false};
@@ -369,6 +379,9 @@ class ClusterCatalog : public CollectionStore {
   // Last, so that it goes first: its callbacks use the rest.
   std::vector<std::unique_ptr<Peer>> peers_;
 };
+
+// What this release can do, for others to know: 1 = columns and expiry.
+inline constexpr uint32_t kLevel = 1;
 
 // Milliseconds since the epoch.
 uint64_t WallMs();

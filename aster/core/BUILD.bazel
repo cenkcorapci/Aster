@@ -19,6 +19,7 @@ cc_library(
         "hash.h",
         "memory.h",
         "status.h",
+        "stop.h",
         "thread_pool.h",
         "types.h",
         "version.h",

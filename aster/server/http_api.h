@@ -23,6 +23,8 @@ struct HttpRequest {
   std::string query;
   std::string body;
   std::string api_key;
+  std::string client = {};      // X-Aster-Client
+  std::string request_id = {};  // X-Request-Id
 };
 
 struct HttpResponse {

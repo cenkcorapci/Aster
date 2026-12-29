@@ -22,6 +22,8 @@ class Writer {
     out_ += v;
   }
 
+  void Raw(std::string_view v) { out_ += v; }
+
   const std::string& str() const { return out_; }
   std::string Take() { return std::move(out_); }
   size_t size() const { return out_.size(); }
@@ -62,6 +64,10 @@ class Reader {
   }
 
   bool ok() const { return ok_; }
+  // Whether there is something left: later releases may add to the end.
+  bool More() const { return !in_.empty(); }
+  std::string_view rest() const { return in_; }
+  void Skip(size_t n) { (void)Raw(n); }
   // Whether that was all, and well-formed.
   bool Done() const { return ok_ && in_.empty(); }
 

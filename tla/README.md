@@ -44,16 +44,18 @@ protocol.
 | `AsterClusterRetry.cfg` | From one copy to three, given up once | 5.84 million |
 | `AsterClusterWipe.cfg` | A node loses its disk | 0.53 million |
 | `AsterTombstones.cfg` | Deletes, merges and repairs | 0.80 million |
+| `AsterTombstonesExpiry.cfg` | The same with rows that expire | 0.67 million |
 
 All finished without an error on 2026-12-29. Leaving out any of the rules that the comments in
 the specs name produces a counterexample: writing to the new copies only, reading from old copies
-only, ending a move before the new copies are complete, or trusting a wiped disk.
+only, ending a move before the new copies are complete, trusting a wiped disk, or counting an expiring row as a delete only once it has expired.
 
 ```bash
 for c in Grow Shrink Replace Wipe GiveUp Retry; do
   java -XX:+UseParallelGC -jar tla2tools.jar -workers auto -config AsterCluster$c.cfg AsterCluster.tla
 done
 java -XX:+UseParallelGC -jar tla2tools.jar -workers auto AsterTombstones.tla
+java -XX:+UseParallelGC -jar tla2tools.jar -workers auto -config AsterTombstonesExpiry.cfg AsterTombstones.tla
 ```
 
 ## The two specs of storage and how they compose

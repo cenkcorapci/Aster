@@ -35,6 +35,8 @@ class S3Storage;
 //                      that need them. Named vectors have the metric "named",
 //                      so that releases without them refuse the catalog; "ext:" before the
 //                      metric does the same for the other new settings.
+//                      Last come settings by name: \t+name=value (since 1.9;
+//                      releases before that refuse them).
 //   <name>/          — Db durable directory (MANIFEST, WAL, seg_*.ast)
 //
 // Db instances are shared_ptr so search/get can run without holding mu_
@@ -73,11 +75,12 @@ class Catalog : public CollectionStore {
   // "one", "quorum" or "all".
   static std::string ConsistencyToString(Consistency c);
   static Result<Consistency> ConsistencyFromString(const std::string& s);
-  // Fills in total dimension and the encodings that follow from metrics.
-  static Status CheckVectors(CollectionInfo* info);
+  // Checks the vectors and columns. Fills in the total dimension and the
+  // encodings that follow from metrics.
+  static Status Check(CollectionInfo* info);
   static Status ValidateName(const std::string& name);
-  // What the vectors of a checked collection are.
-  static Result<VectorSchema> SchemaFor(const CollectionInfo& info);
+  // Of a collection that was checked.
+  static Result<CollectionShape> ShapeOf(const CollectionInfo& info);
   // The line of a collection in the CATALOG file.
   static std::string ToLine(const CollectionInfo& info);
   static Result<CollectionInfo> FromLine(const std::string& line);
@@ -127,15 +130,14 @@ class Catalog : public CollectionStore {
                CatalogFlushStats* stats = nullptr) override;
   Status Compact(const std::string& collection) override;
 
-  // What the vectors of a collection are. Keeps the collection's Db open:
-  // do not hold on to it.
-  Result<std::shared_ptr<const VectorSchema>> Schema(
+  Result<std::shared_ptr<const CollectionShape>> Shape(
       const std::string& collection) const override;
   // For replication; see the methods of Db with these names. The caller must
   // not keep the Db.
   Result<std::shared_ptr<Db>> Open(const std::string& collection) const;
 
   UsageStats Usage() const override;
+  QueryRegistry& queries() const override { return queries_; }
   // nullopt when the collection does not exist or is not yet configured.
   std::optional<CollectionStats> Stats(const std::string& collection) const;
 
@@ -147,6 +149,7 @@ class Catalog : public CollectionStore {
   // The two steps of creating a collection. Need mu_.
   Status AddPlaceholder(const std::string& name);
   Status Configure(const CollectionInfo& info);
+  Status SetShape(const CollectionInfo& info);  // needs mu_ too
   // Opens the Db of a configured collection.
   Result<std::shared_ptr<Db>> OpenDb(const CollectionInfo& info) const;
   static void ApplySearchDefaults(const CollectionInfo& info, Db& db);
@@ -162,10 +165,14 @@ class Catalog : public CollectionStore {
   mutable std::mutex mu_;
   std::unordered_map<std::string, CollectionInfo> infos_;
   std::unordered_map<std::string, std::shared_ptr<Db>> dbs_;
+  // Of the collections in dbs_.
+  std::unordered_map<std::string, std::shared_ptr<const CollectionShape>>
+      shapes_;
   // Dropped collections whose files are still being removed. Their names
   // cannot be reused yet: a new Db would share the directory with the old one.
   std::unordered_set<std::string> dropping_;
   mutable UsageStats usage_;
+  mutable QueryRegistry queries_;
 };
 
 }  // namespace aster

@@ -110,6 +110,9 @@ class Peer {
   // It let a request wait. Others are asked first until the next heartbeat.
   bool slow() const { return slow_.load(); }
   void set_slow() { slow_.store(true); }
+  // What its release can do, as its heartbeats say; 0 before 1.9.
+  uint32_t level() const { return level_.load(); }
+  void set_level(uint32_t level) { level_.store(level); }
 
   // Waits for the answer. kUnavailable if there is none by the deadline; the
   // request may have been carried out nevertheless.
@@ -143,6 +146,7 @@ class Peer {
   static constexpr auto kUpTime = std::chrono::seconds(4);
   std::atomic<Clock::duration> up_until_{Clock::duration::zero()};
   std::atomic<bool> slow_{false};
+  std::atomic<uint32_t> level_{0};
   std::atomic<bool> stop_{false};
 
   std::mutex mu_;

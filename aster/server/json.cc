@@ -488,6 +488,146 @@ std::optional<std::vector<float>> ParseFloatArray(std::string_view s) {
   return std::nullopt;
 }
 
+std::optional<std::vector<uint32_t>> ParseIndexArray(std::string_view s) {
+  if (s.empty() || s[0] != '[') return std::nullopt;
+  std::vector<uint32_t> out;
+  size_t i = SkipWs(s, 1);
+  if (i < s.size() && s[i] == ']') return out;
+  while (i < s.size()) {
+    uint32_t value = 0;
+    const auto [end, error] =
+        std::from_chars(s.data() + i, s.data() + s.size(), value);
+    if (error != std::errc()) return std::nullopt;
+    out.push_back(value);
+    i = SkipWs(s, static_cast<size_t>(end - s.data()));
+    if (i < s.size() && s[i] == ']') return out;
+    if (i >= s.size() || s[i] != ',') return std::nullopt;
+    i = SkipWs(s, i + 1);
+  }
+  return std::nullopt;
+}
+
+std::string ParseString(std::string_view text) {
+  size_t i = 1;
+  return ParseStringBody(text, &i);
+}
+
+std::optional<std::vector<std::string_view>> ParseArray(std::string_view s) {
+  if (s.empty() || s[0] != '[') return std::nullopt;
+  std::vector<std::string_view> out;
+  size_t i = SkipWs(s, 1);
+  if (i < s.size() && s[i] == ']') return out;
+  while (i < s.size()) {
+    const size_t end = SkipValue(s, i);
+    if (end == std::string_view::npos || end > s.size()) return std::nullopt;
+    out.push_back(s.substr(i, end - i));
+    i = SkipWs(s, end);
+    if (i < s.size() && s[i] == ']') return out;
+    if (i >= s.size() || s[i] != ',') return std::nullopt;
+    i = SkipWs(s, i + 1);
+  }
+  return std::nullopt;
+}
+
+namespace {
+
+class Validator {
+ public:
+  explicit Validator(std::string_view s) : s_(s) {}
+  bool Run() {
+    if (!Value(0)) return false;
+    Space();
+    return i_ == s_.size();
+  }
+
+ private:
+  static constexpr int kMaxDepth = 64;
+
+  char Peek() const { return i_ < s_.size() ? s_[i_] : '\0'; }
+  bool Take(char c) {
+    if (Peek() != c) return false;
+    ++i_;
+    return true;
+  }
+  void Space() {
+    while (Peek() == ' ' || Peek() == '\t' || Peek() == '\n' || Peek() == '\r') {
+      ++i_;
+    }
+  }
+  bool Word(std::string_view word) {
+    if (!s_.substr(i_).starts_with(word)) return false;
+    i_ += word.size();
+    return true;
+  }
+  bool Digits() {
+    const size_t begin = i_;
+    while (Peek() >= '0' && Peek() <= '9') ++i_;
+    return i_ > begin;
+  }
+  bool Number() {
+    (void)Take('-');
+    if (!Take('0') && !Digits()) return false;
+    if (Take('.') && !Digits()) return false;
+    if (Take('e') || Take('E')) {
+      if (!Take('+')) (void)Take('-');
+      return Digits();
+    }
+    return true;
+  }
+  bool String() {
+    if (!Take('"')) return false;
+    while (i_ < s_.size()) {
+      const char c = s_[i_++];
+      if (c == '"') return true;
+      if (static_cast<unsigned char>(c) < 0x20) return false;
+      if (c != '\\') continue;
+      if (i_ >= s_.size()) return false;
+      const char escaped = s_[i_++];
+      if (escaped == 'u') {
+        uint32_t unused = 0;
+        if (!ParseHex4(s_, i_, &unused)) return false;
+        i_ += 4;
+      } else if (std::string_view("\"\\/bfnrt").find(escaped) ==
+                 std::string_view::npos) {
+        return false;
+      }
+    }
+    return false;
+  }
+  bool Value(int depth) {
+    Space();
+    const char c = Peek();
+    if (c == '"') return String();
+    if (c == '-' || (c >= '0' && c <= '9')) return Number();
+    if (c != '{' && c != '[') {
+      return Word("true") || Word("false") || Word("null");
+    }
+    if (depth == kMaxDepth) return false;
+    ++i_;
+    const char end = c == '{' ? '}' : ']';
+    Space();
+    if (Take(end)) return true;
+    do {
+      if (c == '{') {
+        Space();
+        if (!String()) return false;
+        Space();
+        if (!Take(':')) return false;
+      }
+      if (!Value(depth + 1)) return false;
+      Space();
+    } while (Take(','));
+    return Take(end);
+  }
+
+  std::string_view s_;
+  size_t i_ = 0;
+};
+
+}  // namespace
+
+bool IsValid(std::string_view text) { return Validator(text).Run(); }
+
 std::optional<std::string> GetString(const std::string& obj, const char* key) {
   return Object(obj).GetString(key);
 }

@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -19,6 +20,7 @@
 #include <thread>
 #include <utility>
 
+#include "aster/index/text_analyzer.h"
 #include "aster/storage/atomic_file.h"
 
 namespace aster {
@@ -284,16 +286,42 @@ Result<Consistency> Catalog::ConsistencyFromString(const std::string& s) {
   return Status::InvalidArgument("consistency must be one, quorum or all");
 }
 
-Result<VectorSchema> Catalog::SchemaFor(const CollectionInfo& info) {
+Result<CollectionShape> Catalog::ShapeOf(const CollectionInfo& info) {
   std::vector<VectorField> named;
   for (const VectorInfo& vector : info.vectors) {
     named.push_back(ToField(vector, info));
   }
-  return VectorSchema::Make(ToField(Unnamed(info), info), std::move(named));
+  auto vectors = VectorSchema::Make(ToField(Unnamed(info), info),
+                                    std::move(named), !info.columns.empty());
+  if (!vectors.ok()) return vectors.status();
+  auto columns = ColumnSchema::Make(info.columns);
+  if (!columns.ok()) return columns.status();
+  return CollectionShape{std::move(vectors).value(), std::move(columns).value(),
+                         info.ttl_seconds};
 }
 
-Status Catalog::CheckVectors(CollectionInfo* info) {
-  std::vector<VectorField> named;
+Status Catalog::Check(CollectionInfo* info) {
+  if (info->ttl_seconds > kMaxTtlSeconds) {
+    return Status::InvalidArgument("ttl_seconds too large");
+  }
+  for (const ColumnInfo& column : info->columns) {
+    // Both name scores in the answers to searches.
+    if (column.name == "vector" ||
+        std::any_of(info->vectors.begin(), info->vectors.end(),
+                    [&](const VectorInfo& v) { return v.name == column.name; })) {
+      return Status::InvalidArgument("column " + column.name +
+                                     ": this is the name of a vector");
+    }
+    if (column.search && !column.text.stopwords_name.empty() &&
+        !TextAnalyzer::HasStopwords(column.text.stopwords_name)) {
+      std::string known;
+      for (const std::string& name : TextAnalyzer::StopwordLists()) {
+        known += (known.empty() ? "" : ", ") + name;
+      }
+      return Status::InvalidArgument("column " + column.name +
+                                     ": there are stopwords for " + known);
+    }
+  }
   uint64_t dimension = info->dimension;
   if (!info->vectors.empty()) dimension = 0;
   for (const VectorInfo& vector : info->vectors) {
@@ -307,20 +335,22 @@ Status Catalog::CheckVectors(CollectionInfo* info) {
       return Status::InvalidArgument(vector.name + ": dimension too large");
     }
     dimension += vector.dimension;
-    named.push_back(ToField(vector, *info));
   }
-  if (dimension == 0) return Status::InvalidArgument("dimension must be > 0");
+  if (dimension == 0 && info->columns.empty()) {
+    return Status::InvalidArgument("dimension must be > 0");
+  }
   if (info->vectors.empty() && dimension > kMaxDimension) {
     return Status::InvalidArgument("dimension too large");
   }
-  auto schema = VectorSchema::Make(ToField(Unnamed(*info), *info), named);
-  if (!schema.ok()) return schema.status();
+  const auto shape = ShapeOf(*info);
+  if (!shape.ok()) return shape.status();
+  const std::vector<VectorField>& fields = shape.value().vectors.fields();
   info->dimension = static_cast<uint32_t>(dimension);
-  if (info->vectors.empty()) {
-    info->encoding = schema.value().fields()[0].encoding;
+  if (info->vectors.empty() && !fields.empty()) {
+    info->encoding = fields[0].encoding;
   }
   for (size_t i = 0; i < info->vectors.size(); ++i) {
-    info->vectors[i].encoding = schema.value().fields()[i].encoding;
+    info->vectors[i].encoding = fields[i].encoding;
   }
   return Status::Ok();
 }
@@ -339,13 +369,116 @@ VectorEncoding ImpliedEncoding(Metric metric) {
   return IsBitMetric(metric) ? VectorEncoding::kBits : VectorEncoding::kFloat32;
 }
 
+// Escapes what separates the parts of a line.
+void AppendEscaped(std::string_view text, std::string* out) {
+  static const char kHex[] = "0123456789ABCDEF";
+  for (const char c : text) {
+    const auto byte = static_cast<unsigned char>(c);
+    if (byte <= ' ' || byte == 0x7F || c == '%' || c == ':' || c == ',') {
+      *out += '%';
+      *out += kHex[byte >> 4];
+      *out += kHex[byte & 15];
+    } else {
+      *out += c;
+    }
+  }
+}
+
+bool Unescape(std::string_view text, std::string* out) {
+  const auto digit = [](char c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+  };
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] != '%') {
+      *out += text[i];
+      continue;
+    }
+    if (i + 2 >= text.size()) return false;
+    const int high = digit(text[i + 1]);
+    const int low = digit(text[i + 2]);
+    if (high < 0 || low < 0) return false;
+    *out += static_cast<char>(high * 16 + low);
+    i += 2;
+  }
+  return true;
+}
+
+// name:type[:tokenizer:stemmer:flags:min_length:max_length:min_prefix:
+// max_prefix:k1:b:stopword list:stopword,stopword...]
+std::string ColumnText(const ColumnInfo& column) {
+  std::string out = column.name + ':' + ColumnTypeName(column.type);
+  if (!column.search) return out;
+  const TextOptions& text = column.text;
+  const auto number = [&](auto value) {
+    char buffer[32];
+    const auto end = std::to_chars(buffer, buffer + sizeof(buffer), value).ptr;
+    (out += ':').append(buffer, end);
+  };
+  number(static_cast<int>(text.tokenizer));
+  number(static_cast<int>(text.stemmer));
+  number(int{text.lowercase} | int{text.fold_accents} << 1 |
+         int{text.turkish} << 2);
+  for (const uint32_t length :
+       {text.min_length, text.max_length, text.min_prefix, text.max_prefix}) {
+    number(length);
+  }
+  number(text.k1);
+  number(text.b);
+  out += ':';
+  AppendEscaped(text.stopwords_name, &out);
+  out += ':';
+  for (size_t i = 0; i < text.stopwords.size(); ++i) {
+    if (i > 0) out += ',';
+    AppendEscaped(text.stopwords[i], &out);
+  }
+  return out;
+}
+
+bool ParseColumnText(const std::string& in, ColumnInfo* column) {
+  const std::vector<std::string> parts = SplitAt(in, ':');
+  if (parts.size() != 2 && parts.size() != 13) return false;
+  const auto type = ParseColumnType(parts[1]);
+  if (!type) return false;
+  column->name = parts[0];
+  column->type = *type;
+  if (parts.size() == 2) return true;
+  column->search = true;
+  TextOptions& text = column->text;
+  uint32_t tokenizer = 0, stemmer = 0, flags = 0;
+  const auto real = [](const std::string& s, float* out) {
+    const auto [end, error] = std::from_chars(s.data(), s.data() + s.size(), *out);
+    return error == std::errc() && end == s.data() + s.size();
+  };
+  if (!ParseUnsigned(parts[2], &tokenizer) || tokenizer > 2 ||
+      !ParseUnsigned(parts[3], &stemmer) || stemmer > 1 ||
+      !ParseUnsigned(parts[4], &flags) || flags > 7 ||
+      !ParseUnsigned(parts[5], &text.min_length) ||
+      !ParseUnsigned(parts[6], &text.max_length) ||
+      !ParseUnsigned(parts[7], &text.min_prefix) ||
+      !ParseUnsigned(parts[8], &text.max_prefix) || !real(parts[9], &text.k1) ||
+      !real(parts[10], &text.b) || !Unescape(parts[11], &text.stopwords_name)) {
+    return false;
+  }
+  text.tokenizer = static_cast<TextOptions::Tokenizer>(tokenizer);
+  text.stemmer = static_cast<TextOptions::Stemmer>(stemmer);
+  text.lowercase = (flags & 1) != 0;
+  text.fold_accents = (flags & 2) != 0;
+  text.turkish = (flags & 4) != 0;
+  if (parts[12].empty()) return true;
+  for (const std::string& word : SplitAt(parts[12], ',')) {
+    if (!Unescape(word, &text.stopwords.emplace_back())) return false;
+  }
+  return true;
+}
+
 // One line of the CATALOG file; see the comment at Catalog.
 std::string CatalogLine(const CollectionInfo& info) {
   std::ostringstream out;
   const bool named = !info.vectors.empty();
   const bool extended = info.encoding != ImpliedEncoding(info.metric) ||
                         info.index != IndexKind::kHnsw || info.ivf_lists > 0 ||
-                        info.ivf_probes > 0;
+                        info.ivf_probes > 0 || !info.columns.empty() ||
+                        info.ttl_seconds > 0;
   out << info.name << '\t' << info.dimension << '\t'
       << (extended && !named ? kExtended : "")
       << (named ? "named" : Catalog::MetricToString(info.metric)) << '\t'
@@ -373,6 +506,10 @@ std::string CatalogLine(const CollectionInfo& info) {
         << Catalog::IndexToString(v.index) << ':' << v.hnsw_m << ':'
         << v.hnsw_ef_construction << ':' << v.hnsw_ef_search_default << ':'
         << v.ivf_lists << ':' << v.ivf_probes;
+  }
+  if (info.ttl_seconds > 0) out << "\t+ttl=" << info.ttl_seconds;
+  for (const ColumnInfo& column : info.columns) {
+    out << "\t+column=" << ColumnText(column);
   }
   out << '\n';
   return out.str();
@@ -432,6 +569,20 @@ bool ParseCatalogLine(const std::string& line, CollectionInfo* info) {
     info->index = index.value();
   }
   for (size_t i = 16; i < n; ++i) {
+    if (columns[i].starts_with('+')) {
+      const size_t equals = columns[i].find('=');
+      if (equals == std::string::npos) return false;
+      const std::string key = columns[i].substr(1, equals - 1);
+      const std::string value = columns[i].substr(equals + 1);
+      if (key == "ttl") {
+        if (!ParseUnsigned(value, &info->ttl_seconds)) return false;
+      } else if (key == "column") {
+        if (!ParseColumnText(value, &info->columns.emplace_back())) return false;
+      } else {
+        return false;  // of a later release
+      }
+      continue;
+    }
     const std::vector<std::string> parts = SplitAt(columns[i], ':');
     if (parts.size() != 10) return false;
     const auto metric = Catalog::MetricFromString(parts[2]);
@@ -477,8 +628,8 @@ Result<CollectionInfo> Catalog::FromLine(const std::string& line) {
     return Status::Corruption("bad collection settings");
   }
   if (auto st = ValidateName(info.name); !st.ok()) return st;
-  if (info.dimension > 0) {
-    if (auto st = CheckVectors(&info); !st.ok()) return st;
+  if (info.configured()) {
+    if (auto st = Check(&info); !st.ok()) return st;
   }
   return info;
 }
@@ -499,6 +650,7 @@ Result<std::shared_ptr<Db>> Catalog::OpenDb(const CollectionInfo& info) const {
   for (const VectorInfo& vector : info.vectors) {
     options.vectors.push_back(ToField(vector, info));
   }
+  options.columns = info.columns;
   options.data_dir = CollectionDir(info.name);
   options.wal_sync = options_.wal_sync;
   options.memtable_flush_bytes = options_.memtable_flush_bytes;
@@ -558,10 +710,11 @@ Status Catalog::Load() {
 
     // Lifecycle phase 1: created-but-not-configured placeholders are durable,
     // but their underlying Db is opened only during ConfigureCollection().
-    if (info.dimension > 0) {
-      if (auto st = CheckVectors(&info); !st.ok()) {
+    if (info.configured()) {
+      if (auto st = Check(&info); !st.ok()) {
         return Status::Corruption("bad CATALOG line: " + st.message());
       }
+      if (auto st = SetShape(info); !st.ok()) return st;
       auto db = OpenDb(info);
       if (!db.ok()) return db.status();
       dbs_[info.name] = std::move(db).value();
@@ -620,7 +773,7 @@ Status Catalog::AddPlaceholder(const std::string& name) {
   }
 
   // Default metric is persisted so Load() can validate/parse the catalog
-  // format. Dimension==0 is the authoritative lifecycle marker.
+  // format. Until it has vectors or columns, it is not configured.
   CollectionInfo info;
   info.name = name;
   info.dimension = 0;
@@ -645,13 +798,13 @@ Status Catalog::Configure(const CollectionInfo& requested) {
     return st;
   }
   CollectionInfo info = requested;
-  if (auto st = CheckVectors(&info); !st.ok()) return st;
+  if (auto st = Check(&info); !st.ok()) return st;
 
   auto it = infos_.find(info.name);
   if (it == infos_.end()) {
     return Status::NotFound("collection not found");
   }
-  if (it->second.dimension != 0) {
+  if (it->second.configured()) {
     return Status::InvalidArgument("collection already configured");
   }
 
@@ -678,6 +831,14 @@ Status Catalog::Configure(const CollectionInfo& requested) {
   }
 
   dbs_[info.name] = std::move(db).value();
+  return SetShape(info);
+}
+
+Status Catalog::SetShape(const CollectionInfo& info) {
+  auto shape = ShapeOf(info);
+  if (!shape.ok()) return shape.status();
+  shapes_[info.name] =
+      std::make_shared<const CollectionShape>(std::move(shape).value());
   return Status::Ok();
 }
 
@@ -687,7 +848,7 @@ Status Catalog::CreateCollection(const CollectionInfo& info) {
   bool added = false;
   if (infos_.count(info.name) == 0) {
     CollectionInfo checked = info;
-    if (auto st = CheckVectors(&checked); !st.ok()) return st;
+    if (auto st = Check(&checked); !st.ok()) return st;
     if (auto st = CheckReplication(info.replication.factor); !st.ok()) {
       return st;
     }
@@ -724,6 +885,7 @@ void CollectionChanges::ApplyTo(CollectionInfo* info) const {
     info->ivf_probes = *ivf_probes;
     for (VectorInfo& vector : info->vectors) vector.ivf_probes = 0;
   }
+  if (ttl_seconds) info->ttl_seconds = *ttl_seconds;
   if (replication_factor) info->replication.factor = *replication_factor;
   if (write_consistency) info->replication.write = *write_consistency;
   if (read_consistency) info->replication.read = *read_consistency;
@@ -734,6 +896,9 @@ Result<CollectionInfo> Catalog::UpdateCollection(
   if (auto st = CheckReplication(changes.replication_factor.value_or(0));
       !st.ok()) {
     return st;
+  }
+  if (changes.ttl_seconds.value_or(0) > kMaxTtlSeconds) {
+    return Status::InvalidArgument("ttl_seconds too large");
   }
   std::lock_guard update_lock(update_mu_);
   std::shared_ptr<Db> db;
@@ -751,6 +916,7 @@ Result<CollectionInfo> Catalog::UpdateCollection(
       return st;
     }
     updated = info;
+    if (auto st = SetShape(updated); !st.ok()) return st;
   }
   // Without mu_: this waits for writes in progress.
   if (auto st = db->SetResourceLimits(updated.resource_limits); !st.ok()) {
@@ -785,6 +951,7 @@ Status Catalog::DropCollection(const std::string& name) {
       db = std::move(it->second);
       dbs_.erase(it);
     }
+    shapes_.erase(name);
     dropping_.insert(name);
   }
   // Requests that looked the Db up before still hold it. No new ones can, so
@@ -820,7 +987,7 @@ Result<std::shared_ptr<Db>> Catalog::LookupDb(const std::string& name) const {
   if (it == dbs_.end()) {
     auto info_it = infos_.find(name);
     if (info_it == infos_.end()) return Status::NotFound("collection not found");
-    if (info_it->second.dimension == 0) {
+    if (!info_it->second.configured()) {
       return Status(StatusCode::kUnavailable, "collection not configured");
     }
     return Status::NotFound("collection not found");
@@ -865,7 +1032,7 @@ Result<std::vector<SearchHit>> Catalog::Find(
 
 Status Catalog::FlushAll(size_t* flushed) {
   for (const CollectionInfo& info : ListCollections()) {
-    if (info.dimension == 0) continue;  // created but not configured: no data
+    if (!info.configured()) continue;  // created but not configured: no data
     const Status st = Flush(info.name);
     if (st.code() == StatusCode::kNotFound) continue;  // dropped meanwhile
     if (!st.ok()) return st;
@@ -956,13 +1123,15 @@ Result<std::vector<SearchHit>> Catalog::Search(
   return db->TrySearch(request);
 }
 
-Result<std::shared_ptr<const VectorSchema>> Catalog::Schema(
+Result<std::shared_ptr<const CollectionShape>> Catalog::Shape(
     const std::string& collection) const {
   std::lock_guard lock(mu_);
-  auto got = LookupDb(collection);
-  if (!got.ok()) return got.status();
-  const std::shared_ptr<Db>& db = got.value();
-  return std::shared_ptr<const VectorSchema>(db, &db->vector_schema());
+  if (const auto it = shapes_.find(collection); it != shapes_.end()) {
+    return it->second;
+  }
+  const auto missing = LookupDb(collection);
+  return missing.ok() ? Status::NotFound("collection not found")
+                      : missing.status();
 }
 
 Status Catalog::Flush(const std::string& collection,

@@ -7,10 +7,12 @@ cc_library(
     name = "query",
     srcs = [
         "fusion.cc",
+        "refine.cc",
         "topk.cc",
     ],
     hdrs = [
         "fusion.h",
+        "refine.h",
         "topk.h",
     ],
     deps = [

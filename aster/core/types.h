@@ -169,6 +169,9 @@ struct SearchRequest {
   std::vector<std::string> columns;
   // Ends the search with kCancelled once true. Must outlive it.
   const std::atomic<bool>* cancel = nullptr;
+  // Who asks, for the nodes of a cluster to stop their parts of it as well.
+  std::string query_id;
+  std::string client;
 };
 
 }  // namespace aster

@@ -14,12 +14,16 @@ cc_library(
     name = "server",
     srcs = [
         "catalog.cc",
+        "column_json.cc",
         "http_api.cc",
+        "queries.cc",
     ],
     hdrs = [
         "catalog.h",
         "collection_store.h",
+        "column_json.h",
         "http_api.h",
+        "queries.h",
     ],
     target_compatible_with = select({
         "//platforms:is_baremetal": ["@platforms//:incompatible"],
@@ -29,8 +33,10 @@ cc_library(
         ":json",
         "//aster/core",
         "//aster/db",
+        "//aster/index",
         "//aster/metrics",
         "//aster/platform:s3",
+        "//aster/query",
     ],
 )
 
@@ -62,6 +68,21 @@ cc_test(
         ":json",
         ":server",
         "//aster/index",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "columns_http_test",
+    size = "small",
+    srcs = ["columns_http_test.cc"],
+    target_compatible_with = select({
+        "//platforms:is_baremetal": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":json",
+        ":server",
         "@googletest//:gtest_main",
     ],
 )

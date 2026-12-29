@@ -88,6 +88,16 @@ Result<Record> DecodeRecord(Reader* in) {
   return record;
 }
 
+KnownRecord::KnownRecord(Record record) : Record(std::move(record)) {
+  Writer out;
+  Encode(static_cast<const Record&>(*this), &out);
+  wire = out.Take();
+  if (!info.configured()) return;
+  if (auto made = Catalog::ShapeOf(info); made.ok()) {
+    shape = std::make_shared<const CollectionShape>(std::move(made).value());
+  }
+}
+
 namespace {
 
 void EncodeVector(const std::vector<float>& vector, Writer* out) {
@@ -119,6 +129,25 @@ void Encode(const SearchRequest& request, Writer* out) {
   out->Bytes(request.exclude);
   out->Bool(request.min_score.has_value());
   out->F32(request.min_score.value_or(0.0f));
+  // Since 1.9. Left out if there is nothing to say, for nodes before that.
+  if (request.match.empty() && request.columns.empty() &&
+      request.query_id.empty()) {
+    return;
+  }
+  out->F32(request.weight);
+  out->U32(static_cast<uint32_t>(request.match.size()));
+  for (const MatchQuery& query : request.match) {
+    out->Bytes(query.column);
+    out->Bytes(query.text);
+    out->U32(static_cast<uint32_t>(query.indices.size()));
+    for (const uint32_t index : query.indices) out->U32(index);
+    EncodeVector(query.values, out);
+    out->F32(query.weight);
+    out->Bool(query.all);
+  }
+  EncodeNames(request.columns, out);
+  out->Bytes(request.query_id);
+  out->Bytes(request.client);
 }
 
 SearchRequest DecodeSearch(Reader* in) {
@@ -141,6 +170,21 @@ SearchRequest DecodeSearch(Reader* in) {
   const bool has_min_score = in->Bool();
   const float min_score = in->F32();
   if (has_min_score) request.min_score = min_score;
+  if (!in->More()) return request;
+  request.weight = in->F32();
+  request.match.resize(in->Count(21));
+  for (MatchQuery& query : request.match) {
+    query.column = in->String();
+    query.text = in->String();
+    query.indices.resize(in->Count(4));
+    for (uint32_t& index : query.indices) index = in->U32();
+    query.values = DecodeVector(in);
+    query.weight = in->F32();
+    query.all = in->Bool();
+  }
+  request.columns = DecodeNames(in);
+  request.query_id = in->String();
+  request.client = in->String();
   return request;
 }
 
@@ -157,6 +201,12 @@ void Encode(const std::vector<SearchHit>& hits, Writer* out) {
       out->F32(field.score);
     }
   }
+  // Since 1.9: columns, which only requests since then ask for.
+  if (std::none_of(hits.begin(), hits.end(),
+                   [](const SearchHit& hit) { return !hit.fields.empty(); })) {
+    return;
+  }
+  for (const SearchHit& hit : hits) out->Bytes(hit.fields);
 }
 
 std::vector<SearchHit> DecodeHits(Reader* in) {
@@ -172,6 +222,8 @@ std::vector<SearchHit> DecodeHits(Reader* in) {
       field.score = in->F32();
     }
   }
+  if (!in->More()) return hits;
+  for (SearchHit& hit : hits) hit.fields = in->String();
   return hits;
 }
 
