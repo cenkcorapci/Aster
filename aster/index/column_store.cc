@@ -588,8 +588,8 @@ class ColumnStoreBuilder::BytesWriter {
   }
   bool any() const { return any_; }
 
-  // `*dictionary`: which of the two forms it took.
-  std::string Finish(bool* dictionary) {
+  // The parts of the stream. `*dictionary`: which of the two forms it took.
+  std::vector<std::string> Finish(bool* dictionary) {
     size_t values = 0, bytes = 0;
     for (uint32_t code : codes_) {
       if (code == 0) continue;
@@ -602,7 +602,8 @@ class ColumnStoreBuilder::BytesWriter {
       GiveUpDictionary();
     }
     *dictionary = dictionary_;
-    return dictionary_ ? FinishDictionary() : FinishChunks();
+    if (dictionary_) return {FinishDictionary()};
+    return FinishChunks();
   }
 
  private:
@@ -650,7 +651,7 @@ class ColumnStoreBuilder::BytesWriter {
   }
 
   void FlushChunk() {
-    chunks_.push_back({first_, static_cast<uint32_t>(data_.size())});
+    chunks_.push_back({first_, static_cast<uint32_t>(data_bytes_)});
     const std::string image = std::exchange(lengths_, {}) + body_;
     body_.clear();
     first_ = rows_;
@@ -659,26 +660,37 @@ class ColumnStoreBuilder::BytesWriter {
     const size_t size = ZSTD_compress(packed.data(), packed.size(), image.data(),
                                       image.size(), kZstdLevel);
     if (!ZSTD_isError(size) && size < image.size() / 8 * 7) {
-      data_.push_back(1);
-      data_.append(packed, 0, size);
+      AddData(1, std::string_view(packed).substr(0, size));
       return;
     }
 #endif
-    data_.push_back(0);
-    data_ += image;
+    AddData(0, image);
   }
 
-  std::string FinishChunks() {
-    if (rows_ > first_) FlushChunk();
-    chunks_.push_back({rows_, static_cast<uint32_t>(data_.size())});
-    std::string out;
-    const size_t head = 4 + 8 * chunks_.size();
-    AppendLe(static_cast<uint32_t>(chunks_.size() - 1), &out);
-    for (const auto& [row, offset] : chunks_) {
-      AppendLe(row, &out);
-      AppendLe(static_cast<uint32_t>(offset + head), &out);
+  void AddData(char codec, std::string_view bytes) {
+    if (data_.empty() ||
+        data_.back().size() + 1 + bytes.size() > data_.back().capacity()) {
+      // Small columns take little, large ones do not grow by copying.
+      data_.emplace_back().reserve(
+          std::max(std::min(data_bytes_, kPartBytes), bytes.size() + 1));
     }
-    return out + data_;
+    data_.back().push_back(codec);
+    data_.back() += bytes;
+    data_bytes_ += 1 + bytes.size();
+  }
+
+  std::vector<std::string> FinishChunks() {
+    if (rows_ > first_) FlushChunk();
+    chunks_.push_back({rows_, static_cast<uint32_t>(data_bytes_)});
+    std::string head;
+    const size_t head_bytes = 4 + 8 * chunks_.size();
+    AppendLe(static_cast<uint32_t>(chunks_.size() - 1), &head);
+    for (const auto& [row, offset] : chunks_) {
+      AppendLe(row, &head);
+      AppendLe(static_cast<uint32_t>(offset + head_bytes), &head);
+    }
+    data_.insert(data_.begin(), std::move(head));
+    return std::move(data_);
   }
 
   std::string FinishDictionary() {
@@ -717,7 +729,10 @@ class ColumnStoreBuilder::BytesWriter {
   uint32_t rows_ = 0, first_ = 0;
   std::string lengths_, body_;  // of the current chunk
   std::vector<std::pair<uint32_t, uint32_t>> chunks_;
-  std::string data_;
+  // In parts that Finish() can free one by one: a merge may have gigabytes.
+  static constexpr size_t kPartBytes = 4 << 20;
+  std::vector<std::string> data_;
+  size_t data_bytes_ = 0;
 };
 
 struct ColumnStoreBuilder::Writer {
@@ -781,7 +796,8 @@ std::string ColumnStoreBuilder::Finish() && {
   struct Out {
     uint8_t column;
     Kind kind;
-    std::string bytes;
+    std::vector<std::string> parts;
+    size_t size = 0;
   };
   std::vector<Out> streams;
   for (Writer& writer : writers_) {
@@ -789,24 +805,27 @@ std::string ColumnStoreBuilder::Finish() && {
       if (!writer.numbers->any()) continue;
       streams.push_back({writer.column,
                          writer.doubles ? Kind::kDoubles : Kind::kInts,
-                         writer.numbers->Finish()});
+                         {writer.numbers->Finish()}});
       writer.numbers.reset();
     } else if (writer.bytes->any()) {
       bool dictionary = false;
-      std::string bytes = writer.bytes->Finish(&dictionary);
+      std::vector<std::string> parts = writer.bytes->Finish(&dictionary);
       streams.push_back({writer.column,
                          dictionary ? Kind::kDictionary : Kind::kChunks,
-                         std::move(bytes)});
+                         std::move(parts)});
       writer.bytes.reset();
     }
   }
   for (auto& [column, payload] : postings_) {
-    streams.push_back({column, Kind::kPostings, std::move(payload)});
+    streams.push_back({column, Kind::kPostings, {std::move(payload)}});
   }
   std::string out;
   if (streams.empty()) return out;
   size_t total = kHeadBytes + streams.size() * kEntryBytes;
-  for (const Out& stream : streams) total += (stream.bytes.size() + 7) / 8 * 8;
+  for (Out& stream : streams) {
+    for (const std::string& part : stream.parts) stream.size += part.size();
+    total += (stream.size + 7) / 8 * 8;
+  }
   out.reserve(total);
   AppendLe(rows_, &out);
   AppendLe(static_cast<uint32_t>(streams.size()), &out);
@@ -816,12 +835,14 @@ std::string ColumnStoreBuilder::Finish() && {
     out.push_back(static_cast<char>(stream.kind));
     out.append(6, '\0');
     AppendLe(offset, &out);
-    AppendLe(uint64_t{stream.bytes.size()}, &out);
-    offset += (stream.bytes.size() + 7) / 8 * 8;
+    AppendLe(uint64_t{stream.size}, &out);
+    offset += (stream.size + 7) / 8 * 8;
   }
   for (Out& stream : streams) {
-    out += stream.bytes;
-    std::string().swap(stream.bytes);
+    for (std::string& part : stream.parts) {
+      out += part;
+      std::string().swap(part);
+    }
     Align8(&out);
   }
   return out;
