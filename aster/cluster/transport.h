@@ -98,10 +98,18 @@ class Peer {
     return options_.host + ":" + std::to_string(options_.port);
   }
 
-  // Whether the last heartbeat was answered. Requests to a node that is down
-  // fail at once, except with `even_if_down`.
-  bool up() const { return up_.load(); }
-  void set_up(bool up) { up_.store(up); }
+  // Whether the last heartbeat was answered, and not long ago: the next one may
+  // hang, for example in a name lookup. Requests to a node that is down fail at
+  // once, except with `even_if_down`.
+  bool up() const { return Clock::now().time_since_epoch() < up_until_.load(); }
+  void set_up(bool up) {
+    up_until_.store(up ? (Clock::now() + kUpTime).time_since_epoch()
+                       : Clock::duration::zero());
+    if (up) slow_.store(false);
+  }
+  // It let a request wait. Others are asked first until the next heartbeat.
+  bool slow() const { return slow_.load(); }
+  void set_slow() { slow_.store(true); }
 
   // Waits for the answer. kUnavailable if there is none by the deadline; the
   // request may have been carried out nevertheless.
@@ -127,12 +135,14 @@ class Peer {
                 Clock::time_point deadline, bool even_if_down, Reply* reply,
                 bool* closed);
   bool Aborted(bool even_if_down) const {
-    return stop_.load() || (!even_if_down && !up_.load());
+    return stop_.load() || (!even_if_down && !up());
   }
   void Work();
 
   const Options options_;
-  std::atomic<bool> up_{false};
+  static constexpr auto kUpTime = std::chrono::seconds(4);
+  std::atomic<Clock::duration> up_until_{Clock::duration::zero()};
+  std::atomic<bool> slow_{false};
   std::atomic<bool> stop_{false};
 
   std::mutex mu_;

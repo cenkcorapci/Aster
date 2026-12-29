@@ -370,7 +370,7 @@ Java 17 or newer.
 <dependency>
   <groupId>dev.asterdb</groupId>
   <artifactId>aster-client</artifactId>
-  <version>1.8.0</version>
+  <version>1.8.1</version>
 </dependency>
 ```
 
@@ -447,7 +447,7 @@ shop.like("sku-1").fields("image").run();
 JVM 17 or newer, Kotlin 2.1 or newer.
 
 ```kotlin
-implementation("dev.asterdb:aster-client-kotlin:1.8.0")
+implementation("dev.asterdb:aster-client-kotlin:1.8.1")
 ```
 
 ```kotlin
@@ -536,9 +536,9 @@ shop.searchLike("sku-1") { fields("image") }
 For Scala 2.13 and 3. Pick the module for your effect:
 
 ```scala
-libraryDependencies += "dev.asterdb" %% "aster-client-scala" % "1.8.0" // Future
-libraryDependencies += "dev.asterdb" %% "aster-client-cats" % "1.8.0"  // cats-effect
-libraryDependencies += "dev.asterdb" %% "aster-client-zio" % "1.8.0"   // ZIO
+libraryDependencies += "dev.asterdb" %% "aster-client-scala" % "1.8.1" // Future
+libraryDependencies += "dev.asterdb" %% "aster-client-cats" % "1.8.1"  // cats-effect
+libraryDependencies += "dev.asterdb" %% "aster-client-zio" % "1.8.1"   // ZIO
 ```
 
 ```scala
@@ -619,7 +619,7 @@ use CMake:
 ```cmake
 include(FetchContent)
 FetchContent_Declare(aster GIT_REPOSITORY https://github.com/cenkcorapci/Aster
-                     GIT_TAG v1.8.0 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
+                     GIT_TAG v1.8.1 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
 FetchContent_MakeAvailable(aster)
 target_link_libraries(app PRIVATE aster::client)
 ```

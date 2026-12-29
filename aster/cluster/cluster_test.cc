@@ -77,6 +77,7 @@ class ClusterTest : public ::testing::Test {
     }
     options_.key = "secret";
     options_.request_timeout_ms = 5000;
+    options_.introduction_ms = 2000;
   }
   std::string Dir(int i) const {
     const auto dir = root_ / std::to_string(i);
@@ -761,6 +762,19 @@ TEST_F(ClusterTest, AMoveToALostNodeIsGivenUp) {
     EXPECT_EQ(Get(i, "19"), "19");
   }
   ASSERT_TRUE(Put(other, "7", 77, Consistency::kAll).ok());
+}
+
+TEST_F(ClusterTest, ReadyOnlyOnceItHasMetAMajority) {
+  StartAll(3);
+  for (int i = 0; i < 3; ++i) StopNode(i);
+  StartNode(0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+  EXPECT_FALSE(At(0).Ready());  // alone, however long
+  StartNode(1);
+  EXPECT_TRUE(Eventually([&] { return At(0).Ready() && At(1).Ready(); }));
+  StopNode(1);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+  EXPECT_TRUE(At(0).Ready());  // requests with consistency "one" still work
 }
 
 TEST_F(ClusterTest, ALaterWriteWinsOverAClockThatIsAhead) {

@@ -50,6 +50,9 @@ struct ClusterOptions {
   uint64_t repair_interval_ms = 3'600'000;
   // A delete is remembered for at least this long.
   uint64_t tombstone_margin_ms = 600'000;
+  // How long a node that starts waits to hear from every other one before it is
+  // ready without them.
+  uint64_t introduction_ms = 10'000;
 };
 
 // The collections of a cluster, seen from one of its nodes. Each collection is
@@ -344,6 +347,7 @@ class ClusterCatalog : public CollectionStore {
   mutable std::mutex mu_;
   mutable std::unordered_map<std::string, EntryPtr> entries_;
   bool joined_ = false;
+  std::set<std::string> met_;  // who answered since this node started
   std::string join_error_;
   std::map<std::string, NodeState> states_;  // of the other nodes
   mutable std::mutex save_mu_;               // before mu_

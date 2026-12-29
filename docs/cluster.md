@@ -136,8 +136,8 @@ Keep NTP running.
 
 ## When a node fails
 
-Nothing has to be done. The others notice within about 3 seconds; requests that needed the node
-until then wait for up to that long. Collections with enough copies left go on. When the node is
+Nothing has to be done. The others notice within about 4 seconds; until then, a request that
+needs an answer from the node may take a second longer. Collections with enough copies left go on. When the node is
 back, it compares its copies with the others and fetches what it missed.
 
 - **The disk is lost.** Start the node with the same id and an empty data directory. It answers
@@ -192,15 +192,16 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
 | Where | What |
 | --- | --- |
 | `GET /health` | The process runs. No key needed. For liveness probes |
-| `GET /ready` | 200 if the node takes requests, otherwise 503. No key needed. For load balancers and readiness probes |
+| `GET /ready` | 200 if the node takes requests, otherwise 503. After a start, that is once it has reached all other nodes, or a majority after 10 seconds. No key needed. For load balancers and readiness probes |
 | `GET /v1/cluster` | Every node with `up`, `ready`, and in `error` what is wrong |
 | `GET /metrics` | `cluster_nodes_up`, `read_repairs_total`, `repaired_rows_total` |
 
 - **Clients** can be given any node, or a load balancer that checks `/ready`. The Python client
   also takes several nodes, and tries the next if it cannot connect to one.
-- **On Kubernetes**, use a StatefulSet and a headless service with
-  `publishNotReadyAddresses: true`, as the nodes must find each other before they are ready. Take
-  the pod's name as the id, and restart one pod at a time.
+- **On Kubernetes**, use a StatefulSet with `/ready` as the readiness probe, and take the pod's
+  name as the id. Give each pod a service of its own with `publishNotReadyAddresses: true`, and
+  use those as the addresses in `nodes`. A headless service is not enough: the pods get new
+  addresses when they restart, and the cluster's DNS can give out the old ones for half a minute.
 - **Security.** The nodes check the API key of each other, but their traffic is not encrypted.
   Keep their port inside a private network, or use WireGuard or the like.
 - **Limits of a collection** are checked by each copy. `max_qps` therefore counts the searches

@@ -14,7 +14,7 @@ namespace aster::cluster {
 namespace {
 
 constexpr auto kHeartbeat = std::chrono::seconds(1);
-constexpr auto kHeartbeatTime = std::chrono::seconds(2);
+constexpr auto kHeartbeatTime = std::chrono::milliseconds(1500);
 constexpr auto kPause = std::chrono::milliseconds(250);
 // Rows to compare, and to send, at a time.
 constexpr size_t kChunkRows = 100'000;
@@ -224,6 +224,15 @@ void ClusterCatalog::Wake() const {
 bool ClusterCatalog::Ready() const {
   std::lock_guard lock(mu_);
   if (!joined_) return false;
+  // Whoever restarts nodes one after the other goes on to the next when this
+  // one is ready, so it must be of use to the others by then. Later on, it
+  // stays ready without them, for requests that need no majority.
+  if (met_.size() + 1 < node_ids_.size() &&
+      (met_.size() + 1 < Quorum(node_ids_.size()) ||
+       Clock::now() <
+           started_ + std::chrono::milliseconds(options_.introduction_ms))) {
+    return false;
+  }
   for (const auto& [_, entry] : entries_) {
     const Record& record = *entry->known;
     if (record.dropped || !Contains(record.replicas, self_)) continue;
@@ -264,13 +273,15 @@ void ClusterCatalog::Heartbeat(Peer& peer) {
   const bool joined = in.Bool();
   const bool ready = in.Bool();
   const uint64_t digest = in.U64();
-  const bool was_up = peer.up();
+  bool was_up = false;
   bool behind = false;
   Writer payload;
   int64_t up = 1;
   {
     std::lock_guard lock(mu_);
     NodeState& state = states_[peer.id()];
+    was_up = state.up;
+    if (reply.ok()) met_.insert(peer.id());
     state.up = reply.ok();
     state.ready = reply.ok() && joined && ready;
     state.error = reply.ok() ? (joined ? "" : "joining the cluster")

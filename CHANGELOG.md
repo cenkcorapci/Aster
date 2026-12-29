@@ -3,6 +3,21 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
+## [1.8.1] - 2026-12-29
+
+Fixes for clusters, found by killing the pods of one on Kubernetes. Use this instead of 1.8.0.
+
+### Fixed
+- `/ready` said yes before a restarted node had reached the others. Whoever restarted nodes one
+  after the other could go on too early and leave the cluster without a majority.
+- When a node disappeared without closing its connections, reads could hang until it was
+  declared dead, up to 5 seconds, or longer if a name lookup hung as well. Now other nodes are
+  asked after a second, and the one that does not answer is left out until it does.
+
+### Changed
+- [Clusters](docs/cluster.md) on Kubernetes: give every pod a service of its own. With a headless
+  service, DNS can give out old addresses for half a minute.
+
 ## [1.8.0] - 2026-12-29
 
 Clusters: several servers keep copies of the same collections, and go on when one of them

@@ -143,6 +143,14 @@ std::vector<ClusterCatalog::Answer> ClusterCatalog::AskAll(
     if (!all_sent && (all_answered || gathered->failures > failures ||
                       Clock::now() >= patience)) {
       failures = gathered->failures;
+      if (Clock::now() >= patience) {
+        for (size_t i = 0; i < sent; ++i) {
+          if (std::none_of(gathered->answers.begin(), gathered->answers.end(),
+                           [&](const Answer& a) { return a.node == nodes[i]; })) {
+            if (Peer* const peer = FindPeer(nodes[i])) peer->set_slow();
+          }
+        }
+      }
       lock.unlock();
       send_until(sent + 1);
       lock.lock();
@@ -176,6 +184,8 @@ std::pair<std::vector<std::string>, size_t> ClusterCatalog::ReadOrder(
       rank = complete ? 0 : 3;
     } else if (const Peer* peer = FindPeer(node);
                peer == nullptr || !peer->up()) {
+      rank = 5;
+    } else if (peer->slow()) {
       rank = 4;
     } else if (!Contains(record.replicas, node)) {
       rank = 2;
@@ -388,14 +398,30 @@ Status ClusterCatalog::Repair(
     const Record& record, const Behind& behind,
     const std::unordered_map<RowId, std::string>& holders,
     Clock::time_point deadline) const {
+  // Reads go on with other nodes if one of these fails meanwhile.
+  const auto limit = [&](const std::string& node, size_t rows) {
+    const Peer* const peer = FindPeer(node);
+    return peer == nullptr
+               ? deadline
+               : std::min(deadline, Clock::now() + kPatience +
+                                        std::chrono::milliseconds(rows));
+  };
+  const auto failed = [&](const std::string& node, const Status& status) {
+    if (Peer* const peer = FindPeer(node);
+        peer != nullptr && status.code() == StatusCode::kUnavailable) {
+      peer->set_slow();
+    }
+    return status;
+  };
   std::map<std::string, std::set<RowId>> wanted;  // holder -> ids
   for (const auto& [_, ids] : behind) {
     for (const RowId& id : ids) wanted[holders.at(id)].insert(id);
   }
   std::unordered_map<RowId, Row> rows;
   for (const auto& [holder, ids] : wanted) {
-    auto fetched = FetchRows(record, holder, {ids.begin(), ids.end()}, deadline);
-    if (!fetched.ok()) return fetched.status();
+    auto fetched = FetchRows(record, holder, {ids.begin(), ids.end()},
+                             limit(holder, ids.size()));
+    if (!fetched.ok()) return failed(holder, fetched.status());
     for (Row& row : fetched.value()) {
       RowId id = row.id;
       rows.emplace(std::move(id), std::move(row));
@@ -413,10 +439,11 @@ Status ClusterCatalog::Repair(
     Encode(record, &payload);
     payload.U64(0);
     EncodeRows(missing, &payload);
-    const Reply reply = Ask(node, kMerge, payload.str(), deadline);
+    const Reply reply =
+        Ask(node, kMerge, payload.str(), limit(node, missing.size()));
     if (!reply.ok()) {
       return reply.status.ok() ? Status::Unavailable("the collection moved")
-                               : reply.status;
+                               : failed(node, reply.status);
     }
   }
   return Status::Ok();
@@ -548,7 +575,9 @@ Result<bool> ClusterCatalog::MergeHits(const Record& record,
   std::vector<std::string> nodes;
   for (const List& list : lists) nodes.push_back(list.node);
   const std::vector<Answer> states = AskAll(
-      kStates, payload.Take(), nodes, nodes.size(), deadline,
+      kStates, payload.Take(), nodes, nodes.size(),
+      std::min(deadline, Clock::now() + kPatience +
+                             std::chrono::milliseconds(ids.size())),
       [&](const std::vector<Answer>& got) { return got.size() == nodes.size(); });
   if (LearnFrom(states)) return false;
   struct Newest {
@@ -576,7 +605,17 @@ Result<bool> ClusterCatalog::MergeHits(const Record& record,
     }
     if (!in.Done()) return Status::Internal("malformed answer");
   }
-  if (states.size() != nodes.size()) return Failure(states);
+  if (states.size() != nodes.size()) {
+    for (const std::string& node : nodes) {
+      Peer* const peer = FindPeer(node);
+      if (peer != nullptr &&
+          std::none_of(states.begin(), states.end(),
+                       [&](const Answer& a) { return a.node == node; })) {
+        peer->set_slow();
+      }
+    }
+    return Failure(states);
+  }
 
   Behind behind;
   std::unordered_map<RowId, std::string> holders;
@@ -705,6 +744,12 @@ Result<std::vector<SearchHit>> ClusterCatalog::Find(
     std::vector<SearchHit> hits;
     const auto merged = MergeHits(*record, answers, round >= kMaxSearchRounds,
                                   deadline, &hits);
+    if (!merged.ok() &&
+        merged.status().code() == StatusCode::kUnavailable &&
+        Clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      continue;  // a node failed meanwhile, or the collection moved
+    }
     if (!merged.ok()) return merged.status();
     if (!merged.value()) {
       ++round;
