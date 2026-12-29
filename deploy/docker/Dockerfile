@@ -18,12 +18,11 @@ RUN addgroup -g 1000 aster \
  && mkdir -p /data /results \
  && chown aster:aster /data /results
 
-COPY aster /usr/local/bin/aster
-COPY aster-bench /usr/local/bin/aster-bench
-COPY su-exec /usr/local/sbin/su-exec
-COPY entrypoint.sh /entrypoint.sh
-RUN chmod 755 /usr/local/bin/aster /usr/local/bin/aster-bench \
-              /usr/local/sbin/su-exec /entrypoint.sh
+# With the mode, since a later chmod would store the files twice.
+COPY --chmod=755 aster /usr/local/bin/aster
+COPY --chmod=755 aster-bench /usr/local/bin/aster-bench
+COPY --chmod=755 su-exec /usr/local/sbin/su-exec
+COPY --chmod=755 entrypoint.sh /entrypoint.sh
 
 ENV ASTER_DATA_DIR=/data \
     ASTER_BIN=/usr/local/bin/aster \
