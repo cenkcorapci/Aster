@@ -31,8 +31,8 @@ struct HnswGraphLayout {
   size_t upper_end = HnswGraph::kHeaderBytes;
   size_t footer_begin = 0;
 
-  // File offset of each layer-0 neighbor list (u16 degree + u32[degree]),
-  // indexed by node id. Empty when node_count == 0.
+  // File offset of each layer-0 neighbor list (a degree of `degree_bytes`,
+  // then u32[degree]), indexed by node id. Empty when node_count == 0.
   std::vector<size_t> layer0_offsets;
 };
 
@@ -93,7 +93,8 @@ using HnswLayer0NeighborFn =
 
 // HNSW search that walks layers ≥ 1 exclusively from `pin` (no layer-0 I/O
 // during descent) and resolves layer-0 neighbors via `layer0`.
-// Same return contract as HnswSearch (node_id, score), best first.
+// Same return contract as HnswSearch (node_id, score), best first. Lists that
+// `layer0` fails to read count as empty, and ids beyond the graph are ignored.
 std::vector<std::pair<uint32_t, float>> HnswSearchPinned(
     Metric metric, const HnswUpperLayerPin& pin, HnswLayer0NeighborFn layer0,
     const std::vector<std::vector<float>>& vectors, VectorView query,

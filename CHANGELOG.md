@@ -72,6 +72,8 @@ number of bugs and security problems. All eight clients support the new features
 - `float16` turned values above 65,504 into infinity.
 - C++: a durable `Db` could delete data when segments with vectors of different sizes were
   merged. Ids and tags longer than 65,535 bytes damaged the segment and are now refused.
+- C++: `HnswSearchPinned` wrote out of bounds when a neighbor list named a node beyond the
+  graph.
 - S3 storage: truncated answers were taken as complete, and replaced segments were never
   deleted from the bucket.
 

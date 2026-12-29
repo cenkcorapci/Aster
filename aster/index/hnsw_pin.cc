@@ -258,7 +258,11 @@ std::vector<std::pair<uint32_t, float>> HnswSearchPinned(
                              uint16_t layer) -> std::vector<uint32_t> {
     if (layer > 0) return pin.Neighbors(node, layer);
     auto got = layer0(node);
-    return got.ok() ? std::move(got).value() : std::vector<uint32_t>{};
+    if (!got.ok()) return {};
+    // The lists come from outside, such as a damaged object in S3.
+    std::vector<uint32_t> ids = std::move(got).value();
+    std::erase_if(ids, [&](uint32_t id) { return id >= pin.node_count(); });
+    return ids;
   };
 
   top_k = std::min(top_k, pin.node_count());

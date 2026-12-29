@@ -110,6 +110,25 @@ TEST(HnswUpperLayerPin, SearchPinnedMatchesFullGraph) {
   }
 }
 
+TEST(HnswUpperLayerPin, IgnoresNeighborsBeyondTheGraph) {
+  const HnswGraph g = MakeMultiLayerFixture();
+  const std::string bytes = g.Serialize();
+  auto pin = HnswUpperLayerPin::FromSerialized(bytes);
+  ASSERT_TRUE(pin.ok());
+  const auto hits = HnswSearchPinned(
+      Metric::kL2, pin.value(),
+      [&](uint32_t node) -> Result<std::vector<uint32_t>> {
+        auto ids = HnswReadLayer0Neighbors(bytes, pin.value().layout(), node);
+        if (!ids.ok()) return ids;
+        ids.value().insert(ids.value().begin(), {4, 1703936, 0xffffffffu});
+        return ids;
+      },
+      FixtureVectors(), std::vector<float>{0.1f, 0.2f}, /*top_k=*/4,
+      /*ef_search=*/8);
+  ASSERT_EQ(hits.size(), 4u);
+  EXPECT_EQ(hits[0].first, 0u);
+}
+
 TEST(HnswUpperLayerPin, S3ColdSearchWithinBoundPinsSurviveCacheClear) {
   FakeS3Server::Options opt;
   opt.bucket = "aster-hnsw-pin";
@@ -174,30 +193,30 @@ TEST(HnswUpperLayerPin, S3ColdSearchWithinBoundPinsSurviveCacheClear) {
       [&](uint32_t node) -> Result<std::vector<uint32_t>> {
         ++layer0_fetches;
         const size_t off = pin.layout().layer0_offsets[node];
+        const size_t head = pin.layout().degree_bytes;
         const size_t max_list =
-            2u + static_cast<size_t>(HnswLayer0MaxDegree(params)) * 4u;
+            head + static_cast<size_t>(HnswLayer0MaxDegree(params)) * 4u;
         auto chunk = store.ReadRange(key, off, off + max_list);
         if (!chunk.ok()) return chunk.status();
         const std::string& raw = chunk.value();
-        if (raw.size() < 2) {
+        const auto read = [&raw](size_t at, size_t size) {
+          uint32_t v = 0;
+          for (size_t b = 0; b < size; ++b) {
+            v |= static_cast<uint32_t>(static_cast<uint8_t>(raw[at + b]))
+                 << (8 * b);
+          }
+          return v;
+        };
+        if (raw.size() < head) {
           return Status::Corruption("hnsw pin test: short layer0 chunk");
         }
-        const uint16_t degree = static_cast<uint16_t>(
-            static_cast<uint8_t>(raw[0]) |
-            (static_cast<uint16_t>(static_cast<uint8_t>(raw[1])) << 8));
-        if (raw.size() < 2u + static_cast<size_t>(degree) * 4u) {
+        const uint32_t degree = read(0, head);
+        if (raw.size() < head + static_cast<size_t>(degree) * 4u) {
           return Status::Corruption("hnsw pin test: truncated layer0 list");
         }
         std::vector<uint32_t> nbs(degree);
-        for (uint16_t i = 0; i < degree; ++i) {
-          size_t p = 2u + static_cast<size_t>(i) * 4u;
-          uint32_t v = 0;
-          for (int b = 0; b < 4; ++b) {
-            v |= static_cast<uint32_t>(static_cast<uint8_t>(raw[p + b]))
-                 << (8 * b);
-          }
-          nbs[i] = v;
-        }
+        for (uint32_t i = 0; i < degree; ++i) nbs[i] = read(head + i * 4u, 4);
+        EXPECT_EQ(nbs, built.value().Neighbors(node, 0));
         return nbs;
       },
       vectors, query, /*top_k=*/5, /*ef_search=*/16);
