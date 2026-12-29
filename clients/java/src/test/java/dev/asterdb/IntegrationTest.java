@@ -1,9 +1,25 @@
 package dev.asterdb;
 
+import static dev.asterdb.Filter.contains;
+import static dev.asterdb.Filter.eq;
+import static dev.asterdb.Filter.gt;
+import static dev.asterdb.Filter.gte;
+import static dev.asterdb.Filter.in;
+import static dev.asterdb.Filter.isNull;
+import static dev.asterdb.Filter.lt;
+import static dev.asterdb.Filter.lte;
+import static dev.asterdb.Filter.ne;
+import static dev.asterdb.Filter.notIn;
+import static dev.asterdb.Filter.notNull;
+import static dev.asterdb.Filter.prefix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -306,6 +322,307 @@ class IntegrationTest {
   }
 
   @Test
+  void columns() {
+    Collection col =
+        aster
+            .newCollection("java-columns")
+            .dimension(2)
+            .metric(Metric.L2)
+            .column("title", ColumnType.STRING, c -> c.stemmer(Stemmer.ENGLISH).englishStopwords())
+            .column("price", ColumnType.FLOAT)
+            .column("stock", ColumnType.INT)
+            .column("debt", ColumnType.BIGNUMBER)
+            .column("brand", ColumnType.STRING)
+            .column("extra", ColumnType.JSON)
+            .column("terms", ColumnType.SPARSE)
+            .create();
+    try {
+      Map<String, ColumnInfo> columns = col.info().columns();
+      assertEquals(
+          List.of("title", "price", "stock", "debt", "brand", "extra", "terms"),
+          List.copyOf(columns.keySet()));
+      assertEquals(new ColumnInfo(ColumnType.FLOAT), columns.get("price"));
+      assertEquals(
+          new ColumnInfo(
+              ColumnType.STRING, true, Tokenizer.WORD, Stemmer.ENGLISH, List.of("_english_"), true,
+              true, false, 1, 40, 0, 0, 1.2, 0.75),
+          columns.get("title"));
+
+      Map<String, Object> extra = Map.of("k \"q\"", Arrays.asList(1, null, 0.5, "ü😀\n", true));
+      Document a =
+          Document.builder("a")
+              .vector(1, 0)
+              .column("title", "The desk lamps")
+              .column("price", 9.5)
+              .column("stock", (1L << 53) + 1)
+              .column("debt", new BigDecimal("12345678901234567890.50"))
+              .column("brand", "acme")
+              .column("extra", extra)
+              .column("terms", SparseVector.of(Map.of(7, 1.5, 3, 0.5)))
+              .timestamp(7)
+              .build();
+      col.upsert(a);
+      col.upsertBatch(
+          List.of(
+              Document.builder("b")
+                  .vector(2, 0)
+                  .columns(Map.of("title", "Lamp", "price", 20, "brand", "acme"))
+                  .build(),
+              Document.builder("c")
+                  .vector(3, 0)
+                  .columns(Map.of("title", "chair", "brand", "say \"ü\"", "price", 15))
+                  .column("extra", null)
+                  .build(),
+              Document.builder("d")
+                  .vector(4, 0)
+                  .column("terms", SparseVector.of(new long[] {3}, new float[] {2}))
+                  .build()));
+
+      for (boolean flushed : List.of(false, true)) {
+        if (flushed) {
+          col.flush();
+        }
+        Values stored = col.get("a").orElseThrow().columns();
+        assertEquals("The desk lamps", stored.getString("title"));
+        assertEquals(9.5, stored.getDouble("price"));
+        assertEquals(9007199254740993L, stored.getLong("stock"));
+        assertEquals(new BigDecimal("12345678901234567890.5"), stored.getDecimal("debt"));
+        assertEquals(Values.plain(extra), stored.get("extra"));
+        assertEquals(a.columns().getSparse("terms"), stored.getSparse("terms"));
+        assertEquals(20.0, col.get("b").orElseThrow().columns().getDouble("price"));
+        assertEquals("say \"ü\"", col.get("c").orElseThrow().columns().getString("brand"));
+
+        assertEquals(List.of("b", "a"), ids(col.match("title", "the lamp").run()));
+        assertEquals(List.of("a"), ids(col.match("title", "desk lamp", m -> m.all()).run()));
+        SparseVector three = SparseVector.of(Map.of(3, 1));
+        assertEquals(List.of("d", "a"), ids(col.match("terms", three).run()));
+        Hit both =
+            col.query(1, 0).weight(0.5).match("title", "chair", m -> m.weight(3)).run().get(0);
+        assertEquals("c", both.id());
+        assertEquals(Set.of("vector", "title"), both.scores().keySet());
+        assertEquals(
+            List.of("d"),
+            ids(col.like("a").match("terms", three, m -> m.weight(50)).topK(1).run()));
+
+        assertEquals(List.of("a", "c"), found(col, lt("price", 16)));
+        assertEquals(List.of("b"), found(col, gt("price", 9.5).and(lte("price", 20)).and(eq("brand", "acme"))));
+        assertEquals(List.of("c"), found(col, in("brand", "say \"ü\"").and(gte("price", 15))));
+        assertEquals(List.of("c", "d"), found(col, eq("brand", "say \"ü\"").or(isNull("brand"))));
+        assertEquals(List.of("a", "b"), found(col, notIn("brand", List.of("say \"ü\""))));
+        assertEquals(List.of("a", "b", "c"), found(col, notNull("brand")));
+        assertEquals(List.of("b", "c", "d"), found(col, isNull("extra")));
+        assertEquals(List.of("a"), found(col, eq("stock", 9007199254740993L)));
+        assertEquals(List.of(), found(col, eq("stock", 9007199254740992L)));
+        assertEquals(List.of("a"), found(col, eq("debt", new BigDecimal("12345678901234567890.5"))));
+        assertEquals(List.of("a", "b"), found(col, ne("title", "chair")));
+        assertEquals(List.of("b"), found(col, prefix("title", "Lam")));
+        assertEquals(List.of("a", "b"), found(col, contains("title", "am")));
+        assertEquals(
+            List.of("a"), ids(col.query(1, 0).where(lt("price", 16)).where(eq("brand", "acme")).run()));
+
+        assertEquals(List.of("b", "c", "a", "d"), ids(col.query(1, 0).sort("-price").run()));
+        assertEquals(
+            List.of("b", "a", "c", "d"), ids(col.query(1, 0).sort("brand", "-price").run()));
+        assertEquals(
+            List.of("b", "a"), ids(col.query(1, 0).candidates(2).sort("-price").run()));
+        Hit hit = col.query(1, 0).topK(1).select("stock", "terms").run().get(0);
+        assertEquals(Set.of("stock", "terms"), hit.columns().asMap().keySet());
+        assertEquals(9007199254740993L, hit.columns().getLong("stock"));
+        assertEquals(a.columns().getSparse("terms"), hit.columns().getSparse("terms"));
+        assertEquals(
+            stored, col.query(1, 0).topK(1).select("*").run().get(0).columns());
+        assertTrue(col.query(1, 0).run().get(0).columns().isEmpty());
+
+        List<Group> groups =
+            col.query(1, 0)
+                .groupBy("brand", 2)
+                .aggregate("n", Aggregate.count())
+                .aggregate("priced", Aggregate.count("price"))
+                .aggregate("cheapest", Aggregate.min("price"))
+                .aggregate("dearest", Aggregate.max("price"))
+                .aggregate("mean", Aggregate.avg("price"))
+                .aggregate("stock", Aggregate.sum("stock"))
+                .select("price")
+                .runGroups();
+        assertEquals(
+            Arrays.asList("acme", "say \"ü\"", null), groups.stream().map(Group::value).toList());
+        assertEquals(
+            List.of(List.of("a", "b"), List.of("c"), List.of("d")),
+            groups.stream().map(group -> ids(group.hits())).toList());
+        assertEquals(2, groups.get(0).count());
+        assertEquals(20.0, groups.get(0).hits().get(1).columns().getDouble("price"));
+        assertEquals(
+            Values.of(
+                Map.of(
+                    "n", 2, "priced", 2, "cheapest", 9.5, "dearest", 20, "mean", 14.75, "stock",
+                    9007199254740993L)),
+            groups.get(0).aggregates());
+        assertEquals(null, groups.get(2).aggregates().getDouble("cheapest"));
+        assertEquals(List.of("a", "c", "d"), ids(col.query(1, 0).groupBy("brand").run()));
+        Group all =
+            col.query(1, 0).aggregate("n", Aggregate.count()).runGroupsAsync().join().get(0);
+        assertEquals(List.of("a", "b", "c", "d"), ids(all.hits()));
+        assertEquals(null, all.value());
+        assertEquals(4L, all.aggregates().getLong("n"));
+        Group none =
+            col.query(1, 0)
+                .where(lt("price", 0))
+                .aggregate("n", Aggregate.count())
+                .runGroups()
+                .get(0);
+        assertEquals(List.of(0L, List.of()), List.of(none.count(), none.hits()));
+        assertEquals(
+            List.of(), col.query(1, 0).where(lt("price", 0)).groupBy("brand").runGroups());
+      }
+      assertThrows(IllegalStateException.class, () -> col.query(1, 0).runGroups());
+      assertStatus(400, () -> found(col, eq("nope", 1)));
+      Document unknown = Document.builder("x").vector(1, 0).column("nope", 1).build();
+      assertStatus(400, () -> col.upsert(unknown));
+    } finally {
+      col.drop();
+    }
+  }
+
+  private static List<String> found(Collection col, Filter filter) {
+    return ids(col.query(1, 0).where(filter).run());
+  }
+
+  @Test
+  void collectionsWithoutVectors() {
+    Collection col =
+        aster
+            .newCollection("java-texts")
+            .column(
+                "body",
+                ColumnType.TEXT,
+                c ->
+                    c.tokenizer(Tokenizer.PREFIX)
+                        .stopwords("inc")
+                        .englishStopwords()
+                        .foldAccents(false)
+                        .lowercase(true)
+                        .turkish(true)
+                        .minLength(2)
+                        .maxLength(30)
+                        .minPrefix(3)
+                        .maxPrefix(10)
+                        .k1(1.5)
+                        .b(0.5))
+            .create();
+    try {
+      CollectionInfo info = col.info();
+      assertEquals(
+          List.of(0, Metric.UNKNOWN, Index.UNKNOWN, Encoding.UNKNOWN, 1),
+          List.of(
+              info.dimension(), info.metric(), info.index(), info.encoding(), info.virtualNodes()));
+      ColumnInfo body =
+          new ColumnInfo(
+              ColumnType.TEXT, true, Tokenizer.PREFIX, Stemmer.NONE, List.of("_english_", "inc"),
+              true, false, true, 2, 30, 3, 10, 1.5, 0.5);
+      assertEquals(Map.of("body", body), info.columns());
+      assertTrue(aster.listCollections().contains(info));
+      Document doc =
+          Document.builder("1").column("body", "hello world").tag("t").timestamp(7).build();
+      col.upsert(doc);
+      col.upsertBatch(List.of(Document.builder("2").column("body", "word").build()));
+      assertEquals(doc, col.get("1").orElseThrow());
+      assertEquals(List.of("1"), ids(col.match("body", "Worl").run()));
+      assertEquals(List.of("1"), ids(col.match("body", "wor").tag("t").run()));
+      assertStatus(400, () -> col.query(1).run());
+    } finally {
+      col.drop();
+    }
+  }
+
+  @Test
+  void timeToLive() throws InterruptedException {
+    Collection col =
+        aster.newCollection("java-ttl").dimension(1).ttl(Duration.ofHours(1)).create();
+    try {
+      assertEquals(Duration.ofHours(1), col.info().ttl());
+      col.upsert(Document.builder("hour").vector(1).build());
+      col.upsert(Document.builder("short").vector(1).ttl(Duration.ofMillis(10)).build());
+      col.upsert(Document.builder("stays").vector(1).ttl(Duration.ZERO).build());
+      assertEquals(null, col.get("stays").orElseThrow().expiresAt());
+      Document hour = col.get("hour").orElseThrow();
+      long written = hour.timestamp() / 1_000_000;
+      assertEquals(3600, hour.expiresAt().getEpochSecond() - written);
+      assertEquals(hour.expiresAt().truncatedTo(ChronoUnit.MICROS), hour.expiresAt());
+      assertTrue(col.get("short").isPresent());
+      assertEquals(Duration.ZERO, col.configure().ttl(Duration.ZERO).apply().ttl());
+      Thread.sleep(1100);
+      assertTrue(col.get("short").isEmpty());
+      assertEquals(Set.of("hour", "stays"), Set.copyOf(ids(col.query(1).run())));
+      col.upsert(Document.builder("new").vector(1).build());
+      assertEquals(null, col.get("new").orElseThrow().expiresAt());
+    } finally {
+      col.drop();
+    }
+  }
+
+  @Test
+  void queries() {
+    AsterClient named =
+        AsterClient.builder().url(System.getenv("ASTER_URL")).name("java tests & co").build();
+    assertEquals(List.of(), named.queries("java tests & co"));
+    assertEquals(0, named.stopQueries("java tests & co"));
+    assertStatus(404, () -> named.stopQuery("nothing/there"));
+    assertThrows(IllegalArgumentException.class, () -> AsterClient.builder().name("ü"));
+
+    // Slow to look through, as all of it is in memory only.
+    Collection col =
+        named
+            .newCollection("java-slow")
+            .column("body", ColumnType.TEXT, c -> c.search())
+            .create();
+    try {
+      col.upsertBatch(
+          IntStream.range(0, 10_000)
+              .mapToObj(i -> Document.builder("" + i).column("body", "a b c d e f g").build())
+              .toList());
+      Query slow = col.match("body", "a b c d e f g");
+      for (boolean one : List.of(true, false)) {
+        int stopped = 0;
+        for (int round = 0; round < 200 && stopped == 0; round++) {
+          List<CompletableFuture<List<Hit>>> searches =
+              IntStream.range(0, 8).mapToObj(i -> slow.runAsync()).toList();
+          List<RunningQuery> running = List.of();
+          while (running.isEmpty() && !searches.stream().allMatch(CompletableFuture::isDone)) {
+            running = aster.queries("java tests & co");
+          }
+          if (!running.isEmpty()) {
+            RunningQuery query = running.get(0);
+            assertEquals(
+                List.of("java tests & co", "java-slow", "search"),
+                List.of(query.client(), query.collection(), query.operation()));
+            assertTrue(!query.id().isEmpty() && !query.running().isNegative());
+            if (one) {
+              try {
+                aster.stopQuery(query.id());
+              } catch (AsterException e) {
+                assertEquals(404, e.status()); // it was done already
+              }
+            } else {
+              aster.stopQueries("java tests & co");
+            }
+          }
+          for (CompletableFuture<List<Hit>> search : searches) {
+            try {
+              search.join();
+            } catch (CompletionException e) {
+              assertEquals(499, ((AsterException) e.getCause()).status());
+              stopped++;
+            }
+          }
+        }
+        assertTrue(stopped > 0);
+      }
+    } finally {
+      col.drop();
+    }
+  }
+
+  @Test
   void newestWriteWins() {
     withCollection(
         "java-newest",
@@ -393,9 +710,20 @@ class IntegrationTest {
       assertEquals(List.of("a", "b"), ids(careful.query(1, 0).run()));
       careful.delete("b");
       assertTrue(careful.get("b").isEmpty());
-      info = col.configure().replicationFactor(3).readConsistency(Consistency.QUORUM).apply();
-      assertEquals(3, info.replicationFactor());
-      assertEquals(Consistency.QUORUM, info.readConsistency());
+      info = col.configure().maxVectors(100).apply();
+      assertEquals(List.of(2, 1), List.of(info.replicationFactor(), info.virtualNodes()));
+      Collection split =
+          client.newCollection("java-parts").dimension(2).metric(Metric.L2).virtualNodes(8).create();
+      try {
+        assertEquals(8, split.info().virtualNodes());
+        split.upsertBatch(
+            IntStream.range(0, 50)
+                .mapToObj(i -> Document.builder("" + i).vector(1, i).build())
+                .toList());
+        assertEquals(List.of("0", "1", "2"), ids(split.query(1, 0).topK(3).run()));
+      } finally {
+        split.drop();
+      }
     } finally {
       col.drop();
     }

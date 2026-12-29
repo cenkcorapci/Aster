@@ -1,7 +1,8 @@
 package dev.asterdb.scaladsl
 
+import java.math.{BigDecimal => JavaDecimal}
 import java.time.{Duration => JavaDuration}
-import java.util.{Map => JavaMap}
+import java.util.{List => JavaList, Map => JavaMap}
 import java.util.concurrent.{CompletableFuture, CompletionException}
 
 import scala.collection.immutable.ArraySeq
@@ -9,6 +10,7 @@ import scala.concurrent.duration._
 import scala.concurrent.{Future, Promise}
 import scala.jdk.CollectionConverters._
 import scala.jdk.OptionConverters._
+import scala.util.control.NonFatal
 
 import dev.{asterdb => java}
 
@@ -102,13 +104,26 @@ final class AsterClient[F[_]] private (underlying: java.AsterClient)(implicit F:
     }
   }
 
+  /** Creates a collection without vectors, whose documents have only columns, or
+    * returns the existing one of that name unchanged (server 1.9.0 or newer).
+    *
+    * {{{
+    * val body = ColumnSettings(ColumnType.Text).searchable
+    * aster.createCollection("texts", Settings().withColumn("body", body))
+    * }}}
+    */
+  def createCollection(name: String, settings: Settings): F[Collection[F]] =
+    create(name, settings)(_ => ())
+
   private def create(name: String, settings: Settings)(
       describe: java.CollectionBuilder => Unit
   ): F[Collection[F]] = F.async { () =>
-    val builder = underlying.newCollection(name)
-    describe(builder)
-    ToJava.all(settings, builder)
-    builder.createAsync().thenApply(new Collection[F](_))
+    ToJava.attempt {
+      val builder = underlying.newCollection(name)
+      describe(builder)
+      ToJava.all(settings, builder)
+      builder.createAsync().thenApply(new Collection[F](_))
+    }
   }
 
   /** Describes every collection. */
@@ -130,6 +145,25 @@ final class AsterClient[F[_]] private (underlying: java.AsterClient)(implicit F:
     }
   }
 
+  /** The searches that are running, the longest first (server 1.9.0 or newer). */
+  def queries: F[Seq[RunningQuery]] =
+    F.async(() => underlying.queriesAsync().thenApply(_.asScala.map(FromJava.running).toList))
+
+  /** The running searches of the clients with this `name`. */
+  def queriesOf(client: String): F[Seq[RunningQuery]] = F.async { () =>
+    underlying.queriesAsync(client).thenApply(_.asScala.map(FromJava.running).toList)
+  }
+
+  /** Stops one of the `queries`. Whoever waits for it gets an `AsterException`
+    * with status 499. Fails with status 404 if it is not running any more.
+    */
+  def stopQuery(id: String): F[Unit] =
+    F.async(() => underlying.stopQueryAsync(id).thenApply(_ => ()))
+
+  /** Stops all searches of the clients with this `name`. Returns how many. */
+  def stopQueries(client: String): F[Long] =
+    F.async(() => underlying.stopQueriesAsync(client).thenApply(_.longValue))
+
   /** Flushes every collection, for example before a shutdown. Returns how many. */
   def flushAll: F[Long] = F.async(() => underlying.flushAllAsync().thenApply(_.longValue))
 
@@ -138,6 +172,114 @@ final class AsterClient[F[_]] private (underlying: java.AsterClient)(implicit F:
 }
 
 private object ToJava {
+
+  /** What cannot be sent fails like any other request. */
+  def attempt[A](start: => CompletableFuture[A]): CompletableFuture[A] =
+    try start
+    catch {
+      case NonFatal(e) =>
+        CompletableFuture.failedFuture(new java.AsterException(0, e.getMessage, e))
+    }
+
+  def duration(time: FiniteDuration): JavaDuration = JavaDuration.ofNanos(time.toNanos)
+
+  /** What `java.Values` takes. */
+  def value(v: Value): AnyRef = v match {
+    case Value.Null => null
+    case Value.Bool(on) => Boolean.box(on)
+    case Value.Number(number) => number.bigDecimal
+    case Value.Text(text) => text
+    case Value.Items(items) => items.map(value).asJava
+    case Value.Fields(fields) => fields.map { case (name, field) => name -> value(field) }.asJava
+  }
+
+  private def columnType(t: ColumnType): java.ColumnType = t match {
+    case ColumnType.Int => java.ColumnType.INT
+    case ColumnType.Float => java.ColumnType.FLOAT
+    case ColumnType.BigNumber => java.ColumnType.BIGNUMBER
+    case ColumnType.String => java.ColumnType.STRING
+    case ColumnType.Text => java.ColumnType.TEXT
+    case ColumnType.Json => java.ColumnType.JSON
+    case ColumnType.Sparse => java.ColumnType.SPARSE
+    case ColumnType.Unknown => java.ColumnType.UNKNOWN
+  }
+
+  private def column(name: String, column: ColumnSettings, builder: java.CollectionBuilder): Unit =
+    builder.column(
+      name,
+      columnType(column.kind),
+      c =>
+        column.search.foreach { text =>
+          c.search()
+            .tokenizer(text.tokenizer match {
+              case Tokenizer.Word => java.Tokenizer.WORD
+              case Tokenizer.Whitespace => java.Tokenizer.WHITESPACE
+              case Tokenizer.Prefix => java.Tokenizer.PREFIX
+              case Tokenizer.Unknown => java.Tokenizer.UNKNOWN
+            })
+            .stemmer(text.stemmer match {
+              case Stemmer.Off => java.Stemmer.NONE
+              case Stemmer.English => java.Stemmer.ENGLISH
+              case Stemmer.Unknown => java.Stemmer.UNKNOWN
+            })
+            .stopwords(text.stopwords: _*)
+            .lowercase(text.lowercase)
+            .foldAccents(text.foldAccents)
+            .turkish(text.turkish)
+            .minLength(text.minLength)
+            .maxLength(text.maxLength)
+            .minPrefix(text.minPrefix)
+            .maxPrefix(text.maxPrefix)
+            .k1(text.k1)
+            .b(text.b)
+          if (text.englishStopwords) c.englishStopwords()
+        }
+    )
+
+  private def filter(f: Filter): java.Filter = f match {
+    case Filter.Both(left, right) => filter(left).and(filter(right))
+    case Filter.Either(left, right) => filter(left).or(filter(right))
+    case Filter.Condition(column, operator, what) =>
+      (operator, what) match {
+        case ("in", Value.Items(items)) => java.Filter.in(column, items.map(value).asJava)
+        case ("not_in", Value.Items(items)) => java.Filter.notIn(column, items.map(value).asJava)
+        case ("prefix", Value.Text(start)) => java.Filter.prefix(column, start)
+        case ("contains", Value.Text(part)) => java.Filter.contains(column, part)
+        case ("eq", _) => java.Filter.eq(column, value(what))
+        case ("ne", _) => java.Filter.ne(column, value(what))
+        case ("lt", _) => java.Filter.lt(column, value(what))
+        case ("lte", _) => java.Filter.lte(column, value(what))
+        case ("gt", _) => java.Filter.gt(column, value(what))
+        case ("gte", _) => java.Filter.gte(column, value(what))
+        case _ => throw new IllegalArgumentException(s"unknown condition $operator")
+      }
+  }
+
+  private def aggregate(a: Aggregate): java.Aggregate = a match {
+    case Aggregate.Count => java.Aggregate.count()
+    case Aggregate.CountOf(column) => java.Aggregate.count(column)
+    case Aggregate.Min(column) => java.Aggregate.min(column)
+    case Aggregate.Max(column) => java.Aggregate.max(column)
+    case Aggregate.Sum(column) => java.Aggregate.sum(column)
+    case Aggregate.Avg(column) => java.Aggregate.avg(column)
+  }
+
+  private def search(m: Match, query: java.Query): Unit = {
+    val options: java.MatchBuilder => Unit = { builder =>
+      builder.weight(m.weight)
+      if (m.all) builder.all()
+    }
+    (m.what, m.what.asSparse) match {
+      case (Value.Text(text), _) => query.`match`(m.column, text, options(_))
+      case (_, Some(weights)) =>
+        val sparse = java.SparseVector.of(weights.keys.toArray, weights.values.toArray)
+        query.`match`(m.column, sparse, options(_))
+      case _ =>
+        throw new IllegalArgumentException(s"match of ${m.column} needs a text or Value.sparse")
+    }
+    ()
+  }
+
   def metric(m: Metric): java.Metric = m match {
     case Metric.Cosine => java.Metric.COSINE
     case Metric.L2 => java.Metric.L2
@@ -182,9 +324,7 @@ private object ToJava {
     settings.memoryBudgetBytes.foreach(builder.memoryBudgetBytes(_))
     settings.maxQps.foreach(builder.maxQps(_))
     settings.storageQuotaBytes.foreach(builder.storageQuotaBytes(_))
-    settings.replicationFactor.foreach(builder.replicationFactor(_))
-    settings.writeConsistency.foreach(c => builder.writeConsistency(consistency(c)))
-    settings.readConsistency.foreach(c => builder.readConsistency(consistency(c)))
+    settings.ttl.foreach(time => builder.ttl(duration(time)))
   }
 
   def all(settings: Settings, builder: java.CollectionBuilder): Unit = {
@@ -193,6 +333,11 @@ private object ToJava {
     settings.hnswM.foreach(builder.hnswM(_))
     settings.hnswEfConstruction.foreach(builder.hnswEfConstruction(_))
     settings.ivfLists.foreach(builder.ivfLists(_))
+    settings.replicationFactor.foreach(builder.replicationFactor(_))
+    settings.writeConsistency.foreach(c => builder.writeConsistency(consistency(c)))
+    settings.readConsistency.foreach(c => builder.readConsistency(consistency(c)))
+    settings.virtualNodes.foreach(builder.virtualNodes(_))
+    settings.columns.foreach { case (name, chosen) => column(name, chosen, builder) }
     changeable(settings, builder)
   }
 
@@ -217,13 +362,17 @@ private object ToJava {
       d.tags.asJava,
       d.metadata,
       d.timestamp.map(Long.box).orNull,
-      vectors(d.vectors)
+      vectors(d.vectors),
+      java.Values.of(d.columns.map { case (name, v) => name -> value(v) }.asJava),
+      d.ttl.map(duration).orNull,
+      null
     )
 
   def query(q: Query, collection: java.Collection): java.Query = {
     val query = q.like match {
       case Some(id) => collection.like(id)
-      case None if q.vectors.isEmpty => collection.query(q.vector.toArray: _*)
+      case None if q.vectors.isEmpty && (q.vector.nonEmpty || q.matches.isEmpty) =>
+        collection.query(q.vector.toArray: _*)
       case None => collection.query(vectors(q.vectors))
     }
     query.topK(q.topK).tags(q.tags.asJava).fields(q.fields: _*)
@@ -233,6 +382,14 @@ private object ToJava {
     q.minScore.foreach(query.minScore(_))
     q.fusion.foreach(f => query.fusion(fusion(f)))
     q.weights.foreach { case (name, weight) => query.weight(name, weight) }
+    q.weight.foreach(query.weight(_))
+    q.matches.foreach(search(_, query))
+    if (q.select.nonEmpty) query.select(q.select: _*)
+    q.candidates.foreach(query.candidates(_))
+    q.where.foreach(f => query.where(filter(f)))
+    query.sort(q.sort: _*)
+    q.groupBy.foreach(query.groupBy(_, q.groupSize))
+    q.aggregates.foreach { case (name, how) => query.aggregate(name, aggregate(how)) }
     query
   }
 }
@@ -269,6 +426,63 @@ private object FromJava {
     case java.Consistency.QUORUM => Some(Consistency.Quorum)
     case java.Consistency.ALL => Some(Consistency.All)
     case java.Consistency.UNKNOWN => None
+  }
+
+  private def value(json: Any): Value = json match {
+    case null => Value.Null
+    case on: Boolean => Value.Bool(on)
+    case text: String => Value.Text(text)
+    case number: JavaDecimal => Value.Number(BigDecimal.exact(number))
+    case number: Number => Value.Number(BigDecimal.exact(number.toString))
+    case items: JavaList[_] => Value.Items(items.asScala.map(value).toList)
+    case fields: JavaMap[_, _] =>
+      Value.Fields(fields.asScala.map { case (name, field) => name.toString -> value(field) }.toMap)
+    case other => Value.Text(other.toString)
+  }
+
+  private def values(v: java.Values): Map[String, Value] =
+    v.asMap.asScala.map { case (name, json) => name -> value(json) }.toMap
+
+  private def column(c: java.ColumnInfo): ColumnSettings = {
+    val kind = c.`type` match {
+      case java.ColumnType.INT => ColumnType.Int
+      case java.ColumnType.FLOAT => ColumnType.Float
+      case java.ColumnType.BIGNUMBER => ColumnType.BigNumber
+      case java.ColumnType.STRING => ColumnType.String
+      case java.ColumnType.TEXT => ColumnType.Text
+      case java.ColumnType.JSON => ColumnType.Json
+      case java.ColumnType.SPARSE => ColumnType.Sparse
+      case java.ColumnType.UNKNOWN => ColumnType.Unknown
+    }
+    val default = TextSearch()
+    val builtIn = "_english_"
+    val words = c.stopwords.asScala.toList
+    val search = TextSearch(
+      c.tokenizer match {
+        case java.Tokenizer.WORD => Tokenizer.Word
+        case java.Tokenizer.WHITESPACE => Tokenizer.Whitespace
+        case java.Tokenizer.PREFIX => Tokenizer.Prefix
+        case java.Tokenizer.UNKNOWN => Tokenizer.Unknown
+      },
+      c.stemmer match {
+        case java.Stemmer.NONE => Stemmer.Off
+        case java.Stemmer.ENGLISH => Stemmer.English
+        case java.Stemmer.UNKNOWN => Stemmer.Unknown
+      },
+      words.contains(builtIn),
+      words.filter(_ != builtIn),
+      c.lowercase,
+      c.foldAccents,
+      c.turkish,
+      c.minLength,
+      c.maxLength,
+      // Only reported for the tokenizer that has them.
+      positive(c.minPrefix).getOrElse(default.minPrefix),
+      positive(c.maxPrefix).getOrElse(default.maxPrefix),
+      c.k1,
+      c.b
+    )
+    ColumnSettings(kind, if (c.search) Some(search) else None)
   }
 
   /** The settings of an index are never 0, unless they are not reported. */
@@ -313,7 +527,10 @@ private object FromJava {
       encoding(i.encoding),
       i.vectors.asScala.map { case (name, v) => name -> vector(v) }.toMap,
       i.replicas.asScala.toList,
-      i.moving
+      i.moving,
+      i.columns.asScala.map { case (name, c) => name -> column(c) }.toMap,
+      Some(i.ttl.getSeconds).filter(_ > 0).map(_.seconds),
+      i.virtualNodes
     )
   }
 
@@ -324,31 +541,52 @@ private object FromJava {
       d.tags.asScala.toList,
       d.metadata,
       Option(d.timestamp).map(_.longValue),
-      d.vectors.asScala.map { case (name, v) => name -> ArraySeq.unsafeWrapArray(v) }.toMap
+      d.vectors.asScala.map { case (name, v) => name -> ArraySeq.unsafeWrapArray(v) }.toMap,
+      values(d.columns),
+      expiresAt = Option(d.expiresAt)
     )
 
   def hit(h: java.Hit): Hit =
-    Hit(h.id, h.score, h.scores.asScala.map { case (name, s) => name -> s.doubleValue }.toMap)
+    Hit(
+      h.id,
+      h.score,
+      h.scores.asScala.map { case (name, s) => name -> s.doubleValue }.toMap,
+      values(h.columns)
+    )
+
+  def group(g: java.Group): Group =
+    Group(Option(g.value).map(value), g.hits.asScala.map(hit).toList, g.count, values(g.aggregates))
+
+  def running(q: java.RunningQuery): RunningQuery =
+    RunningQuery(q.id, q.client, q.collection, q.operation, q.running.toMillis.millis)
 }
 
 object AsterClient {
 
-  /** A client whose operations return `Future`s. Performs no I/O. */
+  /** A client whose operations return `Future`s. Performs no I/O.
+    *
+    * @param name who is asking, such as the name of your service, to recognise
+    *   its searches in `queries`. ASCII only
+    */
   def apply(
       url: String,
       apiKey: Option[String] = None,
-      timeout: FiniteDuration = 30.seconds
-  ): AsterClient[Future] = in[Future](url, apiKey, timeout)
+      timeout: FiniteDuration = 30.seconds,
+      name: Option[String] = None
+  ): AsterClient[Future] = in[Future](url, apiKey, timeout, name)
 
   /** A client for any effect that has an [[Effect]]. Performs no I/O. */
   def in[F[_]: Effect](
       url: String,
       apiKey: Option[String] = None,
-      timeout: FiniteDuration = 30.seconds
+      timeout: FiniteDuration = 30.seconds,
+      name: Option[String] = None
   ): AsterClient[F] = {
     val builder =
       java.AsterClient.builder().url(url).timeout(JavaDuration.ofMillis(timeout.toMillis))
-    new AsterClient[F](apiKey.fold(builder)(builder.apiKey).build())
+    apiKey.foreach(builder.apiKey(_))
+    name.foreach(builder.name(_))
+    new AsterClient[F](builder.build())
   }
 }
 
@@ -369,13 +607,17 @@ final class Collection[F[_]] private[scaladsl] (underlying: java.Collection)(imp
 
   /** Inserts or replaces one document. */
   def upsert(document: Document): F[Unit] =
-    F.async(() => underlying.upsertAsync(ToJava.document(document)).thenApply(_ => ()))
+    F.async { () =>
+      ToJava.attempt(underlying.upsertAsync(ToJava.document(document)).thenApply(_ => ()))
+    }
 
   /** Writes many documents in one request (server 1.2.0 or newer). Limited to
     * 16 MiB and 10,000 documents with distinct ids.
     */
   def upsertAll(documents: Iterable[Document]): F[Unit] = F.async { () =>
-    underlying.upsertBatchAsync(documents.map(ToJava.document).toSeq.asJava).thenApply(_ => ())
+    ToJava.attempt {
+      underlying.upsertBatchAsync(documents.map(ToJava.document).toSeq.asJava).thenApply(_ => ())
+    }
   }
 
   /** The document, or None if there is none. */
@@ -388,7 +630,21 @@ final class Collection[F[_]] private[scaladsl] (underlying: java.Collection)(imp
 
   /** The nearest documents, best first. */
   def search(query: Query): F[Seq[Hit]] = F.async { () =>
-    ToJava.query(query, underlying).runAsync().thenApply(_.asScala.map(FromJava.hit).toList)
+    ToJava.attempt {
+      ToJava.query(query, underlying).runAsync().thenApply(_.asScala.map(FromJava.hit).toList)
+    }
+  }
+
+  /** The groups of a query with `groupedBy`, with their hits (server 1.9.0 or
+    * newer). With only `computing`, it is one group with all hits.
+    */
+  def searchGroups(query: Query): F[Seq[Group]] = F.async { () =>
+    ToJava.attempt {
+      ToJava
+        .query(query, underlying)
+        .runGroupsAsync()
+        .thenApply(_.asScala.map(FromJava.group).toList)
+    }
   }
 
   /** The configuration. */
@@ -401,17 +657,31 @@ final class Collection[F[_]] private[scaladsl] (underlying: java.Collection)(imp
     * {{{
     * products.configure(Settings().withMaxVectors(2000000).withHnswEfSearch(128))
     * }}}
+    *
+    * Settings that are fixed when a collection is created, such as columns and
+    * replication, fail with status 0.
     */
   def configure(changes: Settings): F[CollectionInfo] = F.async { () =>
     import changes._
-    val fixed = Seq(index, encoding, hnswM, hnswEfConstruction, ivfLists)
-    if (fixed.forall(_.isEmpty)) {
+    val fixed = Seq(
+      "index" -> index,
+      "encoding" -> encoding,
+      "hnswM" -> hnswM,
+      "hnswEfConstruction" -> hnswEfConstruction,
+      "ivfLists" -> ivfLists,
+      "replicationFactor" -> replicationFactor,
+      "writeConsistency" -> writeConsistency,
+      "readConsistency" -> readConsistency,
+      "columns" -> columns.headOption,
+      "virtualNodes" -> virtualNodes
+    ).collect { case (name, Some(_)) => name }
+    if (fixed.isEmpty) ToJava.attempt {
       val configuration = underlying.configure()
       ToJava.changeable(changes, configuration)
       configuration.applyAsync().thenApply(FromJava.info(_))
-    } else {
-      val message =
-        "index, encoding, hnswM, hnswEfConstruction and ivfLists are fixed when a collection is created"
+    }
+    else {
+      val message = s"fixed when a collection is created: ${fixed.mkString(", ")}"
       CompletableFuture.failedFuture(new java.AsterException(0, message, null))
     }
   }

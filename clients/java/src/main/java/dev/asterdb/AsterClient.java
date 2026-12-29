@@ -34,6 +34,7 @@ public final class AsterClient {
   private final String base;
   private final String apiKey;
   private final Duration timeout;
+  private final String name;
 
   private AsterClient(Builder builder) {
     this.http =
@@ -44,6 +45,7 @@ public final class AsterClient {
     this.base = builder.url.replaceAll("/+$", "");
     this.apiKey = builder.apiKey;
     this.timeout = builder.timeout;
+    this.name = builder.name;
   }
 
   /** Starts a client. */
@@ -56,6 +58,7 @@ public final class AsterClient {
     private String url = "http://127.0.0.1:8080";
     private String apiKey;
     private Duration timeout = Duration.ofSeconds(30);
+    private String name;
 
     private Builder() {}
 
@@ -74,6 +77,20 @@ public final class AsterClient {
     /** Per request. Default 30 seconds. */
     public Builder timeout(Duration timeout) {
       this.timeout = timeout;
+      return this;
+    }
+
+    /**
+     * Who is asking, such as the name of your service, to recognise its searches: see {@link
+     * AsterClient#queries(String)}.
+     *
+     * @throws IllegalArgumentException if it has other characters than those of ASCII
+     */
+    public Builder name(String name) {
+      if (name != null && !name.chars().allMatch(c -> c >= ' ' && c <= '~')) {
+        throw new IllegalArgumentException("the name of a client must be printable ASCII: " + name);
+      }
+      this.name = name;
       return this;
     }
 
@@ -127,6 +144,58 @@ public final class AsterClient {
     return send("GET", "/v1/cluster", () -> "").thenApply(Cluster::of);
   }
 
+  /** The searches that are running, the longest first (server 1.9.0 or newer). */
+  public List<RunningQuery> queries() {
+    return await(queriesAsync());
+  }
+
+  /** The searches that are running, the longest first (server 1.9.0 or newer). */
+  public CompletableFuture<List<RunningQuery>> queriesAsync() {
+    return queriesAt("/v1/queries");
+  }
+
+  /** The running searches of the clients with this {@link Builder#name}. */
+  public List<RunningQuery> queries(String client) {
+    return await(queriesAsync(client));
+  }
+
+  /** The running searches of the clients with this {@link Builder#name}. */
+  public CompletableFuture<List<RunningQuery>> queriesAsync(String client) {
+    return queriesAt("/v1/queries?client=" + escape(client));
+  }
+
+  private CompletableFuture<List<RunningQuery>> queriesAt(String path) {
+    return send("GET", path, () -> "")
+        .thenApply(
+            answer ->
+                ((List<?>) answer.get("queries"))
+                    .stream().map(item -> RunningQuery.of((Map<?, ?>) item)).toList());
+  }
+
+  /**
+   * Stops one of the {@link #queries()}. Whoever waits for it gets an {@link AsterException} with
+   * status 499. Fails with status 404 if it is not running any more.
+   */
+  public void stopQuery(String id) {
+    await(stopQueryAsync(id));
+  }
+
+  /** Like {@link #stopQuery}. */
+  public CompletableFuture<Void> stopQueryAsync(String id) {
+    return send("DELETE", "/v1/queries/" + escape(id), () -> "").thenApply(answer -> null);
+  }
+
+  /** Stops all searches of the clients with this {@link Builder#name}. Returns how many. */
+  public long stopQueries(String client) {
+    return await(stopQueriesAsync(client));
+  }
+
+  /** Stops all searches of the clients with this {@link Builder#name}. Completes with how many. */
+  public CompletableFuture<Long> stopQueriesAsync(String client) {
+    return send("DELETE", "/v1/queries?client=" + escape(client), () -> "")
+        .thenApply(answer -> Json.number(answer, "stopped"));
+  }
+
   /** Flushes every collection, for example before a shutdown. Returns how many. */
   public long flushAll() {
     return await(flushAllAsync());
@@ -163,6 +232,9 @@ public final class AsterClient {
               .method(method, HttpRequest.BodyPublishers.ofString(body.get()));
       if (apiKey != null) {
         request.header("X-API-Key", apiKey);
+      }
+      if (name != null) {
+        request.header("X-Aster-Client", name);
       }
       response = http.sendAsync(request.build(), HttpResponse.BodyHandlers.ofString());
     } catch (IllegalArgumentException e) { // a bad URL or vector

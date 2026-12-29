@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import zio.{IO, Runtime, Unsafe, ZIO}
 
+import scala.concurrent.duration._
+
 /** Against a running server: ASTER_URL=http://127.0.0.1:8080 mvn test. */
 @EnabledIfEnvironmentVariable(named = "ASTER_URL", matches = ".+")
 class ZioIntegrationTest {
@@ -82,6 +84,36 @@ class ZioIntegrationTest {
           assertEquals(Set("title", "image"), hits.head.scores.keySet)
           assertEquals(Seq("far"), like.map(_.id))
           assertEquals(Some(5), changed.vectors("image").ivfProbes)
+        }
+    )
+  }
+
+  @Test def columns(): Unit = {
+    val settings = Settings()
+      .withColumn("title", ColumnSettings(ColumnType.String).searchable)
+      .withColumn("price", ColumnType.Float)
+    val lamps = Query.matching(Match("title", "lamp"))
+    withCollection(
+      _.createCollection("zio-columns", settings),
+      (_, col) =>
+        for {
+          _ <- col.upsertAll(
+            Seq(
+              Document.columns("1", "title" -> "desk lamp", "price" -> 20),
+              Document.columns("2", "title" -> "lamp", "price" -> 9.5),
+              Document.columns("3", "title" -> "chair").expiringAfter(1.hour)
+            )
+          )
+          hits <- col.search(lamps.filteredBy(Column("price") < 10).selecting("price"))
+          groups <- col.searchGroups(lamps.computing("cheapest" -> Aggregate.Min("price")))
+          chair <- col.get("3")
+          wrong <- col.search(lamps.filteredBy(Column("nope") === 1)).either
+        } yield {
+          assertEquals(Seq(Some(9.5)), hits.map(_.columns("price").asDouble))
+          assertEquals(Seq(2L), groups.map(_.count))
+          assertEquals(Some(9.5), groups.head.aggregates("cheapest").asDouble)
+          assertTrue(chair.exists(_.expiresAt.isDefined))
+          assertTrue(wrong.isLeft)
         }
     )
   }

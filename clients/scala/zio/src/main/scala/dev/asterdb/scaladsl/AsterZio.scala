@@ -31,14 +31,16 @@ object AsterZio {
   def apply(
       url: String,
       apiKey: Option[String] = None,
-      timeout: FiniteDuration = 30.seconds
-  ): Client = AsterClient.in[Result](url, apiKey, timeout)(effect)
+      timeout: FiniteDuration = 30.seconds,
+      name: Option[String] = None
+  ): Client = AsterClient.in[Result](url, apiKey, timeout, name)(effect)
 
   def layer(
       url: String,
       apiKey: Option[String] = None,
-      timeout: FiniteDuration = 30.seconds
-  ): ULayer[Client] = ZLayer.succeed(apply(url, apiKey, timeout))
+      timeout: FiniteDuration = 30.seconds,
+      name: Option[String] = None
+  ): ULayer[Client] = ZLayer.succeed(apply(url, apiKey, timeout, name))
 
   private val effect: Effect[Result] = new Effect[Result] {
     def async[A](start: () => CompletableFuture[A]): Result[A] =

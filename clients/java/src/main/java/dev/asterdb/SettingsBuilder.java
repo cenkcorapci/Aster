@@ -1,5 +1,6 @@
 package dev.asterdb;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -55,20 +56,10 @@ public abstract sealed class SettingsBuilder<T extends SettingsBuilder<T>>
   }
 
   /**
-   * How many nodes of a cluster have a copy (server 1.8.0 or newer). Default that of the server,
-   * normally 3. A change moves the data in the background.
+   * Documents written from now on vanish after this time, rounded up to seconds, unless they have
+   * their own {@link Document.Builder#ttl} (server 1.9.0 or newer). Default zero: never.
    */
-  public T replicationFactor(int copies) {
-    return set("replication_factor", copies);
-  }
-
-  /** How many copies in a cluster a write waits for. Default {@link Consistency#QUORUM}. */
-  public T writeConsistency(Consistency level) {
-    return set("write_consistency", level);
-  }
-
-  /** How many copies a read or a search asks. Default {@link Consistency#QUORUM}. */
-  public T readConsistency(Consistency level) {
-    return set("read_consistency", level);
+  public T ttl(Duration time) {
+    return set("ttl_seconds", Json.seconds(time));
   }
 }

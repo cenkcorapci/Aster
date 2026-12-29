@@ -30,6 +30,66 @@ Every operation has an `Async` twin that returns a `CompletableFuture`:
 products.query(vector).topK(5).runAsync().thenAccept(hits -> hits.forEach(System.out::println));
 ```
 
+## Columns and full-text search
+
+```java
+import static dev.asterdb.Filter.*;
+
+Collection shop =
+    aster.newCollection("shop")
+        .dimension(384)
+        .column("title", ColumnType.STRING, c -> c.stemmer(Stemmer.ENGLISH).englishStopwords())
+        .column("brand", ColumnType.STRING)
+        .column("price", ColumnType.FLOAT)
+        .column("terms", ColumnType.SPARSE)
+        .ttl(Duration.ofDays(30))      // vanish after that, unless a document says otherwise
+        .create();
+
+shop.upsert(
+    Document.builder("sku-1")
+        .vector(vector)
+        .column("title", "Brass desk lamp")
+        .column("brand", "acme")
+        .column("price", 49.5)
+        .column("terms", SparseVector.of(Map.of(17, 0.8, 4211, 0.3)))
+        .ttl(Duration.ofHours(1))
+        .build());
+
+shop.match("title", "desk lamp").run();                               // words
+shop.match("terms", SparseVector.of(Map.of(17, 1.2))).run();          // a sparse vector
+shop.query(vector).match("title", "lamp", m -> m.weight(2)).run();    // both in one
+
+List<Group> offers =
+    shop.query(vector)
+        .where(lt("price", 60).and(in("brand", "acme", "other")))
+        .sort("price")
+        .groupBy("brand")                                             // the best of each
+        .aggregate("offers", Aggregate.count())
+        .aggregate("cheapest", Aggregate.min("price"))
+        .select("title", "price")
+        .runGroups();
+for (Group group : offers) {
+  Double price = group.hits().get(0).columns().getDouble("price");
+  System.out.println(group.value() + " " + group.aggregates() + " " + price);
+}
+```
+
+Values have getters with a type, such as `getLong`, `getDouble`, `getDecimal` and `getSparse`, which
+return null if there is no value. No digits of large numbers are lost. Exact decimals are written
+as a `BigDecimal`. A collection with columns needs no `dimension`; its documents then have no vector.
+`run()` returns the hits, `runGroups()` the same hits in their groups.
+
+What the types and settings mean: [columns](https://github.com/cenkcorapci/Aster/blob/main/docs/columns.md)
+(server 1.9.0 or newer).
+
+See what is running, and stop it:
+
+```java
+AsterClient aster = AsterClient.builder().url(url).name("shop-backend").build();
+List<RunningQuery> running = aster.queries(); // id, client, collection, operation, running time
+aster.stopQueries("shop-backend");
+```
+
 ## More ways to search
 
 ```java
@@ -94,13 +154,12 @@ In a `CollectionInfo`, a metric, index or encoding is `UNKNOWN` if each named ve
 ## Clusters
 
 In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
-newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
-changed while it is in use:
+newer), replication and consistency (`one`, `quorum`, `all`) are set when a collection is
+created:
 
 ```java
 Collection products = aster.newCollection("products").dimension(384)
-    .replicationFactor(3).readConsistency(Consistency.ONE).create();
-products.configure().replicationFactor(2).writeConsistency(Consistency.ALL).apply();
+    .replicationFactor(3).readConsistency(Consistency.ONE).virtualNodes(16).create();
 products.withConsistency(Consistency.QUORUM).get("sku-1"); // for one request
 List<Cluster.Node> nodes = aster.cluster().nodes(); // and their state
 ```

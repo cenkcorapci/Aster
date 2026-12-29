@@ -2,7 +2,10 @@ package dev.asterdb;
 
 import java.util.concurrent.CompletableFuture;
 
-/** Changes the settings of a running collection; from {@link Collection#configure}. */
+/**
+ * Changes the settings of a running collection; from {@link Collection#configure}. Everything else,
+ * such as columns and replication, is fixed when a collection is created.
+ */
 public final class Configuration extends SettingsBuilder<Configuration> {
   private final Collection collection;
 

@@ -2,6 +2,8 @@ package dev.asterdb.kotlin
 
 import dev.asterdb.AsterClient
 import dev.asterdb.CollectionBuilder
+import dev.asterdb.ColumnBuilder
+import dev.asterdb.Filter
 import dev.asterdb.Query
 import dev.asterdb.SettingsBuilder
 import dev.asterdb.VectorBuilder
@@ -14,7 +16,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 
-/** A stored vector, or several named ones; see [document]. */
+/** A stored vector, or several named ones, and values in columns; see [document]. */
 public typealias Document = dev.asterdb.Document
 
 /** A search result. A higher score is better for every metric. */
@@ -53,6 +55,61 @@ public typealias CollectionStats = dev.asterdb.CollectionStats
 /** Totals of a server. */
 public typealias Usage = dev.asterdb.Usage
 
+/** What a column holds (server 1.9.0 or newer). */
+public typealias ColumnType = dev.asterdb.ColumnType
+
+/** What a word is, in a column with full-text search. */
+public typealias Tokenizer = dev.asterdb.Tokenizer
+
+/** Which forms of a word are the same, in a column with full-text search. */
+public typealias Stemmer = dev.asterdb.Stemmer
+
+/** The configuration of a column. */
+public typealias ColumnInfo = dev.asterdb.ColumnInfo
+
+/**
+ * Values by name: `hit.columns.getDouble("price")`. Those with a type are better than
+ * `hit.columns["price"]`, as the server writes the float 20.0 as `20` and exact decimals as text.
+ */
+public typealias Values = dev.asterdb.Values
+
+/** The few values of a very wide vector that are not 0; see [sparseVector]. */
+public typealias SparseVector = dev.asterdb.SparseVector
+
+/** Documents with the same value of the column in [SearchBuilder.groupBy]. */
+public typealias Group = dev.asterdb.Group
+
+/** A number to work out for every group; see [SearchBuilder.aggregate]. */
+public typealias Aggregate = dev.asterdb.Aggregate
+
+/** A search that is running; from [Aster.queries]. */
+public typealias RunningQuery = dev.asterdb.RunningQuery
+
+/** A value for a sparse column: `sparseVector(17 to 0.8, 4211 to 0.3)`, weights by index. */
+public fun sparseVector(vararg weights: Pair<Number, Number>): SparseVector =
+    SparseVector.of(
+        LongArray(weights.size) { weights[it].first.toLong() },
+        FloatArray(weights.size) { weights[it].second.toFloat() },
+    )
+
+/**
+ * The hits of a search, best first, and with [SearchBuilder.groupBy] or [SearchBuilder.aggregate]
+ * their [groups].
+ */
+public class Hits
+internal constructor(private val hits: List<Hit>, public val groups: List<Group>) :
+    List<Hit> by hits {
+    override fun equals(other: Any?): Boolean = hits == other
+
+    override fun hashCode(): Int = hits.hashCode()
+
+    override fun toString(): String = hits.toString()
+}
+
+/** Infinite is what the server calls 0. */
+private fun Duration.toJava(): java.time.Duration =
+    if (this == Duration.INFINITE) java.time.Duration.ZERO else toJavaDuration()
+
 @DslMarker
 @Target(AnnotationTarget.CLASS)
 public annotation class AsterDsl
@@ -65,6 +122,12 @@ public class AsterConfig internal constructor() {
 
     /** Per request. */
     public var timeout: Duration = 30.seconds
+
+    /**
+     * Who is asking, such as the name of your service, to recognise its searches: see
+     * [Aster.queries]. ASCII only.
+     */
+    public var name: String? = null
 }
 
 /**
@@ -85,6 +148,7 @@ public fun Aster(url: String, configure: AsterConfig.() -> Unit = {}): Aster {
             .url(url)
             .apiKey(config.apiKey)
             .timeout(config.timeout.toJavaDuration())
+            .name(config.name)
             .build()
     )
 }
@@ -127,8 +191,10 @@ public class Aster internal constructor(private val client: AsterClient) {
      * aster.createCollection("shop") {
      *     vector("title", dimension = 384)
      *     vector("image", dimension = 512, metric = Metric.L2) { index = Index.IVF }
+     *     column("price", ColumnType.FLOAT)
      * }
      * ```
+     * With columns, vectors are optional (server 1.9.0 or newer).
      */
     public suspend fun createCollection(
         name: String,
@@ -152,6 +218,26 @@ public class Aster internal constructor(private val client: AsterClient) {
 
     /** The nodes of the cluster and their state (server 1.8.0 or newer). */
     public suspend fun cluster(): Cluster = client.clusterAsync().await()
+
+    /**
+     * The searches that are running, the longest first (server 1.9.0 or newer). With [client] only
+     * those of clients with that [AsterConfig.name].
+     */
+    public suspend fun queries(client: String? = null): List<RunningQuery> =
+        (if (client == null) this.client.queriesAsync() else this.client.queriesAsync(client))
+            .await()
+
+    /**
+     * Stops one of the [queries]. Whoever waits for it gets an [AsterException] with status 499.
+     * Fails with status 404 if it is not running any more.
+     */
+    public suspend fun stopQuery(id: String) {
+        client.stopQueryAsync(id).await()
+    }
+
+    /** Stops all searches of the clients with this [AsterConfig.name]. Returns how many. */
+    public suspend fun stopQueries(client: String): Long =
+        this.client.stopQueriesAsync(client).await()
 
     /** Flushes every collection, for example before a shutdown. Returns how many. */
     public suspend fun flushAll(): Long = client.flushAllAsync().await()
@@ -198,6 +284,14 @@ internal constructor(private val collection: dev.asterdb.Collection) {
     }
 
     /**
+     * Inserts or replaces one document without a vector, in a collection that has columns (server
+     * 1.9.0 or newer): `upsert("sku-1") { columns("title" to "Lamp") }`.
+     */
+    public suspend fun upsert(id: String, build: DocumentBuilder.() -> Unit) {
+        upsert(document(id, build))
+    }
+
+    /**
      * Writes many documents in one request, as a whole or not at all (server 1.2.0 or newer).
      * Limited to 16 MiB and 10,000 documents with distinct ids.
      */
@@ -214,7 +308,7 @@ internal constructor(private val collection: dev.asterdb.Collection) {
     }
 
     /** The nearest documents, best first: `search(vector) { topK = 5; tag("sale") }`. */
-    public suspend fun search(vector: FloatArray, build: SearchBuilder.() -> Unit = {}): List<Hit> =
+    public suspend fun search(vector: FloatArray, build: SearchBuilder.() -> Unit = {}): Hits =
         run(collection.query(*vector), build)
 
     /**
@@ -224,18 +318,28 @@ internal constructor(private val collection: dev.asterdb.Collection) {
     public suspend fun search(
         vectors: Map<String, FloatArray>,
         build: SearchBuilder.() -> Unit = {},
-    ): List<Hit> = run(collection.query(vectors), build)
+    ): Hits = run(collection.query(vectors), build)
+
+    /**
+     * Searches columns only (server 1.9.0 or newer): `search { match("title", "desk lamp") }`. The
+     * others take [SearchBuilder.match] too, beside their vectors.
+     */
+    public suspend fun search(build: SearchBuilder.() -> Unit): Hits =
+        run(collection.query(emptyMap()), build)
 
     /**
      * The documents nearest to a stored one, without itself (server 1.7.0 or newer):
      * `searchLike("sku-1") { topK = 5 }`. Fails with status 404 if there is no such document.
      */
-    public suspend fun searchLike(id: String, build: SearchBuilder.() -> Unit = {}): List<Hit> =
+    public suspend fun searchLike(id: String, build: SearchBuilder.() -> Unit = {}): Hits =
         run(collection.like(id), build)
 
-    private suspend fun run(query: Query, build: SearchBuilder.() -> Unit): List<Hit> {
-        SearchBuilder().apply(build).applyTo(query)
-        return query.runAsync().await()
+    private suspend fun run(query: Query, build: SearchBuilder.() -> Unit): Hits {
+        val options = SearchBuilder().apply(build)
+        options.applyTo(query)
+        if (!options.grouped) return Hits(query.runAsync().await(), emptyList())
+        val groups = query.runGroupsAsync().await()
+        return Hits(groups.flatMap { it.hits }, groups)
     }
 
     /** The configuration. */
@@ -243,7 +347,8 @@ internal constructor(private val collection: dev.asterdb.Collection) {
 
     /**
      * Changes settings of the running collection and returns the new configuration (server 1.6.0 or
-     * newer): `configure { maxVectors = 2_000_000; hnswEfSearch = 128 }`.
+     * newer): `configure { maxVectors = 2_000_000; hnswEfSearch = 128 }`. Everything else, such as
+     * columns and replication, is fixed when a collection is created.
      */
     public suspend fun configure(change: ChangeableSettings.() -> Unit): CollectionInfo {
         val changes = ChangeableSettings().apply(change)
@@ -301,16 +406,10 @@ public open class ChangeableSettings internal constructor() {
     public var storageQuotaBytes: Long? = null
 
     /**
-     * How many nodes of a cluster have a copy (server 1.8.0 or newer). Default that of the server,
-     * normally 3. A change moves the data in the background.
+     * Documents written from now on vanish after this time, rounded up to seconds, unless they have
+     * their own [DocumentBuilder.ttl] (server 1.9.0 or newer). Zero or infinite: never, the default.
      */
-    public var replicationFactor: Int? = null
-
-    /** How many copies in a cluster a write waits for. Default [Consistency.QUORUM]. */
-    public var writeConsistency: Consistency? = null
-
-    /** How many copies a read or a search asks. Default [Consistency.QUORUM]. */
-    public var readConsistency: Consistency? = null
+    public var ttl: Duration? = null
 
     internal fun applyTo(builder: SettingsBuilder<*>) {
         hnswEfSearch?.let(builder::hnswEfSearch)
@@ -319,9 +418,7 @@ public open class ChangeableSettings internal constructor() {
         memoryBudgetBytes?.let(builder::memoryBudgetBytes)
         maxQps?.let(builder::maxQps)
         storageQuotaBytes?.let(builder::storageQuotaBytes)
-        replicationFactor?.let(builder::replicationFactor)
-        writeConsistency?.let(builder::writeConsistency)
-        readConsistency?.let(builder::readConsistency)
+        ttl?.let { builder.ttl(it.toJava()) }
     }
 }
 
@@ -346,7 +443,46 @@ public class CollectionSettings internal constructor() : ChangeableSettings() {
      */
     public var ivfLists: Int? = null
 
+    /**
+     * How many nodes of a cluster have a copy (server 1.8.0 or newer). Default that of the server,
+     * normally 3. Fixed once the collection exists.
+     */
+    public var replicationFactor: Int? = null
+
+    /**
+     * How many copies in a cluster a write waits for. Default [Consistency.QUORUM]. Fixed once the
+     * collection exists; [AsterCollection.withConsistency] is for some requests.
+     */
+    public var writeConsistency: Consistency? = null
+
+    /**
+     * How many copies a read or a search asks. Default [Consistency.QUORUM]. Fixed once the
+     * collection exists; [AsterCollection.withConsistency] is for some requests.
+     */
+    public var readConsistency: Consistency? = null
+
+    /**
+     * Splits the collection into this many parts, 1 to 64, that each find their own nodes in a
+     * cluster (server 1.9.0 or newer). Default 1. Fixed once the collection exists.
+     */
+    public var virtualNodes: Int? = null
+
     private val vectors = mutableListOf<(CollectionBuilder) -> Unit>()
+    private val columns = mutableListOf<(CollectionBuilder) -> Unit>()
+
+    /**
+     * Adds a column that documents can have a value in (server 1.9.0 or newer). Strings and texts
+     * can have full-text search: `column("title", ColumnType.STRING) { stemmer = Stemmer.ENGLISH }`.
+     * Fixed once the collection exists.
+     */
+    public fun column(
+        name: String,
+        type: ColumnType,
+        settings: (ColumnSettings.() -> Unit)? = null,
+    ) {
+        val chosen = settings?.let { ColumnSettings().apply(it) }
+        columns += { it.column(name, type) { c -> chosen?.applyTo(c) } }
+    }
 
     /** Adds a named vector that documents can have, instead of a single one. */
     public fun vector(
@@ -366,7 +502,82 @@ public class CollectionSettings internal constructor() : ChangeableSettings() {
         index?.let(builder::index)
         encoding?.let(builder::encoding)
         ivfLists?.let(builder::ivfLists)
+        replicationFactor?.let(builder::replicationFactor)
+        writeConsistency?.let(builder::writeConsistency)
+        readConsistency?.let(builder::readConsistency)
+        virtualNodes?.let(builder::virtualNodes)
         vectors.forEach { it(builder) }
+        columns.forEach { it(builder) }
+    }
+}
+
+/**
+ * How words are found in a [ColumnType.STRING] or [ColumnType.TEXT] column. Null keeps the default.
+ * Any setting turns [search] on.
+ */
+@AsterDsl
+public class ColumnSettings internal constructor() {
+    /** Indexes the words, for [SearchBuilder.match]. */
+    public var search: Boolean = false
+
+    /** Default [Tokenizer.WORD]. */
+    public var tokenizer: Tokenizer? = null
+
+    /** Default [Stemmer.NONE]. */
+    public var stemmer: Stemmer? = null
+
+    /** Ignores the usual English words, such as *the* and *of*. */
+    public var englishStopwords: Boolean = false
+
+    private val stopwords = mutableListOf<String>()
+
+    /** Whether *Lamp* is *lamp*. Default true. */
+    public var lowercase: Boolean? = null
+
+    /** Whether *café* is *cafe*. Default true. */
+    public var foldAccents: Boolean? = null
+
+    /** Whether I and İ are the capitals of ı and i. Default false. */
+    public var turkish: Boolean? = null
+
+    /** Shorter words are ignored. Default 1. */
+    public var minLength: Int? = null
+
+    /** Longer words are ignored. Default 40. */
+    public var maxLength: Int? = null
+
+    /** How much of a word [Tokenizer.PREFIX] needs. Default 2. */
+    public var minPrefix: Int? = null
+
+    /** How much of a word [Tokenizer.PREFIX] indexes. Default 12. */
+    public var maxPrefix: Int? = null
+
+    /** How much repeated words count. Default 1.2. */
+    public var k1: Double? = null
+
+    /** How much long texts are held back. Default 0.75. */
+    public var b: Double? = null
+
+    /** Ignores these words too. */
+    public fun stopwords(vararg words: String) {
+        stopwords += words
+    }
+
+    internal fun applyTo(builder: ColumnBuilder) {
+        if (search) builder.search()
+        tokenizer?.let(builder::tokenizer)
+        stemmer?.let(builder::stemmer)
+        if (englishStopwords) builder.englishStopwords()
+        if (stopwords.isNotEmpty()) builder.stopwords(*stopwords.toTypedArray())
+        lowercase?.let(builder::lowercase)
+        foldAccents?.let(builder::foldAccents)
+        turkish?.let(builder::turkish)
+        minLength?.let(builder::minLength)
+        maxLength?.let(builder::maxLength)
+        minPrefix?.let(builder::minPrefix)
+        maxPrefix?.let(builder::maxPrefix)
+        k1?.let(builder::k1)
+        b?.let(builder::b)
     }
 }
 
@@ -410,20 +621,37 @@ public fun document(
     id: String,
     vector: FloatArray,
     build: DocumentBuilder.() -> Unit = {},
-): Document {
-    val builder = DocumentBuilder().apply(build)
-    return Document(id, vector, builder.tags, builder.metadata, builder.timestamp)
-}
+): Document = document(id, vector, emptyMap(), build)
 
 /** A document with named vectors: `document("sku-1", mapOf("title" to title, "image" to image))`. */
 public fun document(
     id: String,
     vectors: Map<String, FloatArray>,
     build: DocumentBuilder.() -> Unit = {},
+): Document = document(id, floatArrayOf(), vectors, build)
+
+/** A document without a vector: `document("sku-1") { columns("title" to "Lamp") }`. */
+public fun document(id: String, build: DocumentBuilder.() -> Unit): Document =
+    document(id, floatArrayOf(), emptyMap(), build)
+
+private fun document(
+    id: String,
+    vector: FloatArray,
+    vectors: Map<String, FloatArray>,
+    build: DocumentBuilder.() -> Unit,
 ): Document {
     val builder = DocumentBuilder().apply(build)
     return Document(
-        id, floatArrayOf(), builder.tags, builder.metadata, builder.timestamp, vectors)
+        id,
+        vector,
+        builder.tags,
+        builder.metadata,
+        builder.timestamp,
+        vectors,
+        Values.of(builder.columns),
+        builder.ttl?.toJava(),
+        null,
+    )
 }
 
 /** The optional parts of a [document]. */
@@ -437,9 +665,26 @@ public class DocumentBuilder internal constructor() {
     /** Microseconds; the newest write of a document wins. Null means now. */
     public var timestamp: Long? = null
 
+    /**
+     * The document vanishes after this time, rounded up to seconds (server 1.9.0 or newer). Zero or
+     * infinite: never. Null: what the collection says.
+     */
+    public var ttl: Duration? = null
+
+    internal val columns = mutableMapOf<String, Any?>()
+
     /** Adds tags. */
     public fun tag(vararg tags: String) {
         this.tags += tags
+    }
+
+    /**
+     * Values for columns (server 1.9.0 or newer): `columns("title" to "Lamp", "price" to 49.5)`.
+     * Exact decimals are a `BigDecimal`, sparse columns take a [sparseVector], and json columns
+     * maps, lists, strings, numbers and booleans. Null is no value.
+     */
+    public fun columns(vararg values: Pair<String, Any?>) {
+        columns += values
     }
 }
 
@@ -484,6 +729,96 @@ public class SearchBuilder internal constructor() {
         this.tags += tags
     }
 
+    /** How much the vector without a name counts beside a [match]. Default 1. */
+    public fun weight(weight: Double) {
+        steps += { it.weight(weight) }
+    }
+
+    private val steps = mutableListOf<(Query) -> Unit>()
+    internal var grouped = false
+        private set
+
+    /**
+     * How many of the best [where], [sort], [groupBy] and [aggregate] choose from, up to 10,000.
+     * Null: the server looks further until there are enough.
+     */
+    public var candidates: Int? = null
+
+    /**
+     * Searches for the words of a text, in a column with [ColumnSettings.search] (server 1.9.0 or
+     * newer). Several searches in one are combined like those of several vectors, see [fusion].
+     * With [all], every word must be there.
+     */
+    public fun match(column: String, text: String, weight: Double = 1.0, all: Boolean = false) {
+        steps += { query ->
+            query.match(column, text) { m ->
+                m.weight(weight)
+                if (all) m.all()
+            }
+        }
+    }
+
+    /** Searches a sparse column (server 1.9.0 or newer): see [sparseVector]. */
+    public fun match(column: String, vector: SparseVector, weight: Double = 1.0) {
+        steps += { query -> query.match(column, vector) { m -> m.weight(weight) } }
+    }
+
+    /** The columns that hits have, or `"*"` for all (server 1.9.0 or newer). Default: none. */
+    public fun select(vararg columns: String) {
+        steps += { it.select(*columns) }
+    }
+
+    /**
+     * Only documents with these values (server 1.9.0 or newer):
+     * `where { "price" lt 60; "brand" isIn listOf("acme", "other") }`.
+     */
+    public fun where(conditions: WhereBuilder.() -> Unit) {
+        val filter = WhereBuilder().apply(conditions).filter ?: return
+        steps += { it.where(filter) }
+    }
+
+    /**
+     * By columns instead of the score (server 1.9.0 or newer): `"price"`, or `"-price"` for the
+     * highest first. `"score"` is possible too. Those given first count most.
+     */
+    public fun sort(vararg keys: String) {
+        steps += { it.sort(*keys) }
+    }
+
+    /**
+     * Only the best [size] documents with each value (server 1.9.0 or newer), for example to show
+     * every product once. [topK] and [offset] count groups then. See [Hits.groups].
+     */
+    public fun groupBy(column: String, size: Int = 1) {
+        grouped = true
+        steps += { it.groupBy(column, size) }
+    }
+
+    /**
+     * Adds numbers of each group, or of all without [groupBy] (server 1.9.0 or newer):
+     * `aggregate("offers" to count(), "cheapest" to min("price"))`. See [Hits.groups].
+     */
+    public fun aggregate(vararg numbers: Pair<String, Aggregate>) {
+        grouped = grouped || numbers.isNotEmpty()
+        steps += { query -> numbers.forEach { (name, how) -> query.aggregate(name, how) } }
+    }
+
+    /** For [aggregate]: how many documents, or how many with a value in a column. */
+    public fun count(column: String? = null): Aggregate =
+        if (column == null) Aggregate.count() else Aggregate.count(column)
+
+    /** For [aggregate]: the smallest value. */
+    public fun min(column: String): Aggregate = Aggregate.min(column)
+
+    /** For [aggregate]: the largest value. */
+    public fun max(column: String): Aggregate = Aggregate.max(column)
+
+    /** For [aggregate]: the sum. */
+    public fun sum(column: String): Aggregate = Aggregate.sum(column)
+
+    /** For [aggregate]: the mean. */
+    public fun avg(column: String): Aggregate = Aggregate.avg(column)
+
     internal fun applyTo(query: Query) {
         query.topK(topK).tags(tags).fields(*fields.toTypedArray())
         efSearch?.let(query::efSearch)
@@ -491,7 +826,61 @@ public class SearchBuilder internal constructor() {
         offset?.let(query::offset)
         minScore?.let(query::minScore)
         fusion?.let(query::fusion)
-        weights.forEach(query::weight)
+        weights.forEach { (name, weight) -> query.weight(name, weight) }
+        candidates?.let(query::candidates)
+        steps.forEach { it(query) }
+    }
+}
+
+/**
+ * Conditions on columns, which all must be true. A missing value is only found by `eq null`. The
+ * same comparison of a column with two values is not possible: use [isIn] or [notIn].
+ */
+@AsterDsl
+public class WhereBuilder internal constructor() {
+    internal var filter: Filter? = null
+        private set
+
+    private fun add(condition: Filter) {
+        filter = filter?.and(condition) ?: condition
+    }
+
+    /** Equal; null: missing. */
+    public infix fun String.eq(value: Any?): Unit = add(Filter.eq(this, value))
+
+    /** Not equal; null: not missing. */
+    public infix fun String.ne(value: Any?): Unit = add(Filter.ne(this, value))
+
+    /** Less than. */
+    public infix fun String.lt(value: Any): Unit = add(Filter.lt(this, value))
+
+    /** Less than or equal. */
+    public infix fun String.lte(value: Any): Unit = add(Filter.lte(this, value))
+
+    /** Greater than. */
+    public infix fun String.gt(value: Any): Unit = add(Filter.gt(this, value))
+
+    /** Greater than or equal. */
+    public infix fun String.gte(value: Any): Unit = add(Filter.gte(this, value))
+
+    /** Any of these values. */
+    public infix fun String.isIn(values: Collection<Any>): Unit = add(Filter.`in`(this, values))
+
+    /** None of these values. */
+    public infix fun String.notIn(values: Collection<Any>): Unit = add(Filter.notIn(this, values))
+
+    /** A string or text that begins like this. */
+    public infix fun String.hasPrefix(start: String): Unit = add(Filter.prefix(this, start))
+
+    /** A string or text with this in it. */
+    public infix fun String.hasPart(part: String): Unit = add(Filter.contains(this, part))
+
+    /** One of these is enough: `anyOf({ "brand" eq "acme" }, { "stock" gt 0 })`. */
+    public fun anyOf(vararg alternatives: WhereBuilder.() -> Unit) {
+        val filters = alternatives.map {
+            requireNotNull(WhereBuilder().apply(it).filter) { "an alternative without conditions" }
+        }
+        filters.reduceOrNull(Filter::or)?.let(::add)
     }
 }
 

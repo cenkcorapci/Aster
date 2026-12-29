@@ -1,5 +1,9 @@
 package dev.asterdb.scaladsl
 
+import java.time.Instant
+
+import scala.concurrent.duration.FiniteDuration
+
 /** How vectors are compared. A higher score is better for all of them. */
 sealed trait Metric extends Product with Serializable
 object Metric {
@@ -89,15 +93,21 @@ object Fusion {
   case object Score extends Fusion
 }
 
-/** A stored vector, or several named ones. The newest timestamp (microseconds)
+/** A stored vector, or several named ones, and values in columns. The newest timestamp (microseconds)
   * wins; None means now.
   *
   * {{{
   * Document("sku-1", Seq(0.1f, 0.2f, 0.3f)).tagged("sale").describedAs("Lamp")
   * Document.named("sku-1", "title" -> title, "image" -> image)
+  * Document("sku-1", vector).having("price" -> 49.5).expiringAfter(7.days)
   * }}}
   *
-  * @param vector empty if the vectors are named
+  * @param vector empty if the vectors are named, or if there are only columns
+  * @param columns values by the name of the column
+  * @param ttl after this time the document vanishes; zero: never, None: what the
+  *   collection says. Not in documents from the server
+  * @param expiresAt only in documents from the server: when it vanishes, if it
+  *   does. Writing the document again starts its time again, with `ttl`
   */
 final case class Document(
     id: String,
@@ -105,8 +115,19 @@ final case class Document(
     tags: Seq[String] = Nil,
     metadata: String = "",
     timestamp: Option[Long] = None,
-    vectors: Map[String, Seq[Float]] = Map.empty
+    vectors: Map[String, Seq[Float]] = Map.empty,
+    columns: Map[String, Value] = Map.empty,
+    ttl: Option[FiniteDuration] = None,
+    expiresAt: Option[Instant] = None
 ) {
+
+  /** A copy with more values in columns (server 1.9.0 or newer). */
+  def having(more: (String, Value)*): Document = copy(columns = columns ++ more)
+
+  /** A copy that vanishes after this time, rounded up to seconds (server 1.9.0
+    * or newer). Zero: never.
+    */
+  def expiringAfter(time: FiniteDuration): Document = copy(ttl = Some(time))
 
   /** A copy with more tags. */
   def tagged(more: String*): Document = copy(tags = tags ++ more)
@@ -124,7 +145,13 @@ object Document {
   def named(id: String, vectors: (String, Seq[Float])*): Document =
     Document(id, Nil, vectors = vectors.toMap)
 
-  /** Matches documents by all but their named vectors. */
+  /** A document without a vector, in a collection that has columns (server 1.9.0
+    * or newer).
+    */
+  def columns(id: String, values: (String, Value)*): Document =
+    Document(id, Nil, columns = values.toMap)
+
+  /** Matches documents by all but their named vectors and columns. */
   def unapply(d: Document): Some[(String, Seq[Float], Seq[String], String, Option[Long])] =
     Some((d.id, d.vector, d.tags, d.metadata, d.timestamp))
 }
@@ -135,6 +162,7 @@ object Document {
   * Query(Seq(0.1f, 0.2f, 0.3f)).top(5).tagged("sale")
   * Query.named("title" -> title, "image" -> image).weighted("title" -> 2.0)
   * Query.like("sku-1").skipping(10)
+  * Query.matching(Match("title", "desk lamp")).filteredBy(Column("price") < 60)
   * }}}
   */
 final case class Query(
@@ -149,8 +177,58 @@ final case class Query(
     probes: Option[Int] = None,
     weights: Map[String, Double] = Map.empty,
     fusion: Option[Fusion] = None,
-    fields: Seq[String] = Nil
+    fields: Seq[String] = Nil,
+    matches: Seq[Match] = Nil,
+    weight: Option[Double] = None,
+    select: Seq[String] = Nil,
+    candidates: Option[Int] = None,
+    where: Option[Filter] = None,
+    sort: Seq[String] = Nil,
+    groupBy: Option[String] = None,
+    groupSize: Int = 1,
+    aggregates: Map[String, Aggregate] = Map.empty
 ) {
+
+  /** Also searches columns (server 1.9.0 or newer). Several searches in one are
+    * combined like those of several vectors, see `fusedBy`.
+    */
+  def matching(more: Match*): Query = copy(matches = matches ++ more)
+
+  /** How much the vector without a name counts beside `matching`. Default 1. */
+  def weighing(weight: Double): Query = copy(weight = Some(weight))
+
+  /** The columns that hits have, or `"*"` for all (server 1.9.0 or newer).
+    * Default: none.
+    */
+  def selecting(columns: String*): Query = copy(select = select ++ columns)
+
+  /** How many of the best the steps below choose from, up to 10,000 (server
+    * 1.9.0 or newer). Default: the server looks further until there are enough.
+    */
+  def among(count: Int): Query = copy(candidates = Some(count))
+
+  /** Only documents with these values (server 1.9.0 or newer). After a second
+    * call, both must be true.
+    */
+  def filteredBy(filter: Filter): Query = copy(where = Some(where.fold(filter)(_ && filter)))
+
+  /** By columns instead of the score (server 1.9.0 or newer): `"price"`, or
+    * `"-price"` for the highest first. `"score"` is possible too. Those given
+    * first count most.
+    */
+  def sortedBy(keys: String*): Query = copy(sort = sort ++ keys)
+
+  /** Only the best `size` documents with each value (server 1.9.0 or newer), for
+    * example to show every product once. `top` and `skipping` count groups then.
+    * See `Collection.searchGroups`.
+    */
+  def groupedBy(column: String, size: Int = 1): Query =
+    copy(groupBy = Some(column), groupSize = size)
+
+  /** Adds numbers of each group, or of all without `groupedBy` (server 1.9.0 or
+    * newer), for `Collection.searchGroups`.
+    */
+  def computing(more: (String, Aggregate)*): Query = copy(aggregates = aggregates ++ more)
 
   /** How many documents to return. */
   def top(count: Int): Query = copy(topK = count)
@@ -192,6 +270,9 @@ object Query {
     */
   def like(id: String): Query = Query(Nil, like = Some(id))
 
+  /** In columns only (server 1.9.0 or newer). */
+  def matching(matches: Match*): Query = Query(Nil, matches = matches)
+
   /** Matches the parts that every search has. */
   def unapply(q: Query): Some[(Seq[Float], Int, Option[Int], Seq[String])] =
     Some((q.vector, q.topK, q.efSearch, q.tags))
@@ -199,10 +280,17 @@ object Query {
 
 /** A search result. A higher score is better for every metric.
   *
-  * @param scores after a search over several named vectors, the score in each
-  *   one the document has; otherwise empty
+  * @param scores after several searches in one, the score in each vector and
+  *   column the document has; otherwise empty. `vector` is the vector without a
+  *   name
+  * @param columns those that `Query.selecting` asked for
   */
-final case class Hit(id: String, score: Double, scores: Map[String, Double] = Map.empty)
+final case class Hit(
+    id: String,
+    score: Double,
+    scores: Map[String, Double] = Map.empty,
+    columns: Map[String, Value] = Map.empty
+)
 
 object Hit {
 
@@ -262,6 +350,10 @@ final case class VectorSettings(
   *
   * @param index None in a [[CollectionInfo]], which has its own `index`
   * @param encoding None in a [[CollectionInfo]], which has its own `encoding`
+  * @param columns empty in a [[CollectionInfo]], which has its own `columns`
+  * @param ttl None in a [[CollectionInfo]], which has its own `ttl`
+  * @param virtualNodes None in a [[CollectionInfo]], which has its own
+  *   `virtualNodes`
   */
 final case class Settings(
     hnswM: Option[Int] = None,
@@ -277,18 +369,54 @@ final case class Settings(
     ivfProbes: Option[Int] = None,
     replicationFactor: Option[Int] = None,
     writeConsistency: Option[Consistency] = None,
-    readConsistency: Option[Consistency] = None
+    readConsistency: Option[Consistency] = None,
+    columns: Map[String, ColumnSettings] = Map.empty,
+    ttl: Option[FiniteDuration] = None,
+    virtualNodes: Option[Int] = None
 ) {
 
+  /** Adds a column that documents can have a value in (server 1.9.0 or newer).
+    * Fixed once the collection exists.
+    */
+  def withColumn(name: String, kind: ColumnType): Settings =
+    withColumn(name, ColumnSettings(kind))
+
+  /** Adds a column with settings (server 1.9.0 or newer). Fixed once the
+    * collection exists.
+    *
+    * {{{
+    * withColumn("title", ColumnSettings(ColumnType.String).searchable)
+    * }}}
+    */
+  def withColumn(name: String, column: ColumnSettings): Settings =
+    copy(columns = columns + (name -> column))
+
+  /** Documents written from now on vanish after this time, rounded up to
+    * seconds, unless they have their own (server 1.9.0 or newer). Default zero:
+    * never.
+    */
+  def withTtl(time: FiniteDuration): Settings = copy(ttl = Some(time))
+
+  /** Splits the collection into this many parts, 1 to 64, that each find their
+    * own nodes in a cluster (server 1.9.0 or newer). Default 1. Fixed once the
+    * collection exists.
+    */
+  def withVirtualNodes(parts: Int): Settings = copy(virtualNodes = Some(parts))
+
   /** How many nodes of a cluster have a copy (server 1.8.0 or newer). Default
-    * that of the server, normally 3. A change moves the data in the background.
+    * that of the server, normally 3. Fixed once the collection exists.
     */
   def withReplicationFactor(copies: Int): Settings = copy(replicationFactor = Some(copies))
 
-  /** How many copies in a cluster a write waits for. Default `Quorum`. */
+  /** How many copies in a cluster a write waits for. Default `Quorum`. Fixed
+    * once the collection exists; `Collection.withConsistency` is for some
+    * requests.
+    */
   def withWriteConsistency(level: Consistency): Settings = copy(writeConsistency = Some(level))
 
-  /** How many copies a read or a search asks. Default `Quorum`. */
+  /** How many copies a read or a search asks. Default `Quorum`. Fixed once the
+    * collection exists; `Collection.withConsistency` is for some requests.
+    */
   def withReadConsistency(level: Consistency): Settings = copy(readConsistency = Some(level))
 
   /** Default `Hnsw`. Fixed once the collection exists. Named vectors have their
@@ -367,12 +495,17 @@ object Settings {
   * not report the settings, which are then None.
   *
   * With named `vectors`, those have the metric, index, encoding and the `hnsw`
-  * and `ivf` settings. Here they are then `Unknown` and None.
+  * and `ivf` settings. Here they are then `Unknown` and None. So they are in a
+  * collection without vectors.
   *
   * @param dimension with named vectors, the total
   * @param vectors the named vectors; empty if documents have a single vector
   * @param replicas the nodes that have a copy; empty without a cluster
   * @param moving whether copies are being moved to other nodes
+  * @param columns what documents can have values in
+  * @param ttl after this time new documents vanish that do not say otherwise;
+  *   None: never
+  * @param virtualNodes the parts that each find their own nodes
   */
 final case class CollectionInfo(
     name: String,
@@ -383,7 +516,10 @@ final case class CollectionInfo(
     encoding: Encoding = Encoding.Float32,
     vectors: Map[String, VectorSettings] = Map.empty,
     replicas: Seq[String] = Nil,
-    moving: Boolean = false
+    moving: Boolean = false,
+    columns: Map[String, ColumnSettings] = Map.empty,
+    ttl: Option[FiniteDuration] = None,
+    virtualNodes: Int = 1
 )
 
 object CollectionInfo {
@@ -428,6 +564,19 @@ final case class ClusterNode(
   * @param nodeId the node that answered
   */
 final case class Cluster(enabled: Boolean, nodeId: String, nodes: Seq[ClusterNode])
+
+/** A search that is running.
+  *
+  * @param id for `AsterClient.stopQuery`
+  * @param client the `name` of the client that sent it, or empty
+  */
+final case class RunningQuery(
+    id: String,
+    client: String,
+    collection: String,
+    operation: String,
+    running: FiniteDuration
+)
 
 /** Totals of a server. The operations are counted since it started. */
 final case class Usage(

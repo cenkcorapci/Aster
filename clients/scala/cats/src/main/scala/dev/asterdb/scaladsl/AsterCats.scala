@@ -27,8 +27,9 @@ object AsterCats {
   def apply[F[_]: Async](
       url: String,
       apiKey: Option[String] = None,
-      timeout: FiniteDuration = 30.seconds
-  ): AsterClient[F] = AsterClient.in[F](url, apiKey, timeout)(effect[F])
+      timeout: FiniteDuration = 30.seconds,
+      name: Option[String] = None
+  ): AsterClient[F] = AsterClient.in[F](url, apiKey, timeout, name)(effect[F])
 
   private def effect[F[_]](implicit F: Async[F]): Effect[F] = new Effect[F] {
     def async[A](start: () => CompletableFuture[A]): F[A] =

@@ -37,6 +37,58 @@ val results = vectors.map { async { products.search(it) } }.awaitAll()
 Write many documents at once with `products.upsertAll(listOf(document("sku-1", vector), ...))`.
 Embeddings that come as a `List<Float>` need `.toFloatArray()`.
 
+## Columns and full-text search
+
+```kotlin
+val shop = aster.createCollection("shop", dimension = 384) {
+    column("title", ColumnType.STRING) {
+        stemmer = Stemmer.ENGLISH
+        englishStopwords = true
+    }
+    column("brand", ColumnType.STRING)
+    column("price", ColumnType.FLOAT)
+    column("terms", ColumnType.SPARSE)
+    ttl = 30.days // vanish after that, unless a document says otherwise
+}
+
+shop.upsert("sku-1", vector) {
+    columns("title" to "Brass desk lamp", "brand" to "acme", "price" to 49.5)
+    columns("terms" to sparseVector(17 to 0.8, 4211 to 0.3))
+    ttl = 1.hours
+}
+
+shop.search { match("title", "desk lamp") }                  // words
+shop.search { match("terms", sparseVector(17 to 1.2)) }      // a sparse vector
+shop.search(vector) { match("title", "lamp", weight = 2.0) } // both in one
+
+val offers = shop.search(vector) {
+    where { "price" lt 60; "brand" isIn listOf("acme", "other") }
+    sort("price")
+    groupBy("brand")                                         // the best of each
+    aggregate("offers" to count(), "cheapest" to min("price"))
+    select("title", "price")
+}
+for (group in offers.groups) {
+    println("${group.value} ${group.aggregates} ${group.hits[0].columns.getDouble("price")}")
+}
+```
+
+Values have getters with a type, such as `getLong`, `getDouble`, `getDecimal` and `getSparse`, which
+return null if there is no value. No digits of large numbers are lost. Exact decimals are written
+as a `BigDecimal`. A collection with columns needs no `dimension`: `aster.createCollection("texts") { … }`,
+and its documents no vector: `upsert("1") { columns(…) }`.
+
+What the types and settings mean: [columns](https://github.com/cenkcorapci/Aster/blob/main/docs/columns.md)
+(server 1.9.0 or newer).
+
+See what is running, and stop it:
+
+```kotlin
+val aster = Aster(url) { name = "shop-backend" }
+val running = aster.queries() // id, client, collection, operation, running time
+aster.stopQueries("shop-backend")
+```
+
 ## More ways to search
 
 ```kotlin
@@ -104,15 +156,15 @@ In a `CollectionInfo`, a metric, index or encoding is `UNKNOWN` if each named ve
 ## Clusters
 
 In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
-newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
-changed while it is in use:
+newer), replication and consistency (`one`, `quorum`, `all`) are set when a collection is
+created:
 
 ```kotlin
 val products = aster.createCollection("products", dimension = 384) {
     replicationFactor = 3
     readConsistency = Consistency.ONE
+    virtualNodes = 16
 }
-products.configure { replicationFactor = 2; writeConsistency = Consistency.ALL }
 products.withConsistency(Consistency.QUORUM).get("sku-1") // for one request
 val nodes = aster.cluster().nodes() // and their state
 ```

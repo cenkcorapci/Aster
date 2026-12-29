@@ -1,12 +1,16 @@
 package dev.asterdb;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /** Handle to one collection. Immutable and thread-safe. */
 public final class Collection {
@@ -150,13 +154,20 @@ public final class Collection {
   private static Map<String, Object> request(Document document) {
     Map<String, Object> request = new LinkedHashMap<>();
     request.put("id", document.id());
-    if (document.vector().length > 0 || document.vectors().isEmpty()) {
+    if (document.vector().length > 0
+        || (document.vectors().isEmpty() && document.columns().isEmpty())) {
       request.put("vector", document.vector());
     }
     if (!document.vectors().isEmpty()) {
       request.put("vectors", document.vectors());
     }
     request.put("tags", document.tags());
+    if (!document.columns().isEmpty()) {
+      request.put("columns", document.columns().asMap());
+    }
+    if (document.ttl() != null) {
+      request.put("ttl_seconds", Json.seconds(document.ttl()));
+    }
     if (document.timestamp() != null) {
       request.put("timestamp", document.timestamp());
     }
@@ -176,8 +187,20 @@ public final class Collection {
     String metadata = json.get("metadata") instanceof String s ? s : "";
     Long timestamp =
         json.get("timestamp") == null ? null : Long.valueOf(json.get("timestamp").toString());
+    Instant expiresAt =
+        json.get("expires_at") == null
+            ? null
+            : Instant.EPOCH.plus(Json.number(json, "expires_at"), ChronoUnit.MICROS);
     return new Document(
-        (String) json.get("id"), vector(json.get("vector")), tags, metadata, timestamp, vectors);
+        (String) json.get("id"),
+        vector(json.get("vector")),
+        tags,
+        metadata,
+        timestamp,
+        vectors,
+        Values.read(json.get("columns")),
+        null,
+        expiresAt);
   }
 
   /** The numbers of a JSON array; none if it is missing. */
@@ -226,13 +249,58 @@ public final class Collection {
     return new Query(this).set("like", id);
   }
 
+  /**
+   * Starts a search for the words of a text, in a column with {@link ColumnBuilder#search} (server
+   * 1.9.0 or newer): {@code match("title", "desk lamp").run()}. {@link Query#match} adds one to a
+   * search near a vector.
+   */
+  public Query match(String column, String text) {
+    return new Query(this).match(column, text);
+  }
+
+  /** Like {@link #match(String, String)} with options: {@code match("title", "desk lamp", m -> m.all())}. */
+  public Query match(String column, String text, Consumer<MatchBuilder> options) {
+    return new Query(this).match(column, text, options);
+  }
+
+  /** Starts a search in a sparse column (server 1.9.0 or newer). */
+  public Query match(String column, SparseVector vector) {
+    return new Query(this).match(column, vector);
+  }
+
   CompletableFuture<List<Hit>> search(Map<String, Object> request) {
     return client
         .send("POST", path + "/search" + query, () -> json(request))
+        .thenApply(Collection::hits);
+  }
+
+  CompletableFuture<List<Group>> searchGroups(Map<String, Object> request) {
+    return client
+        .send("POST", path + "/search" + query, () -> json(request))
         .thenApply(
-            answer ->
-                ((List<?>) answer.get("hits"))
-                    .stream().map(item -> hit((Map<?, ?>) item)).toList());
+            answer -> {
+              // One group after the other.
+              List<Hit> hits = hits(answer);
+              List<Group> groups = new ArrayList<>();
+              int at = 0;
+              for (Object item : (List<?>) answer.get("groups")) {
+                Map<?, ?> group = (Map<?, ?>) item;
+                int end = at + (int) Json.number(group, "hits");
+                groups.add(
+                    new Group(
+                        Values.plain(group.get("value")),
+                        hits.subList(at, end),
+                        Json.number(group, "count"),
+                        Values.read(group.get("aggregates"))));
+                at = end;
+              }
+              return Collections.unmodifiableList(groups);
+            });
+  }
+
+  private static List<Hit> hits(Map<?, ?> answer) {
+    return ((List<?>) answer.get("hits"))
+        .stream().map(item -> hit((Map<?, ?>) item)).toList();
   }
 
   private static Hit hit(Map<?, ?> json) {
@@ -240,7 +308,7 @@ public final class Collection {
     if (json.get("scores") instanceof Map<?, ?> named) {
       named.forEach((name, score) -> scores.put((String) name, number(score)));
     }
-    return new Hit((String) json.get("id"), number(json.get("score")), scores);
+    return new Hit((String) json.get("id"), number(json.get("score")), scores, Values.read(json.get("columns")));
   }
 
   private static double number(Object json) {

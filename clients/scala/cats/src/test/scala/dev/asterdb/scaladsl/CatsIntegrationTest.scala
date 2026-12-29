@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 
+import scala.concurrent.duration._
+
 /** Against a running server: ASTER_URL=http://127.0.0.1:8080 mvn test. */
 @EnabledIfEnvironmentVariable(named = "ASTER_URL", matches = ".+")
 class CatsIntegrationTest {
@@ -73,6 +75,43 @@ class CatsIntegrationTest {
         }
       }(_.drop)
       .unsafeRunSync()
+  }
+
+  @Test def columns(): Unit = {
+    val settings = Settings()
+      .withColumn("title", ColumnSettings(ColumnType.String).searchable)
+      .withColumn("price", ColumnType.Float)
+    val lamps = Query.matching(Match("title", "lamp"))
+    aster
+      .createCollection("cats-columns", settings)
+      .bracket { col =>
+        for {
+          _ <- col.upsertAll(
+            Seq(
+              Document.columns("1", "title" -> "desk lamp", "price" -> 20),
+              Document.columns("2", "title" -> "lamp", "price" -> 9.5),
+              Document.columns("3", "title" -> "chair").expiringAfter(1.hour)
+            )
+          )
+          hits <- col.search(lamps.filteredBy(Column("price") < 10).selecting("price"))
+          groups <- col.searchGroups(lamps.computing("cheapest" -> Aggregate.Min("price")))
+          chair <- col.get("3")
+          wrong <- col.search(lamps.filteredBy(Column("nope") === 1)).attempt
+        } yield {
+          assertEquals(Seq(Some(9.5)), hits.map(_.columns("price").asDouble))
+          assertEquals(Seq(2L), groups.map(_.count))
+          assertEquals(Some(9.5), groups.head.aggregates("cheapest").asDouble)
+          assertTrue(chair.exists(_.expiresAt.isDefined))
+          assertTrue(wrong.isLeft)
+        }
+      }(_.drop)
+      .unsafeRunSync()
+  }
+
+  @Test def namesItself(): Unit = {
+    val named = AsterCats[IO](sys.env("ASTER_URL"), name = Some("cats tests"))
+    assertEquals(Nil, named.queriesOf("cats tests").unsafeRunSync())
+    assertEquals(0L, named.stopQueries("cats tests").unsafeRunSync())
   }
 
   @Test def isLazyAndReportsErrors(): Unit = withCollection("cats-errors") { col =>

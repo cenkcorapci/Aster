@@ -1,5 +1,8 @@
 package dev.asterdb;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,8 +24,8 @@ final class Json {
   // ---- Writing
 
   /**
-   * Writes a string, number, enum constant (as in the HTTP API: in lower case), vector, list or
-   * map.
+   * Writes null, a boolean, string, number, enum constant (as in the HTTP API: in lower case),
+   * vector, list or map.
    */
   static void write(StringBuilder out, Object value) {
     if (value instanceof String s) {
@@ -31,6 +34,8 @@ final class Json {
       string(out, constant.name().toLowerCase(Locale.ROOT));
     } else if (value instanceof float[] vector) {
       vector(out, vector);
+    } else if (value instanceof SparseVector sparse) {
+      write(out, sparse.json());
     } else if (value instanceof List<?> items) {
       out.append('[');
       String separator = "";
@@ -50,8 +55,14 @@ final class Json {
       out.append('}');
     } else if (value instanceof Double number && !Double.isFinite(number)) {
       throw new IllegalArgumentException("not a finite number: " + number);
-    } else {
+    } else if (value instanceof BigDecimal number) {
+      // Bignumbers have no exponent. With a huge one it would be a huge text.
+      boolean large = Math.abs((long) number.scale()) > 1000;
+      out.append(large ? number.toString() : number.toPlainString());
+    } else if (value == null || value instanceof Boolean || value instanceof Number) {
       out.append(value);
+    } else {
+      throw new IllegalArgumentException("not JSON: " + value.getClass().getName());
     }
   }
 
@@ -87,11 +98,40 @@ final class Json {
   // ---- Reading
 
   /** A number as it was written; toString() returns that text. */
-  private record Literal(String text) {
+  record Literal(String text) {
+    /**
+     * The number: a Long, or a BigInteger if it is larger; with a fraction or an exponent a Double,
+     * or a BigDecimal if that would change it.
+     */
+    Number value() {
+      if (text.equals("-0")) {
+        return -0.0;
+      }
+      if (text.chars().allMatch(c -> c == '-' || (c >= '0' && c <= '9'))) {
+        BigInteger whole = new BigInteger(text);
+        return whole.bitLength() < Long.SIZE ? (Number) whole.longValue() : whole;
+      }
+      BigDecimal exact = new BigDecimal(text);
+      double number = exact.doubleValue();
+      boolean same =
+          Double.isFinite(number)
+              && new BigDecimal(Double.toString(number)).compareTo(exact) == 0;
+      return same ? (Number) number : exact;
+    }
+
     @Override
     public String toString() {
       return text;
     }
+  }
+
+  /** Whole seconds, rounded up: 0 would mean forever. */
+  static long seconds(Duration time) {
+    if (time.isNegative()) {
+      throw new IllegalArgumentException("negative time: " + time);
+    }
+    boolean more = time.getNano() > 0 && time.getSeconds() < Long.MAX_VALUE;
+    return time.getSeconds() + (more ? 1 : 0);
   }
 
   /** An integer member, or 0 if there is none. */
@@ -147,7 +187,7 @@ final class Json {
   }
 
   private Object value(int depth) {
-    need(depth <= 64);
+    need(depth <= 128); // columns with JSON have up to 64
     if (eat("{")) {
       Map<String, Object> object = new LinkedHashMap<>();
       while (!eat("}")) {

@@ -32,6 +32,58 @@ val aster = AsterZio("http://127.0.0.1:8080")      // errors are typed as AsterE
 
 For ZIO there is also `AsterZio.layer(url)`.
 
+## Columns and full-text search
+
+```scala
+val title = TextSearch(stemmer = Stemmer.English, englishStopwords = true)
+val settings = Settings()
+  .withColumn("title", ColumnSettings(ColumnType.String).searchable(title))
+  .withColumn("brand", ColumnType.String)
+  .withColumn("price", ColumnType.Float)
+  .withColumn("terms", ColumnType.Sparse)
+  .withTtl(30.days) // vanish after that, unless a document says otherwise
+
+val lamp = Document("sku-1", vector)
+  .having("title" -> "Brass desk lamp", "brand" -> "acme", "price" -> 49.5)
+  .having("terms" -> Value.sparse(17 -> 0.8, 4211 -> 0.3))
+  .expiringAfter(1.hour)
+
+val offers = Query(vector)
+  .filteredBy(Column("price") < 60 && Column("brand").in("acme", "other"))
+  .sortedBy("price")
+  .groupedBy("brand") // the best of each
+  .computing("offers" -> Aggregate.Count, "cheapest" -> Aggregate.Min("price"))
+  .selecting("title", "price")
+
+for {
+  shop   <- aster.createCollection("shop", 384, Metric.Cosine, settings)
+  _      <- shop.upsert(lamp)
+  words  <- shop.search(Query.matching(Match("title", "desk lamp")))
+  sparse <- shop.search(Query.matching(Match("terms", Value.sparse(17 -> 1.2))))
+  both   <- shop.search(Query(vector).matching(Match("title", "lamp", weight = 2)))
+  groups <- shop.searchGroups(offers)
+} yield groups.map(g => (g.value, g.aggregates, g.hits.head.columns("price").asDouble))
+```
+
+Strings, numbers and booleans become a `Value` by themselves. `asLong`, `asDouble`, `asDecimal`,
+`asString` and `asSparse` read one. No digits of large numbers are lost. A collection with columns needs
+no dimension: `createCollection("texts", settings)`, and its documents no vector:
+`Document.columns("1", "body" -> "hello")`. `search` returns the hits, `searchGroups` the same hits in
+their groups.
+
+What the types and settings mean: [columns](https://github.com/cenkcorapci/Aster/blob/main/docs/columns.md)
+(server 1.9.0 or newer).
+
+See what is running, and stop it:
+
+```scala
+val aster = AsterClient(url, name = Some("shop-backend"))
+for {
+  running <- aster.queries // id, client, collection, operation, running time
+  stopped <- aster.stopQueries("shop-backend")
+} yield (running, stopped)
+```
+
 ## More ways to search
 
 ```scala
@@ -96,14 +148,14 @@ In a `CollectionInfo`, a metric, index or encoding is `Unknown` if each named ve
 ## Clusters
 
 In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
-newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
-changed while it is in use:
+newer), replication and consistency (`one`, `quorum`, `all`) are set when a collection is
+created:
 
 ```scala
-val settings = Settings().withReplicationFactor(3).withReadConsistency(Consistency.One)
+val settings =
+  Settings().withReplicationFactor(3).withReadConsistency(Consistency.One).withVirtualNodes(16)
 for {
   products <- aster.createCollection("products", 384, Metric.Cosine, settings)
-  _        <- products.configure(Settings().withReplicationFactor(2))
   doc      <- products.withConsistency(Consistency.Quorum).get("sku-1") // for one request
   cluster  <- aster.cluster // the nodes and their state
 } yield cluster.nodes

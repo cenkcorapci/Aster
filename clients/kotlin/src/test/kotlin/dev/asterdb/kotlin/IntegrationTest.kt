@@ -1,13 +1,18 @@
 package dev.asterdb.kotlin
 
+import java.math.BigDecimal
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
@@ -245,6 +250,209 @@ class IntegrationTest {
     }
 
     @Test
+    fun columns() = runBlocking {
+        val col =
+            aster.createCollection("kotlin-columns", dimension = 2, metric = Metric.L2) {
+                column("title", ColumnType.STRING) {
+                    stemmer = Stemmer.ENGLISH
+                    englishStopwords = true
+                }
+                column("price", ColumnType.FLOAT)
+                column("stock", ColumnType.INT)
+                column("debt", ColumnType.BIGNUMBER)
+                column("brand", ColumnType.STRING)
+                column("extra", ColumnType.JSON)
+                column("terms", ColumnType.SPARSE)
+            }
+        try {
+            val columns = col.info().columns
+            assertEquals(
+                listOf("title", "price", "stock", "debt", "brand", "extra", "terms"),
+                columns.keys.toList())
+            assertEquals(ColumnInfo(ColumnType.FLOAT), columns["price"])
+            assertEquals(
+                listOf(true, Stemmer.ENGLISH, listOf("_english_")),
+                columns["title"]!!.let { listOf(it.search, it.stemmer, it.stopwords) })
+
+            val extra = mapOf("k \"q\"" to listOf(1, null, 0.5, "ü😀\n", true))
+            val terms = sparseVector(7 to 1.5, 3 to 0.5)
+            col.upsert("a", floatArrayOf(1f, 0f)) {
+                columns("title" to "The desk lamps", "price" to 9.5, "stock" to (1L shl 53) + 1)
+                columns("debt" to BigDecimal("12345678901234567890.50"), "brand" to "acme")
+                columns("extra" to extra, "terms" to terms)
+            }
+            col.upsertAll(
+                listOf(
+                    document("b", floatArrayOf(2f, 0f)) {
+                        columns("title" to "Lamp", "price" to 20, "brand" to "acme")
+                    },
+                    document("c", floatArrayOf(3f, 0f)) {
+                        columns("title" to "chair", "price" to 15, "brand" to "say \"ü\"")
+                        columns("extra" to null)
+                    },
+                    document("d", floatArrayOf(4f, 0f)) {
+                        columns("terms" to sparseVector(3 to 2))
+                    },
+                )
+            )
+            val stored = col.get("a")!!.columns
+            assertEquals("The desk lamps", stored["title"])
+            assertEquals(9.5, stored.getDouble("price"))
+            assertEquals(9007199254740993, stored.getLong("stock"))
+            assertEquals(BigDecimal("12345678901234567890.5"), stored.getDecimal("debt"))
+            assertEquals(terms, stored.getSparse("terms"))
+            assertEquals(Values.of(mapOf("extra" to extra))["extra"], stored["extra"])
+            assertEquals(20.0, col.get("b")!!.columns.getDouble("price"))
+
+            val origin = floatArrayOf(1f, 0f)
+            suspend fun ids(build: SearchBuilder.() -> Unit) = col.search(origin, build).map { it.id }
+            suspend fun found(build: WhereBuilder.() -> Unit) = ids { where(build) }
+            assertEquals(listOf("b", "a"), col.search { match("title", "the lamp") }.map { it.id })
+            assertEquals(
+                listOf("a"), col.search { match("title", "desk lamp", all = true) }.map { it.id })
+            assertEquals(
+                listOf("d", "a"),
+                col.search { match("terms", sparseVector(3 to 1)) }.map { it.id })
+            val both =
+                col.search(origin) {
+                    weight(0.5)
+                    match("title", "chair", weight = 3.0)
+                }
+            assertEquals("c" to setOf("vector", "title"), both[0].id to both[0].scores.keys)
+
+            assertEquals(listOf("a", "c"), found { "price" lt 16 })
+            assertEquals(listOf("b"), found { "price" gt 9.5; "price" lte 20; "brand" eq "acme" })
+            assertEquals(listOf("b", "c"), found { "price" gte 15 })
+            assertEquals(listOf("c"), found { "brand" isIn listOf("say \"ü\"") })
+            assertEquals(listOf("a", "b"), found { "brand" notIn listOf("say \"ü\"") })
+            assertEquals(listOf("d"), found { "brand" eq null })
+            assertEquals(listOf("a", "b", "c"), found { "brand" ne null })
+            assertEquals(
+                listOf("a", "d"),
+                found { anyOf({ "brand" eq null }, { "brand" eq "acme"; "price" lt 10 }) })
+            assertEquals(
+                listOf("d"),
+                found { "price" eq null; anyOf({ "brand" eq null }, { "title" eq "Lamp" }) })
+            assertEquals(listOf("a"), found { "stock" eq 9007199254740993 })
+            assertEquals(emptyList<String>(), found { "stock" eq 9007199254740992 })
+            assertEquals(listOf("a"), found { "debt" eq BigDecimal("12345678901234567890.5") })
+            assertEquals(listOf("b"), found { "title" hasPrefix "Lam" })
+            assertEquals(listOf("a", "b"), found { "title" hasPart "am" })
+            assertEquals(listOf("a", "b", "c", "d"), found {})
+
+            assertEquals(listOf("b", "c", "a", "d"), ids { sort("-price") })
+            assertEquals(listOf("b", "a"), ids { sort("-price"); candidates = 2 })
+            val selected = col.search(origin) { select("stock", "terms"); topK = 1 }.single()
+            assertEquals(setOf("stock", "terms"), selected.columns.asMap().keys)
+            assertEquals(9007199254740993, selected.columns.getLong("stock"))
+            assertEquals(stored, col.search(origin) { select("*") }.first().columns)
+
+            val hits =
+                col.search(origin) {
+                    groupBy("brand", size = 2)
+                    aggregate("n" to count(), "cheapest" to min("price"), "last" to max("title"))
+                    aggregate("mean" to avg("price"), "all" to sum("stock"), "k" to count("title"))
+                    select("price")
+                }
+            assertEquals(listOf("a", "b", "c", "d"), hits.map { it.id })
+            assertEquals(listOf("acme", "say \"ü\"", null), hits.groups.map { it.value })
+            assertEquals(listOf("a", "b"), hits.groups[0].hits.map { it.id })
+            assertEquals(2, hits.groups[0].count)
+            assertEquals(
+                Values.of(
+                    mapOf(
+                        "n" to 2, "cheapest" to 9.5, "last" to "The desk lamps", "mean" to 14.75,
+                        "all" to 9007199254740993, "k" to 2)),
+                hits.groups[0].aggregates)
+            assertNull(hits.groups[2].aggregates.getDouble("cheapest"))
+            assertEquals(listOf("a", "c", "d"), ids { groupBy("brand") })
+            val all = col.search(origin) { aggregate("n" to count()) }
+            assertEquals(4L, all.groups.single().aggregates.getLong("n"))
+            assertEquals(4, all.size)
+            // Still a list like any other.
+            val plain: List<Hit> = col.search(origin)
+            assertEquals(plain.toList(), plain)
+            assertEquals(plain, plain.toList())
+            assertEquals(emptyList<Group>(), col.search(origin).groups)
+
+            assertStatus(400) { found { "nope" eq 1 } }
+            assertStatus(400) { col.search {} }
+            assertThrows(IllegalArgumentException::class.java) {
+                document("x") { columns("price" to Double.NaN) }
+            }
+        } finally {
+            col.drop()
+        }
+    }
+
+    @Test
+    fun collectionsWithoutVectors() = runBlocking {
+        val col =
+            aster.createCollection("kotlin-texts") {
+                column("body", ColumnType.TEXT) {
+                    tokenizer = Tokenizer.PREFIX
+                    stopwords("inc")
+                    englishStopwords = true
+                    lowercase = true
+                    foldAccents = false
+                    turkish = true
+                    minLength = 2
+                    maxLength = 30
+                    minPrefix = 3
+                    maxPrefix = 10
+                    k1 = 1.5
+                    b = 0.5
+                }
+                column("plain", ColumnType.TEXT) { search = true }
+            }
+        try {
+            val body =
+                ColumnInfo(
+                    ColumnType.TEXT, true, Tokenizer.PREFIX, Stemmer.NONE,
+                    listOf("_english_", "inc"), true, false, true, 2, 30, 3, 10, 1.5, 0.5)
+            assertEquals(body, col.info().columns["body"])
+            assertTrue(col.info().columns["plain"]!!.search)
+            col.upsert("1") { columns("body" to "hello world") }
+            assertEquals(listOf("1"), col.search { match("body", "Worl") }.map { it.id })
+            assertEquals(0, col.get("1")!!.vector.size)
+        } finally {
+            col.drop()
+        }
+    }
+
+    @Test
+    fun timeToLive() = runBlocking {
+        val col = aster.createCollection("kotlin-ttl", dimension = 1) { ttl = 1.hours }
+        try {
+            val one = floatArrayOf(1f)
+            assertEquals(3600, col.info().ttl.toSeconds())
+            col.upsert("hour", one)
+            col.upsert("short", one) { ttl = 10.milliseconds }
+            col.upsert("stays", one) { ttl = Duration.ZERO }
+            col.upsert("forever", one) { ttl = Duration.INFINITE }
+            assertNull(col.get("stays")!!.expiresAt)
+            assertNull(col.get("forever")!!.expiresAt)
+            val hour = col.get("hour")!!
+            assertEquals(3600, hour.expiresAt.epochSecond - hour.timestamp / 1_000_000)
+            assertEquals(0, col.configure { ttl = Duration.ZERO }.ttl.toSeconds())
+            delay(1100)
+            assertNull(col.get("short"))
+            assertEquals(setOf("hour", "stays", "forever"), col.search(one).map { it.id }.toSet())
+        } finally {
+            col.drop()
+        }
+    }
+
+    @Test
+    fun queries() = runBlocking {
+        val named = Aster(System.getenv("ASTER_URL")) { name = "kotlin tests" }
+        assertEquals(emptyList<RunningQuery>(), named.queries("kotlin tests"))
+        assertTrue(named.queries().none { it.client == "kotlin tests" })
+        assertEquals(0, named.stopQueries("kotlin tests"))
+        assertStatus(404) { named.stopQuery("nothing") }
+    }
+
+    @Test
     fun errors() = withCollection("kotlin-errors") { col ->
         assertStatus(400) { col.upsert("bad", floatArrayOf(1f)) }
         assertStatus(404) { aster.collection("kotlin-none").search(floatArrayOf(1f)) }
@@ -283,12 +491,20 @@ class IntegrationTest {
             careful.upsert("a", floatArrayOf(1f, 0f))
             assertEquals("a", careful.search(floatArrayOf(1f, 0f)).single().id)
             assertEquals("a", careful.get("a")?.id)
-            val changed = col.configure {
-                replicationFactor = 3
-                readConsistency = Consistency.QUORUM
+            val changed = col.configure { maxVectors = 100 }
+            assertEquals(2 to 1, changed.replicationFactor to changed.virtualNodes)
+            val split =
+                client.createCollection("kotlin-parts", dimension = 2, metric = Metric.L2) {
+                    virtualNodes = 8
+                }
+            try {
+                assertEquals(8, split.info().virtualNodes)
+                split.upsertAll(List(50) { document("$it", floatArrayOf(1f, it.toFloat())) })
+                val near = split.search(floatArrayOf(1f, 0f)) { topK = 3 }
+                assertEquals(listOf("0", "1", "2"), near.map { it.id })
+            } finally {
+                split.drop()
             }
-            assertEquals(3, changed.replicationFactor())
-            assertEquals(Consistency.QUORUM, changed.readConsistency())
         } finally {
             col.drop()
         }

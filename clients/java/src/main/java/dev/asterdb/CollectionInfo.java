@@ -1,5 +1,7 @@
 package dev.asterdb;
 
+import java.time.Duration;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +12,8 @@ import java.util.Map;
  *
  * <p>With named {@code vectors}, those have the metric, index, encoding and the {@code hnsw} and
  * {@code ivf} settings. Here they are then {@code UNKNOWN} and 0.
+ *
+ * <p>A collection with columns only has no vectors: then these are {@code UNKNOWN} and 0 too.
  *
  * @param dimension with named vectors, the total
  * @param hnswEfSearch used by searches that give none
@@ -24,6 +28,9 @@ import java.util.Map;
  * @param readConsistency how many copies a read or a search asks
  * @param replicas the nodes that have a copy; empty without a cluster
  * @param moving whether copies are being moved to other nodes
+ * @param columns what documents can have values in, in the order of the server
+ * @param ttl after this time new documents vanish that do not say otherwise; zero: never
+ * @param virtualNodes the parts that each find their own nodes
  */
 public record CollectionInfo(
     String name,
@@ -45,12 +52,64 @@ public record CollectionInfo(
     Consistency writeConsistency,
     Consistency readConsistency,
     List<String> replicas,
-    boolean moving) {
+    boolean moving,
+    Map<String, ColumnInfo> columns,
+    Duration ttl,
+    int virtualNodes) {
 
-  /** Copies the vectors and the replicas. */
+  /** Copies the vectors, the replicas and the columns. */
   public CollectionInfo {
     vectors = Map.copyOf(vectors);
     replicas = List.copyOf(replicas);
+    columns = Collections.unmodifiableMap(new LinkedHashMap<>(columns));
+  }
+
+  /** A collection without columns. */
+  public CollectionInfo(
+      String name,
+      int dimension,
+      Metric metric,
+      int hnswM,
+      int hnswEfConstruction,
+      int hnswEfSearch,
+      long maxVectors,
+      long memoryBudgetBytes,
+      long maxQps,
+      long storageQuotaBytes,
+      Index index,
+      Encoding encoding,
+      int ivfLists,
+      int ivfProbes,
+      Map<String, VectorInfo> vectors,
+      int replicationFactor,
+      Consistency writeConsistency,
+      Consistency readConsistency,
+      List<String> replicas,
+      boolean moving) {
+    this(
+        name,
+        dimension,
+        metric,
+        hnswM,
+        hnswEfConstruction,
+        hnswEfSearch,
+        maxVectors,
+        memoryBudgetBytes,
+        maxQps,
+        storageQuotaBytes,
+        index,
+        encoding,
+        ivfLists,
+        ivfProbes,
+        vectors,
+        replicationFactor,
+        writeConsistency,
+        readConsistency,
+        replicas,
+        moving,
+        Map.of(),
+        Duration.ZERO,
+        1);
   }
 
   /** A collection of a server that is not in a cluster. */
@@ -129,7 +188,12 @@ public record CollectionInfo(
       named.forEach((name, vector) -> vectors.put((String) name, VectorInfo.of((Map<?, ?>) vector)));
     }
     // Servers before 1.7.0 have only these and do not report them.
-    boolean older = vectors.isEmpty() && !json.containsKey("index");
+    boolean older =
+        vectors.isEmpty() && !json.containsKey("index") && !json.containsKey("columns");
+    Map<String, ColumnInfo> columns = new LinkedHashMap<>();
+    if (json.get("columns") instanceof Map<?, ?> named) {
+      named.forEach((name, column) -> columns.put((String) name, ColumnInfo.of((Map<?, ?>) column)));
+    }
     return new CollectionInfo(
         (String) json.get("name"),
         (int) Json.number(json, "dimension"),
@@ -152,6 +216,9 @@ public record CollectionInfo(
         json.get("replicas") instanceof List<?> list
             ? list.stream().map(String.class::cast).toList()
             : List.of(),
-        Boolean.TRUE.equals(json.get("moving")));
+        Boolean.TRUE.equals(json.get("moving")),
+        columns,
+        Duration.ofSeconds(Json.number(json, "ttl_seconds")),
+        (int) Math.max(1, Json.number(json, "virtual_nodes")));
   }
 }

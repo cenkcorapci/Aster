@@ -220,6 +220,222 @@ class IntegrationTest {
     } yield result.get)
   }
 
+  /** Runs the test with a new collection, and drops it. */
+  private def using(create: Future[Collection[Future]])(
+      test: Collection[Future] => Future[Unit]
+  ): Unit = await(for {
+    col <- create
+    result <- test(col).transform(Try(_))
+    _ <- col.drop
+  } yield result.get)
+
+  private val shop = Settings()
+    .withColumn(
+      "title",
+      ColumnSettings(ColumnType.String)
+        .searchable(TextSearch(stemmer = Stemmer.English, englishStopwords = true))
+    )
+    .withColumn("price", ColumnType.Float)
+    .withColumn("stock", ColumnType.Int)
+    .withColumn("debt", ColumnType.BigNumber)
+    .withColumn("brand", ColumnType.String)
+    .withColumn("extra", ColumnType.Json)
+    .withColumn("terms", ColumnType.Sparse)
+
+  private val lamps = Seq(
+    Document("a", Seq(1f, 0f)).having(
+      "title" -> "The desk lamps",
+      "price" -> 9.5,
+      "stock" -> ((1L << 53) + 1),
+      "debt" -> BigDecimal("12345678901234567890.50"),
+      "brand" -> "acme",
+      "extra" -> Value.fields(
+        "k \"q\"" -> Value.items(1, Value.Null, 0.5, "ü😀\n", true),
+        "exact" -> BigDecimal("0.12345678901234567890123"),
+        "none" -> Value.fields()
+      ),
+      "terms" -> Value.sparse(7 -> 1.5, 3 -> 0.5)
+    ),
+    Document("b", Seq(2f, 0f)).having("title" -> "Lamp", "price" -> 20, "brand" -> "acme"),
+    Document("c", Seq(3f, 0f))
+      .having("title" -> "chair", "price" -> 15, "brand" -> "say \"ü\"", "extra" -> Value.Null),
+    Document("d", Seq(4f, 0f)).having("terms" -> Value.sparse(3L -> 2.0))
+  )
+
+  @Test def columns(): Unit = using(aster.createCollection("scala-columns", 2, Metric.L2, shop)) {
+    col =>
+      def ids(query: Query) = await(col.search(query)).map(_.id)
+      val near = Query(Seq(1f, 0f))
+      def found(filter: Filter) = ids(near.filteredBy(filter))
+      val price = Column("price")
+      val brand = Column("brand")
+      for {
+        _ <- col.upsert(lamps.head)
+        _ <- col.upsertAll(lamps.tail)
+        info <- col.info
+        a <- col.get("a")
+        b <- col.get("b")
+        both <- col.search(near.weighing(0.5).matching(Match("title", "chair", weight = 3)))
+        some <- col.search(near.top(1).selecting("stock", "terms"))
+        all <- col.search(near.top(1).selecting("*"))
+        groups <- col.searchGroups(
+          near
+            .groupedBy("brand", 2)
+            .computing("n" -> Aggregate.Count, "cheapest" -> Aggregate.Min("price"))
+            .computing("mean" -> Aggregate.Avg("price"), "stock" -> Aggregate.Sum("stock"))
+            .computing("last" -> Aggregate.Max("title"), "k" -> Aggregate.CountOf("title"))
+            .selecting("price")
+        )
+        one <- col.searchGroups(near.computing("n" -> Aggregate.Count))
+      } yield {
+        assertEquals(shop.columns, info.columns)
+        val stored = a.get.columns
+        assertEquals(
+          lamps.head.columns + ("debt" -> Value.Text("12345678901234567890.5")),
+          stored
+        )
+        assertEquals(Some(9007199254740993L), stored("stock").asLong)
+        assertEquals(Some(BigDecimal("12345678901234567890.5")), stored("debt").asDecimal)
+        assertEquals(Some(Map(3L -> 0.5f, 7L -> 1.5f)), stored("terms").asSparse)
+        assertEquals(Some(20.0), b.get.columns("price").asDouble)
+        assertEquals(None, b.get.columns.get("terms"))
+
+        assertEquals(Seq("b", "a"), ids(Query.matching(Match("title", "the lamp"))))
+        assertEquals(Seq("a"), ids(Query.matching(Match("title", "desk lamp", all = true))))
+        assertEquals(Seq("d", "a"), ids(Query.matching(Match("terms", Value.sparse(3 -> 1.0)))))
+        assertEquals(("c", Set("vector", "title")), (both.head.id, both.head.scores.keySet))
+
+        assertEquals(Seq("a", "c"), found(price < 16))
+        assertEquals(Seq("b"), found(price > 9.5 && price <= 20 && brand === "acme"))
+        assertEquals(Seq("b", "c"), found(price >= 15))
+        assertEquals(Seq("c"), found(brand.in("say \"ü\"", "nobody")))
+        assertEquals(Seq("a", "b"), found(brand.notIn("say \"ü\"")))
+        assertEquals(Seq("c"), found(brand =!= "acme"))
+        assertEquals(Seq("d"), found(brand.isMissing))
+        assertEquals(Seq("a", "b", "c"), found(brand.isPresent))
+        assertEquals(Seq("b", "c", "d"), found(Column("extra").isMissing))
+        assertEquals(Seq("a", "d"), found((brand === "acme" && price < 10) || brand.isMissing))
+        assertEquals(Seq("a"), found(Column("stock") === 9007199254740993L))
+        assertEquals(Nil, found(Column("stock") === 9007199254740992L))
+        assertEquals(Seq("a"), found(Column("debt") === BigDecimal("12345678901234567890.5")))
+        assertEquals(Seq("b"), found(Column("title").startsWith("Lam")))
+        assertEquals(Seq("a", "b"), found(Column("title").contains("am")))
+        assertEquals(Seq("a"), ids(near.filteredBy(price < 16).filteredBy(brand === "acme")))
+
+        assertEquals(Seq("b", "c", "a", "d"), ids(near.sortedBy("-price")))
+        assertEquals(Seq("b", "a"), ids(near.sortedBy("-price").among(2)))
+        assertEquals(Set("stock", "terms"), some.head.columns.keySet)
+        assertEquals(stored, all.head.columns)
+
+        assertEquals(
+          Seq(Some(Value.Text("acme")), Some(Value.Text("say \"ü\"")), None),
+          groups.map(_.value)
+        )
+        assertEquals(Seq(Seq("a", "b"), Seq("c"), Seq("d")), groups.map(_.hits.map(_.id)))
+        assertEquals(2L, groups.head.count)
+        assertEquals(Some(20.0), groups.head.hits(1).columns("price").asDouble)
+        assertEquals(
+          Map[String, Value](
+            "n" -> 2,
+            "cheapest" -> 9.5,
+            "mean" -> 14.75,
+            "stock" -> 9007199254740993L,
+            "last" -> "The desk lamps",
+            "k" -> 2
+          ),
+          groups.head.aggregates
+        )
+        assertEquals(None, groups(2).aggregates.get("cheapest"))
+        assertEquals(Seq("a", "c", "d"), ids(near.groupedBy("brand")))
+        assertEquals((None, 4L), (one.head.value, one.head.count))
+        assertEquals(Seq("a", "b", "c", "d"), one.head.hits.map(_.id))
+
+        failsWith(400)(col.search(near.filteredBy(Column("nope") === 1)))
+        failsWith(400)(col.upsert(Document("x", Seq(1f, 0f)).having("nope" -> 1)))
+        failsWith(0)(col.search(near.filteredBy(brand =!= "a" && brand =!= "b")))
+        failsWith(0)(col.search(Query.matching(Match("title", 5))))
+        failsWith(0)(col.searchGroups(near))
+        assertThrows(classOf[IllegalArgumentException], () => Column("price") < Double.NaN)
+        ()
+      }
+  }
+
+  @Test def collectionsWithoutVectors(): Unit = {
+    val how = TextSearch(
+      Tokenizer.Prefix,
+      englishStopwords = true,
+      stopwords = Seq("inc"),
+      foldAccents = false,
+      turkish = true,
+      minLength = 2,
+      maxLength = 30,
+      minPrefix = 3,
+      maxPrefix = 10,
+      k1 = 1.5,
+      b = 0.5
+    )
+    val settings =
+      Settings().withColumn("body", ColumnSettings(ColumnType.Text).searchable(how))
+    using(aster.createCollection("scala-texts", settings)) { col =>
+      val doc = Document.columns("1", "body" -> "hello world").tagged("t").writtenAt(7)
+      for {
+        info <- col.info
+        _ <- col.upsert(doc)
+        stored <- col.get("1")
+        hits <- col.search(Query.matching(Match("body", "Worl")).tagged("t"))
+      } yield {
+        assertEquals(settings.columns, info.columns)
+        assertEquals((0, Metric.Unknown, 1), (info.dimension, info.metric, info.virtualNodes))
+        assertEquals(Some(doc), stored)
+        assertEquals(Seq("1"), hits.map(_.id))
+      }
+    }
+  }
+
+  @Test def timeToLive(): Unit =
+    using(aster.createCollection("scala-ttl", 1, Metric.L2, Settings().withTtl(1.hour))) { col =>
+      for {
+        info <- col.info
+        _ <- col.upsertAll(
+          Seq(
+            Document("hour", Seq(1f)),
+            Document("short", Seq(1f)).expiringAfter(10.millis),
+            Document("stays", Seq(1f)).expiringAfter(0.seconds)
+          )
+        )
+        hour <- col.get("hour")
+        stays <- col.get("stays")
+        changed <- col.configure(Settings().withTtl(0.seconds))
+        _ = Thread.sleep(1100)
+        short <- col.get("short")
+        hits <- col.search(Query(Seq(1f)))
+        negative <- col.upsert(Document("x", Seq(1f)).expiringAfter(-1.second)).failed
+      } yield {
+        assertEquals(Some(1.hour), info.ttl)
+        val written = hour.get.timestamp.get / 1000000
+        assertEquals(3600L, hour.get.expiresAt.get.getEpochSecond - written)
+        assertEquals(None, stays.get.expiresAt)
+        assertEquals(None, changed.ttl)
+        assertEquals(None, short)
+        assertEquals(Set("hour", "stays"), hits.map(_.id).toSet)
+        assertEquals(0, negative.asInstanceOf[AsterException].status)
+      }
+    }
+
+  @Test def queries(): Unit = {
+    val named = AsterClient(sys.env("ASTER_URL"), name = Some("scala tests"))
+    await(for {
+      mine <- named.queriesOf("scala tests")
+      all <- named.queries
+      stopped <- named.stopQueries("scala tests")
+    } yield {
+      assertEquals(Nil, mine)
+      assertFalse(all.exists(_.client == "scala tests"))
+      assertEquals(0L, stopped)
+    })
+    failsWith(404)(named.stopQuery("nothing"))
+  }
+
   @Test def errors(): Unit = withCollection("scala-errors", 2, Metric.Cosine) { col =>
     val bad = Document("bad", Seq(1f))
     failsWith(400)(col.upsert(bad))
@@ -257,9 +473,15 @@ class IntegrationTest {
         _ <- careful.upsert(Document("a", Seq(1f, 0f)))
         stored <- careful.get("a")
         hits <- careful.search(Query(Seq(1f, 0f)))
-        changed <- col.configure(
-          Settings().withReplicationFactor(3).withReadConsistency(Consistency.Quorum)
-        )
+        fixed <- col.configure(Settings().withReplicationFactor(3)).failed
+        split <- client.createCollection(
+          "scala-parts", 2, Metric.L2, Settings().withVirtualNodes(8))
+        near <- (for {
+          info <- split.info
+          _ <- split.upsertAll((0 until 50).map(i => Document(s"$i", Seq(1f, i.toFloat))))
+          hits <- split.search(Query(Seq(1f, 0f)).top(3))
+        } yield (info.virtualNodes, hits.map(_.id))).transform(Try(_))
+        _ <- split.drop
       } yield {
         assertEquals((true, "n1"), (cluster.enabled, cluster.nodeId))
         assertEquals(Seq("n1", "n2", "n3"), cluster.nodes.map(_.id))
@@ -268,8 +490,8 @@ class IntegrationTest {
         assertEquals(Some(Consistency.All), info.settings.writeConsistency)
         assertEquals(Some(Consistency.One), info.settings.readConsistency)
         assertEquals((Some("a"), Seq("a")), (stored.map(_.id), hits.map(_.id)))
-        assertEquals(Some(3), changed.settings.replicationFactor)
-        assertEquals(Some(Consistency.Quorum), changed.settings.readConsistency)
+        assertEquals(0, fixed.asInstanceOf[AsterException].status)
+        assertEquals((8, Seq("0", "1", "2")), near.get)
       }).transform(Try(_))
       _ <- col.drop
     } yield result.get)

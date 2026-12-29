@@ -622,6 +622,58 @@ Usage usage = aster.usage();
 aster.flushAll();
 ```
 
+### Java: columns and full-text search
+
+```java
+import static dev.asterdb.Filter.*;
+
+Collection shop =
+    aster.newCollection("shop")
+        .dimension(384)
+        .column("title", ColumnType.STRING, c -> c.stemmer(Stemmer.ENGLISH).englishStopwords())
+        .column("brand", ColumnType.STRING)
+        .column("price", ColumnType.FLOAT)
+        .column("terms", ColumnType.SPARSE)
+        .ttl(Duration.ofDays(30))      // vanish after that, unless a document says otherwise
+        .create();
+
+shop.upsert(
+    Document.builder("sku-1")
+        .vector(vector)
+        .column("title", "Brass desk lamp")
+        .column("brand", "acme")
+        .column("price", 49.5)
+        .column("terms", SparseVector.of(Map.of(17, 0.8, 4211, 0.3)))
+        .ttl(Duration.ofHours(1))
+        .build());
+
+shop.match("title", "desk lamp").run();                               // words
+shop.match("terms", SparseVector.of(Map.of(17, 1.2))).run();          // a sparse vector
+shop.query(vector).match("title", "lamp", m -> m.weight(2)).run();    // both in one
+
+List<Group> offers =
+    shop.query(vector)
+        .where(lt("price", 60).and(in("brand", "acme", "other")))
+        .sort("price")
+        .groupBy("brand")                                             // the best of each
+        .aggregate("offers", Aggregate.count())
+        .aggregate("cheapest", Aggregate.min("price"))
+        .select("title", "price")
+        .runGroups();
+for (Group group : offers) {
+  Double price = group.hits().get(0).columns().getDouble("price");
+  System.out.println(group.value() + " " + group.aggregates() + " " + price);
+}
+```
+
+See what is running, and stop it:
+
+```java
+AsterClient aster = AsterClient.builder().url(url).name("shop-backend").build();
+List<RunningQuery> running = aster.queries(); // id, client, collection, operation, running time
+aster.stopQueries("shop-backend");
+```
+
 ### Java: more ways to search
 
 ```java
@@ -709,6 +761,50 @@ val usage = aster.usage()
 aster.flushAll()
 ```
 
+### Kotlin: columns and full-text search
+
+```kotlin
+val shop = aster.createCollection("shop", dimension = 384) {
+    column("title", ColumnType.STRING) {
+        stemmer = Stemmer.ENGLISH
+        englishStopwords = true
+    }
+    column("brand", ColumnType.STRING)
+    column("price", ColumnType.FLOAT)
+    column("terms", ColumnType.SPARSE)
+    ttl = 30.days // vanish after that, unless a document says otherwise
+}
+
+shop.upsert("sku-1", vector) {
+    columns("title" to "Brass desk lamp", "brand" to "acme", "price" to 49.5)
+    columns("terms" to sparseVector(17 to 0.8, 4211 to 0.3))
+    ttl = 1.hours
+}
+
+shop.search { match("title", "desk lamp") }                  // words
+shop.search { match("terms", sparseVector(17 to 1.2)) }      // a sparse vector
+shop.search(vector) { match("title", "lamp", weight = 2.0) } // both in one
+
+val offers = shop.search(vector) {
+    where { "price" lt 60; "brand" isIn listOf("acme", "other") }
+    sort("price")
+    groupBy("brand")                                         // the best of each
+    aggregate("offers" to count(), "cheapest" to min("price"))
+    select("title", "price")
+}
+for (group in offers.groups) {
+    println("${group.value} ${group.aggregates} ${group.hits[0].columns.getDouble("price")}")
+}
+```
+
+See what is running, and stop it:
+
+```kotlin
+val aster = Aster(url) { name = "shop-backend" }
+val running = aster.queries() // id, client, collection, operation, running time
+aster.stopQueries("shop-backend")
+```
+
 ### Kotlin: more ways to search
 
 ```kotlin
@@ -788,6 +884,49 @@ for {
   usage <- aster.usage
   _     <- aster.flushAll
 } yield (info, stats, all, usage)
+```
+
+### Scala: columns and full-text search
+
+```scala
+val title = TextSearch(stemmer = Stemmer.English, englishStopwords = true)
+val settings = Settings()
+  .withColumn("title", ColumnSettings(ColumnType.String).searchable(title))
+  .withColumn("brand", ColumnType.String)
+  .withColumn("price", ColumnType.Float)
+  .withColumn("terms", ColumnType.Sparse)
+  .withTtl(30.days) // vanish after that, unless a document says otherwise
+
+val lamp = Document("sku-1", vector)
+  .having("title" -> "Brass desk lamp", "brand" -> "acme", "price" -> 49.5)
+  .having("terms" -> Value.sparse(17 -> 0.8, 4211 -> 0.3))
+  .expiringAfter(1.hour)
+
+val offers = Query(vector)
+  .filteredBy(Column("price") < 60 && Column("brand").in("acme", "other"))
+  .sortedBy("price")
+  .groupedBy("brand") // the best of each
+  .computing("offers" -> Aggregate.Count, "cheapest" -> Aggregate.Min("price"))
+  .selecting("title", "price")
+
+for {
+  shop   <- aster.createCollection("shop", 384, Metric.Cosine, settings)
+  _      <- shop.upsert(lamp)
+  words  <- shop.search(Query.matching(Match("title", "desk lamp")))
+  sparse <- shop.search(Query.matching(Match("terms", Value.sparse(17 -> 1.2))))
+  both   <- shop.search(Query(vector).matching(Match("title", "lamp", weight = 2)))
+  groups <- shop.searchGroups(offers)
+} yield groups.map(g => (g.value, g.aggregates, g.hits.head.columns("price").asDouble))
+```
+
+See what is running, and stop it:
+
+```scala
+val aster = AsterClient(url, name = Some("shop-backend"))
+for {
+  running <- aster.queries // id, client, collection, operation, running time
+  stopped <- aster.stopQueries("shop-backend")
+} yield (running, stopped)
 ```
 
 ### Scala: more ways to search
