@@ -68,6 +68,55 @@ shop.Query("title", title).Run();  // only one of them
 shop.Like("sku-1").Field("image").Run();
 ```
 
+## Columns and full-text search
+
+```cpp
+Collection shop = aster.NewCollection("shop")
+                      .Dimension(384)
+                      .Column("title", {.type = "string", .search = true, .stemmer = "english"})
+                      .Column("brand", "string")
+                      .Column("price", "float")
+                      .Column("terms", "sparse")
+                      .Ttl(std::chrono::hours(24 * 30))  // unless a document says otherwise
+                      .Create();
+
+shop.Upsert(Document::Builder("sku-1")
+                .Vector(vector)
+                .Column("title", "Brass desk lamp")
+                .Column("brand", "acme")
+                .Column("price", 49.5)
+                .Column("terms", SparseVector{{17, 0.8f}, {4211, 0.3f}})
+                .Ttl(std::chrono::hours(1))
+                .Build());
+
+shop.Match("title", "desk lamp").Run();                               // words
+shop.Match("terms", SparseVector{{17, 1.2f}}).Run();                  // a sparse vector
+shop.Query(vector).Match("title", "lamp", {.weight = 2}).Run();       // both in one
+
+std::vector<Group> offers = shop.Query(vector)
+                                .Where(Column("price") < 60 && Column("brand").In({"acme", "other"}))
+                                .SortBy({"price"})
+                                .GroupBy("brand")  // the best of each
+                                .Aggregate("offers", "count")
+                                .Aggregate("cheapest", "min", "price")
+                                .Select({"title", "price"})
+                                .RunGroups();
+for (const Group& group : offers)
+  std::cout << group.value.Text() << ' ' << group.aggregates.at("cheapest").Float() << ' '
+            << group.hits.at(0).columns.at("title").Text() << '\n';
+```
+
+What the types and settings mean: [columns](https://github.com/cenkcorapci/Aster/blob/main/docs/columns.md)
+(server 1.9.0 or newer).
+
+See what is running, and stop it:
+
+```cpp
+Client aster = Client::Builder().Url(url).Name("shop-backend").Build();
+for (const RunningQuery& query : aster.Queries()) std::cout << query.id << ' ' << query.client << '\n';
+aster.StopQueries("shop-backend");
+```
+
 ## Configure and manage
 
 ```cpp
@@ -100,13 +149,11 @@ Changing a collection needs server 1.6.0 or newer; indexes, encodings, several v
 ## Clusters
 
 In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
-newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
-changed while it is in use:
+newer), replication and consistency (`one`, `quorum`, `all`) are set when a collection is created:
 
 ```cpp
 Collection products = client.NewCollection("products").Dimension(384)
-                          .ReplicationFactor(3).ReadConsistency("one").Create();
-products.Configure().ReplicationFactor(2).WriteConsistency("all").Apply();
+                          .ReplicationFactor(3).ReadConsistency("one").VirtualNodes(16).Create();
 products.WithConsistency("quorum").Get("sku-1");  // for one request
 for (const ClusterNode& node : client.Cluster().nodes) { /* node.up, node.ready */ }
 ```

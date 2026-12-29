@@ -4,6 +4,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <future>
@@ -297,6 +299,158 @@ TEST_F(ClientTest, NamedVectors) {
   col.Drop();
 }
 
+TEST_F(ClientTest, Columns) {
+  using Strings = std::vector<std::string>;
+  using std::chrono::seconds;
+  const Client client({.port = port_, .api_key = "key"});
+  const ColumnSettings title{.type = "string", .search = true, .tokenizer = "word",
+                             .stemmer = "english", .stopwords = {"_english_"},
+                             .lowercase = true, .fold_accents = true, .turkish = false,
+                             .min_length = 1, .max_length = 40, .k1 = 1.5, .b = 0.5};
+  const Collection col = client.NewCollection("cpp-columns")
+                             .Dimension(2)
+                             .Metric("l2")
+                             .Column("title", title)
+                             .Column("price", "float")
+                             .Column("stock", "int")
+                             .Column("debt", "bignumber")
+                             .Column("brand", "string")
+                             .Column("extra", "json")
+                             .Column("terms", "sparse")
+                             .Ttl(seconds(3600))
+                             .Create();
+  const CollectionInfo info = col.Info();
+  EXPECT_EQ(info.columns.at("title"), title);
+  EXPECT_EQ(info.columns.at("price"), ColumnSettings{.type = "float"});
+  EXPECT_EQ(info.ttl_seconds, 3600);
+  EXPECT_EQ(info.virtual_nodes, 1u);
+
+  Document a = Document::Builder("a")
+                   .Vector({1, 0})
+                   .Column("title", "The \"desk\" lamps \xC3\xBC")
+                   .Column("price", 9.1)
+                   .Column("stock", 9007199254740993)
+                   .Column("debt", "0.10")
+                   .Column("brand", "acme")
+                   .Column("extra", RawJson{R"({"k":[1,null,"\"",1e2,true],"o":{}})"})
+                   .Column("terms", SparseVector{{7, 1.5f}, {3, 0.5f}, {4294967295u, 1.0f}})
+                   .Build();
+  col.Upsert(a);
+  const std::vector<Document> batch = {
+      {.id = "b", .vector = {2, 0},
+       .columns = {{"title", "Lamp"}, {"price", 20}, {"brand", "acme"}}, .ttl = seconds(0)},
+      {.id = "c", .vector = {3, 0},
+       .columns = {{"title", "chair"}, {"price", 15.0}, {"brand", "other"}}},
+      {.id = "d", .vector = {4, 0}, .columns = {{"terms", SparseVector{{3, 2.0f}}}}}};
+  col.UpsertBatch(batch);
+  const Document got = *col.Get("a");
+  a.columns["debt"] = "0.1";
+  EXPECT_EQ(got.columns, a.columns);
+  EXPECT_EQ(got.expires_at / 1'000'000 - got.timestamp / 1'000'000, 3600);
+  EXPECT_EQ(col.Get("b")->expires_at, 0);
+  EXPECT_EQ(col.Get("b")->columns.at("price").Float(), 20);
+
+  const Query near = col.Query({1, 0});
+  EXPECT_EQ(Ids(col.Match("title", "the lamp")).size(), 2u);
+  EXPECT_EQ(Ids(col.Match("title", "desk lamp", {.all = true})), Strings{"a"});
+  EXPECT_EQ(Ids(col.Match("terms", SparseVector{{3, 1.0f}})), (Strings{"d", "a"}));
+  const auto both = Query(near).Match("title", "chair", {.weight = 3}).Weight(0.5).Run();
+  EXPECT_EQ(both.at(0).id, "c");
+  EXPECT_EQ(both[0].scores.size(), 2u);
+  const auto where = [&](const Condition& condition) { return Ids(Query(near).Where(condition)); };
+  const Column price("price"), brand("brand");
+  EXPECT_EQ(where(price < 16), (Strings{"a", "c"}));
+  EXPECT_EQ(where(price > 9.1 && price <= 20 && brand == "acme"), Strings{"b"});
+  EXPECT_EQ(where(brand == "other" || brand == nullptr), (Strings{"c", "d"}));
+  EXPECT_EQ(where((brand == "other" || brand == "acme") && price >= 15), (Strings{"b", "c"}));
+  EXPECT_EQ(where(brand != nullptr && brand.NotIn({"other"})), (Strings{"a", "b"}));
+  EXPECT_EQ(where(brand.In({"other", "x"})), Strings{"c"});
+  EXPECT_EQ(where(Column("title").StartsWith("La") || Column("title").Contains("\"desk")),
+            (Strings{"a", "b"}));
+  EXPECT_EQ(where(Column("stock") == 9007199254740993), Strings{"a"});
+  EXPECT_EQ(where(Column("stock") == 9007199254740992), Strings{});
+  EXPECT_THROW(price < 1 && price < 2, Error);
+  EXPECT_EQ(Ids(Query(near).SortBy({"-price"})), (Strings{"b", "c", "a", "d"}));
+  EXPECT_EQ(Ids(Query(near).SortBy({"-price"}).Candidates(2)), (Strings{"b", "a"}));
+
+  const auto groups = Query(near)
+                          .GroupBy("brand", 2)
+                          .Aggregate("n", "count")
+                          .Aggregate("cheapest", "min", "price")
+                          .Select({"price"})
+                          .RunGroupsAsync()
+                          .get();
+  ASSERT_EQ(groups.size(), 3u);
+  EXPECT_EQ(groups[0].value, "acme");
+  ASSERT_EQ(groups[0].hits.size(), 2u);
+  EXPECT_EQ(groups[0].hits[1].id, "b");
+  EXPECT_EQ(groups[0].hits[0].columns, (Values{{"price", 9.1}}));
+  EXPECT_EQ(groups[0].count, 2);
+  EXPECT_EQ(groups[0].aggregates, (Values{{"n", 2}, {"cheapest", 9.1}}));
+  EXPECT_TRUE(groups[2].value.IsNull());
+  EXPECT_TRUE(near.RunGroups().empty());
+
+  EXPECT_EQ(col.Configure().Ttl(seconds(0)).Apply().ttl_seconds, 0);
+  col.Upsert({.id = "e", .vector = {9, 9}, .ttl = seconds(1)});
+  EXPECT_TRUE(col.Get("e"));
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  EXPECT_FALSE(col.Get("e"));
+  col.Drop();
+
+  const Collection texts = client.NewCollection("cpp-texts")
+                               .Column("body", {.type = "text", .search = true})
+                               .Create();
+  texts.Upsert({.id = "1", .columns = {{"body", "hello world"}}});
+  EXPECT_EQ(Ids(texts.Match("body", "WORLD")), Strings{"1"});
+  EXPECT_EQ(texts.Info().dimension, 0u);
+  EXPECT_TRUE(texts.Get("1")->vector.empty());
+  texts.Drop();
+}
+
+TEST_F(ClientTest, Queries) {
+  const Client client = Client::Builder()
+                            .Url("http://127.0.0.1:" + std::to_string(port_))
+                            .ApiKey("key")
+                            .Name("cpp tests")
+                            .Build();
+  const Collection col =
+      client.NewCollection("cpp-queries").Column("t", {.type = "text", .search = true}).Create();
+  std::vector<Document> docs(5000);
+  for (size_t i = 0; i < docs.size(); ++i) {
+    docs[i].id = std::to_string(i);
+    docs[i].columns["t"] = "one two three";
+  }
+  col.UpsertBatch(docs);
+  EXPECT_TRUE(client.Queries("nobody").empty());
+  EXPECT_THROW(client.StopQuery("nothing"), Error);
+  std::atomic<int> stopped{0};
+  std::atomic<bool> done{false};
+  std::thread searching([&] {
+    while (!done) {
+      try {
+        col.Match("t", "one two").TopK(1000).Run();
+      } catch (const Error& e) {
+        EXPECT_EQ(e.status(), 499);
+        ++stopped;
+      }
+    }
+  });
+  bool seen = false;
+  for (int i = 0; i < 20000 && !(seen && stopped > 0); ++i) {
+    for (const RunningQuery& query : client.Queries()) {
+      seen = true;
+      EXPECT_EQ(query.client, "cpp tests");
+      EXPECT_EQ(query.collection, "cpp-queries");
+    }
+    client.StopQueries("cpp tests");
+  }
+  done = true;
+  searching.join();
+  EXPECT_TRUE(seen);
+  EXPECT_GT(stopped, 0);
+  col.Drop();
+}
+
 TEST_F(ClientTest, MetricsIndexesAndEncodings) {
   const Client client({.port = port_, .api_key = "key"});
   const struct {
@@ -384,6 +538,7 @@ TEST(ClusterTest, SetsReplicationAndConsistency) {
                                .ReplicationFactor(1)
                                .WriteConsistency("all")
                                .ReadConsistency("one")
+                               .VirtualNodes(1)
                                .Create();
     CollectionInfo info = col.Info();
     EXPECT_EQ(info.replication_factor, 1u);
@@ -396,9 +551,7 @@ TEST(ClusterTest, SetsReplicationAndConsistency) {
     EXPECT_EQ(careful.Query({1, 0}).Run().at(0).id, "a");
     careful.Delete("a");
     EXPECT_FALSE(careful.Get("a"));
-    EXPECT_EQ(col.Configure().ReadConsistency("quorum").Apply().read_consistency, "quorum");
     EXPECT_THROW(col.WithConsistency("most").Get("a"), Error);
-    EXPECT_THROW(col.Configure().ReplicationFactor(2).Apply(), Error);
   }
   server.Stop();
   serving.join();

@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <clocale>
 #include <cmath>
 #include <concepts>
@@ -49,6 +50,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #if defined(ASTER_CLIENT_TLS)
@@ -80,11 +82,55 @@ struct ClientOptions {
   // Longest wait for one send or receive to make progress.
   uint32_t timeout_ms = 30'000;
   bool tls = false;
+  std::string name = {};  // who is asking, see Client::Queries
 };
 
 class DocumentBuilder;
 
 using NamedVectors = std::map<std::string, std::vector<float>>;
+
+// Weights by index; all others are 0.
+using SparseVector = std::map<uint32_t, float>;
+// A value of a json column, as JSON text.
+struct RawJson {
+  std::string text;
+  bool operator==(const RawJson&) const = default;
+};
+
+// A value in a column of a document, or what an aggregate has found.
+class Value {
+ public:
+  Value(std::nullptr_t = nullptr) {}
+  Value(bool v) : v_(v) {}
+  template <std::integral T>
+    requires(!std::same_as<T, bool>)
+  Value(T v) : v_(static_cast<int64_t>(v)) {}
+  Value(double v) : v_(v) {}
+  Value(float v) : v_(static_cast<double>(v)) {}
+  Value(std::string v) : v_(std::move(v)) {}  // bignumbers too
+  Value(const char* v) : v_(std::string(v)) {}
+  Value(SparseVector v) : v_(std::move(v)) {}
+  Value(RawJson v) : v_(std::move(v)) {}
+
+  bool IsNull() const { return std::holds_alternative<std::monostate>(v_); }
+  // These throw std::bad_variant_access if the value is something else.
+  int64_t Int() const { return std::get<int64_t>(v_); }
+  double Float() const {  // of any number: 20.0 arrives as 20
+    if (const int64_t* i = std::get_if<int64_t>(&v_)) return static_cast<double>(*i);
+    return std::get<double>(v_);
+  }
+  const std::string& Text() const { return std::get<std::string>(v_); }
+  const SparseVector& Sparse() const { return std::get<SparseVector>(v_); }
+  const std::string& Json() const { return std::get<RawJson>(v_).text; }
+
+  bool operator==(const Value&) const = default;
+  const auto& variant() const { return v_; }  // for std::visit
+
+ private:
+  std::variant<std::monostate, bool, int64_t, double, std::string, SparseVector, RawJson> v_;
+};
+
+using Values = std::map<std::string, Value>;
 
 // A stored vector, or several named ones in `vectors`.
 struct Document {
@@ -94,6 +140,11 @@ struct Document {
   int64_t timestamp = 0;  // microseconds, newest wins; 0 = now
   std::string metadata;
   NamedVectors vectors = {};
+  Values columns = {};
+  // Vanishes after this time. Not given: what the collection says. 0: never.
+  std::optional<std::chrono::seconds> ttl = {};
+  // Of a document from the server: when it vanishes, in microseconds; 0 = never.
+  int64_t expires_at = 0;
 
   static DocumentBuilder Builder(std::string id);
 };
@@ -113,6 +164,16 @@ class DocumentBuilder {
   // Adds a tag.
   DocumentBuilder& Tag(std::string tag) {
     doc_.tags.push_back(std::move(tag));
+    return *this;
+  }
+  // Sets the value of a column.
+  DocumentBuilder& Column(std::string name, Value value) {
+    doc_.columns.insert_or_assign(std::move(name), std::move(value));
+    return *this;
+  }
+  // The document vanishes after this time; 0: never.
+  DocumentBuilder& Ttl(std::chrono::seconds ttl) {
+    doc_.ttl = ttl;
     return *this;
   }
   // Free text stored with the vector.
@@ -148,6 +209,30 @@ struct Hit {
   double score = 0.0;  // higher is better for every metric
   // The score in each searched named vector that the document has.
   std::map<std::string, double> scores = {};
+  Values columns = {};  // those that Query::Select asked for
+};
+
+// Hits with the same value in the column of Query::GroupBy.
+struct Group {
+  Value value;  // of that column
+  std::vector<Hit> hits;
+  int64_t count = 0;  // of all candidates in it, not only these hits
+  Values aggregates;  // by the names given in Query::Aggregate
+};
+
+// A search that the server is working on.
+struct RunningQuery {
+  std::string id;
+  std::string client;  // ClientBuilder::Name of who asked
+  std::string collection;
+  std::string operation;
+  std::chrono::milliseconds running{0};
+  std::string node;  // in a cluster
+};
+
+struct MatchOptions {
+  double weight = 1;  // beside vectors and other columns
+  bool all = false;   // only documents with every word
 };
 
 // For `auto& [id, score] = hit`, which leaves out `scores`.
@@ -178,6 +263,28 @@ struct VectorSettings {
   bool operator==(const VectorSettings&) const = default;
 };
 
+// A column of a collection: "int", "float", "bignumber", "string", "text", "json"
+// or "sparse". The rest is for strings and texts that are searched; empty
+// means the default of the server.
+struct ColumnSettings {
+  std::string type;
+  bool search = false;
+  std::optional<std::string> tokenizer = {};  // "word", "whitespace", "prefix"
+  std::optional<std::string> stemmer = {};    // "none", "english"
+  std::vector<std::string> stopwords = {};    // "_english_" is the built-in list
+  std::optional<bool> lowercase = {};
+  std::optional<bool> fold_accents = {};
+  std::optional<bool> turkish = {};
+  std::optional<uint32_t> min_length = {};
+  std::optional<uint32_t> max_length = {};
+  std::optional<uint32_t> min_prefix = {};
+  std::optional<uint32_t> max_prefix = {};
+  std::optional<double> k1 = {};
+  std::optional<double> b = {};
+
+  bool operator==(const ColumnSettings&) const = default;
+};
+
 // The configuration of a collection. A limit of 0 means unlimited. Aster Cloud
 // and servers before 1.6.0 do not report the settings, which are then 0.
 struct CollectionInfo {
@@ -197,6 +304,9 @@ struct CollectionInfo {
   uint32_t ivf_lists = 0;   // 0 = left to the server
   uint32_t ivf_probes = 0;  // of searches that give none; 0 = left to the server
   std::map<std::string, VectorSettings> vectors = {};
+  std::map<std::string, ColumnSettings> columns = {};
+  int64_t ttl_seconds = 0;  // of documents that do not say; 0 = they stay
+  uint32_t virtual_nodes = 1;
   // The rest is reported by clusters only.
   uint32_t replication_factor = 0;    // how many nodes have a copy
   std::string write_consistency = {};  // "one", "quorum" or "all"
@@ -327,11 +437,73 @@ inline void AppendTags(std::string& out, const std::vector<std::string>& tags) {
   out += ']';
 }
 
+inline void AppendSparse(std::string& out, const SparseVector& sparse) {
+  std::vector<float> values;
+  out += "{\"indices\":[";
+  for (const auto& [index, value] : sparse) {
+    if (!values.empty()) out += ',';
+    out += std::to_string(index);
+    values.push_back(value);
+  }
+  out += "],\"values\":";
+  AppendVector(out, values);
+  out += '}';
+}
+
+inline void AppendValue(std::string& out, const Value& value) {
+  std::visit(
+      [&out](const auto& v) {
+        using T = std::remove_cvref_t<decltype(v)>;
+        if constexpr (std::same_as<T, std::monostate>) {
+          out += "null";
+        } else if constexpr (std::same_as<T, bool>) {
+          out += v ? "true" : "false";
+        } else if constexpr (std::same_as<T, int64_t>) {
+          out += std::to_string(v);
+        } else if constexpr (std::same_as<T, double>) {
+          AppendNumber(out, v, 17, "column");
+        } else if constexpr (std::same_as<T, std::string>) {
+          AppendString(out, v);
+        } else if constexpr (std::same_as<T, SparseVector>) {
+          AppendSparse(out, v);
+        } else {
+          out += v.text;
+        }
+      },
+      value.variant());
+}
+
+inline void AppendColumn(std::string& out, const ColumnSettings& c) {
+  out += "{\"type\":";
+  AppendString(out, c.type);
+  const auto key = [&out](const char* name) { out += std::string(",\"") + name + "\":"; };
+  if (c.search) key("search"), out += "true";
+  for (const auto& [name, text] :
+       {std::pair("tokenizer", &c.tokenizer), {"stemmer", &c.stemmer}}) {
+    if (*text) key(name), AppendString(out, **text);
+  }
+  if (!c.stopwords.empty()) key("stopwords"), AppendTags(out, c.stopwords);
+  for (const auto& [name, flag] : {std::pair("lowercase", c.lowercase),
+                                   {"fold_accents", c.fold_accents},
+                                   {"turkish", c.turkish}}) {
+    if (flag) key(name), out += *flag ? "true" : "false";
+  }
+  for (const auto& [name, number] : {std::pair("min_length", c.min_length),
+                                     {"max_length", c.max_length},
+                                     {"min_prefix", c.min_prefix},
+                                     {"max_prefix", c.max_prefix}}) {
+    if (number) key(name), out += std::to_string(*number);
+  }
+  if (c.k1) key("k1"), AppendNumber(out, *c.k1, 9, "k1");
+  if (c.b) key("b"), AppendNumber(out, *c.b, 9, "b");
+  out += '}';
+}
+
 inline void AppendDocument(std::string& out, const Document& d) {
   out += "{\"id\":";
   AppendString(out, d.id);
   // The server refuses a document with both.
-  if (!d.vector.empty() || d.vectors.empty()) {
+  if (!d.vector.empty() || (d.vectors.empty() && d.columns.empty())) {
     out += ",\"vector\":";
     AppendVector(out, d.vector);
   }
@@ -339,6 +511,11 @@ inline void AppendDocument(std::string& out, const Document& d) {
     out += ",\"vectors\":";
     AppendVectors(out, d.vectors);
   }
+  if (!d.columns.empty()) {
+    out += ",\"columns\":";
+    AppendMembers(out, d.columns, AppendValue);
+  }
+  if (d.ttl) out += ",\"ttl_seconds\":" + std::to_string(d.ttl->count());
   out += ",\"tags\":";
   AppendTags(out, d.tags);
   if (d.timestamp != 0) out += ",\"timestamp\":" + std::to_string(d.timestamp);
@@ -406,6 +583,83 @@ struct Json {
     return out;
   }
 };
+
+inline void AppendJson(std::string& out, const Json& json) {
+  switch (json.kind) {
+    case Json::Kind::kNull: out += "null"; break;
+    case Json::Kind::kBool:
+    case Json::Kind::kNumber: out += json.text; break;
+    case Json::Kind::kString: AppendString(out, json.text); break;
+    case Json::Kind::kArray:
+    case Json::Kind::kObject: {
+      const bool object = json.kind == Json::Kind::kObject;
+      out += object ? '{' : '[';
+      for (size_t i = 0; i < json.items.size(); ++i) {
+        if (i > 0) out += ',';
+        if (object) AppendString(out, json.keys[i]), out += ':';
+        AppendJson(out, json.items[i]);
+      }
+      out += object ? '}' : ']';
+    }
+  }
+}
+
+inline Value ReadValue(const Json& json) {
+  switch (json.kind) {
+    case Json::Kind::kNull: return nullptr;
+    case Json::Kind::kBool: return json.text == "true";
+    case Json::Kind::kString: return json.text;
+    case Json::Kind::kNumber: {
+      int64_t v = 0;
+      const char* const last = json.text.data() + json.text.size();
+      const auto [end, error] = std::from_chars(json.text.data(), last, v);
+      return error == std::errc() && end == last ? Value(v) : Value(json.Number());
+    }
+    default: break;
+  }
+  // Json that looks the same as a sparse vector is taken for one.
+  const Json* indices = json.Find("indices");
+  const Json* values = json.Find("values");
+  if (indices != nullptr && values != nullptr && json.keys.size() == 2 &&
+      indices->items.size() == values->items.size()) {
+    SparseVector sparse;
+    const std::vector<float> weights = values->Floats();
+    for (size_t i = 0; i < weights.size(); ++i) {
+      sparse.emplace(static_cast<uint32_t>(indices->items[i].Integer()), weights[i]);
+    }
+    return sparse;
+  }
+  RawJson raw;
+  AppendJson(raw.text, json);
+  return raw;
+}
+
+inline ColumnSettings ReadColumn(const Json& json) {
+  ColumnSettings c{.type = json.String("type"), .search = json.True("search")};
+  const auto number = [&json](const char* key, auto& out) {
+    if (const Json* v = json.Find(key)) {
+      out = static_cast<std::remove_cvref_t<decltype(*out)>>(v->Number());
+    }
+  };
+  for (const auto& [key, out] : {std::pair("tokenizer", &c.tokenizer), {"stemmer", &c.stemmer}}) {
+    if (json.Find(key) != nullptr) *out = json.String(key);
+  }
+  if (const Json* words = json.Find("stopwords")) {
+    for (const Json& word : words->items) c.stopwords.push_back(word.text);
+  }
+  for (const auto& [key, out] : {std::pair("lowercase", &c.lowercase),
+                                 {"fold_accents", &c.fold_accents},
+                                 {"turkish", &c.turkish}}) {
+    if (json.Find(key) != nullptr) *out = json.True(key);
+  }
+  number("min_length", c.min_length);
+  number("max_length", c.max_length);
+  number("min_prefix", c.min_prefix);
+  number("max_prefix", c.max_prefix);
+  number("k1", c.k1);
+  number("b", c.b);
+  return c;
+}
 
 class JsonParser {
  public:
@@ -829,10 +1083,10 @@ class Transport {
       throw Error(0, "https:// needs ASTER_CLIENT_TLS; see aster_client.h");
     }
 #endif
-    for (const std::string* s : {&options_.host, &options_.api_key, &prefix_}) {
+    for (const std::string* s : {&options_.host, &options_.api_key, &options_.name, &prefix_}) {
       for (const char c : *s) {
         if (static_cast<unsigned char>(c) < 0x20 || c == 0x7F) {
-          throw Error(0, "control character in the URL or API key");
+          throw Error(0, "control character in the URL, API key or name");
         }
       }
     }
@@ -840,6 +1094,7 @@ class Transport {
     head_ = " HTTP/1.1\r\nHost: " + (ipv6 ? '[' + options_.host + ']' : options_.host) + ':' +
             std::to_string(options_.port) + "\r\nContent-Type: application/json\r\n";
     if (!options_.api_key.empty()) head_ += "X-API-Key: " + options_.api_key + "\r\n";
+    if (!options_.name.empty()) head_ += "X-Aster-Client: " + options_.name + "\r\n";
   }
 
   // The parsed body; throws Error for any other outcome than 2xx.
@@ -921,6 +1176,9 @@ inline CollectionInfo ReadInfo(const Json& json) {
     info.index = json.String("index");
     info.encoding = json.String("encoding");
   }
+  info.columns = json.Map("columns", ReadColumn);
+  info.ttl_seconds = json.Integer("ttl_seconds");
+  info.virtual_nodes = static_cast<uint32_t>(std::max<int64_t>(json.Integer("virtual_nodes"), 1));
   info.replication_factor = static_cast<uint32_t>(json.Integer("replication_factor"));
   info.write_consistency = json.String("write_consistency");
   info.read_consistency = json.String("read_consistency");
@@ -949,14 +1207,9 @@ class SettingsBuilder {
   T& MaxQps(int64_t searches) { return Set("max_qps", searches); }
   // Largest size of the vectors: count x dimension x 4 bytes.
   T& StorageQuotaBytes(int64_t bytes) { return Set("storage_quota_bytes", bytes); }
-  // In a cluster (server 1.8.0 or newer): how many nodes have a copy. Default
-  // that of the server, normally 3. A change moves the data in the background.
-  T& ReplicationFactor(uint32_t copies) { return Set("replication_factor", copies); }
-  // In a cluster: how many copies a write waits for, "one", "quorum" (default)
-  // or "all".
-  T& WriteConsistency(std::string_view level) { return Set("write_consistency", level); }
-  // The same for reads and searches.
-  T& ReadConsistency(std::string_view level) { return Set("read_consistency", level); }
+  // Documents written from now on vanish after this time unless they say
+  // otherwise (server 1.9.0 or newer). Default 0: never.
+  T& Ttl(std::chrono::seconds ttl) { return Set("ttl_seconds", ttl.count()); }
 
  protected:
   T& Set(std::string_view name, int64_t value) { return SetJson(name, std::to_string(value)); }
@@ -1050,6 +1303,8 @@ class Collection {
       for (const auto& x : v->items) d.tags.push_back(x.text);
     }
     if (const auto* v = json.Find("timestamp"); v != nullptr) d.timestamp = v->Integer();
+    d.columns = json.Map("columns", detail::ReadValue);
+    d.expires_at = json.Integer("expires_at");
     return d;
   }
   std::future<std::optional<Document>> GetAsync(std::string id) const {
@@ -1069,6 +1324,12 @@ class Collection {
   // Starts a search for documents near a stored one, which is not among the hits
   // (server 1.7.0 or newer). Fails with status 404 if there is no such document.
   client::Query Like(std::string id) const;
+
+  // Starts a search for the words of a text in a column that is made for it, or
+  // for a sparse vector (server 1.9.0 or newer).
+  client::Query Match(std::string column, std::string text, MatchOptions options = {}) const;
+  client::Query Match(std::string column, const SparseVector& sparse,
+                      MatchOptions options = {}) const;
 
   // Query in one call: the nearest documents, best first.
   std::vector<Hit> Search(std::span<const float> vector, const SearchOptions& options = {}) const {
@@ -1130,6 +1391,9 @@ class Collection {
 
   // `body` has what to search for, and the options are still to come.
   std::vector<Hit> Find(std::string body, const SearchOptions& options) const {
+    return Hits(Ask(std::move(body), options));
+  }
+  detail::Json Ask(std::string body, const SearchOptions& options) const {
     body += ",\"top_k\":" + std::to_string(options.top_k);
     if (options.offset != 0) body += ",\"offset\":" + std::to_string(options.offset);
     if (options.ef_search != 0) body += ",\"ef_search\":" + std::to_string(options.ef_search);
@@ -1142,7 +1406,9 @@ class Collection {
       body += ",\"tags\":";
       detail::AppendTags(body, options.tags);
     }
-    const detail::Json answer = transport_->Call("POST", path_ + "/search" + query_, body + '}');
+    return transport_->Call("POST", path_ + "/search" + query_, body + '}');
+  }
+  static std::vector<Hit> Hits(const detail::Json& answer) {
     const detail::Json* found = answer.Find("hits");
     if (found == nullptr) throw Error(0, "unexpected answer to a search");
     std::vector<Hit> hits;
@@ -1150,7 +1416,8 @@ class Collection {
     for (const detail::Json& hit : found->items) {
       const detail::Json* score = hit.Find("score");
       hits.push_back({hit.String("id"), score != nullptr ? score->Number() : 0.0,
-                      hit.Map("scores", [](const detail::Json& v) { return v.Number(); })});
+                      hit.Map("scores", [](const detail::Json& v) { return v.Number(); }),
+                      hit.Map("columns", detail::ReadValue)});
     }
     return hits;
   }
@@ -1158,6 +1425,93 @@ class Collection {
   std::shared_ptr<detail::Transport> transport_;
   std::string path_;
   std::string query_;  // of requests about documents
+};
+
+// What Query::Where asks of documents, from comparisons of columns:
+// Column("price") < 60 && (Column("brand") == "acme" || Column("sold") == nullptr)
+class Condition {
+ public:
+  friend Condition operator||(Condition a, const Condition& b) {
+    a.any_.insert(a.any_.end(), b.any_.begin(), b.any_.end());
+    return a;
+  }
+  friend Condition operator&&(const Condition& a, const Condition& b) {
+    Condition out;
+    for (const All& x : a.any_) {
+      for (const All& y : b.any_) {
+        All both = x;
+        for (const auto& [column, tests] : y) {
+          for (const auto& [test, json] : tests) {
+            const auto [at, added] = both[column].emplace(test, json);
+            if (!added && at->second != json) {
+              throw Error(0, "column " + column + " is compared twice with " + test);
+            }
+          }
+        }
+        out.any_.push_back(std::move(both));
+      }
+    }
+    return out;
+  }
+
+ private:
+  friend class Column;
+  friend class Query;
+  // Column -> operator -> JSON of the value.
+  using All = std::map<std::string, std::map<std::string, std::string>>;
+
+  Condition() = default;
+  Condition(const std::string& column, const char* test, std::string json) {
+    any_.emplace_back()[column].emplace(test, std::move(json));
+  }
+  void AppendTo(std::string& out) const {
+    out += '[';
+    for (const All& all : any_) {
+      if (out.back() != '[') out += ',';
+      detail::AppendMembers(out, all, [](std::string& o, const auto& tests) {
+        detail::AppendMembers(o, tests, [](std::string& p, const std::string& json) { p += json; });
+      });
+    }
+    out += ']';
+  }
+
+  std::vector<All> any_;
+};
+
+// Names a column in a Condition.
+class Column {
+ public:
+  explicit Column(std::string name) : name_(std::move(name)) {}
+
+  // With nullptr: whether the document has no value there.
+  friend Condition operator==(const Column& c, const Value& v) { return c.Test("eq", v); }
+  friend Condition operator!=(const Column& c, const Value& v) { return c.Test("ne", v); }
+  friend Condition operator<(const Column& c, const Value& v) { return c.Test("lt", v); }
+  friend Condition operator<=(const Column& c, const Value& v) { return c.Test("lte", v); }
+  friend Condition operator>(const Column& c, const Value& v) { return c.Test("gt", v); }
+  friend Condition operator>=(const Column& c, const Value& v) { return c.Test("gte", v); }
+  Condition In(const std::vector<Value>& values) const { return Test("in", values); }
+  Condition NotIn(const std::vector<Value>& values) const { return Test("not_in", values); }
+  // For strings and texts, exactly as they are written.
+  Condition StartsWith(std::string_view text) const { return Test("prefix", std::string(text)); }
+  Condition Contains(std::string_view text) const { return Test("contains", std::string(text)); }
+
+ private:
+  Condition Test(const char* test, const Value& value) const {
+    std::string json;
+    detail::AppendValue(json, value);
+    return {name_, test, std::move(json)};
+  }
+  Condition Test(const char* test, const std::vector<Value>& values) const {
+    std::string json = "[";
+    for (const Value& value : values) {
+      if (json.size() > 1) json += ',';
+      detail::AppendValue(json, value);
+    }
+    return {name_, test, json + ']'};
+  }
+
+  std::string name_;
 };
 
 // A search under construction. Copy it to keep a common base.
@@ -1220,8 +1574,123 @@ class Query {
     return *this;
   }
 
+  // How much the unnamed vector counts beside what is matched. Default 1.
+  Query& Weight(double weight) {
+    weight_ = weight;
+    return *this;
+  }
+
+  // Also searches a column for the words of a text, or for a sparse vector.
+  Query& Match(std::string_view column, std::string_view text, MatchOptions options = {}) {
+    std::string json;
+    detail::AppendString(json, text);
+    return Match(column, "text", json, options);
+  }
+  Query& Match(std::string_view column, const SparseVector& sparse, MatchOptions options = {}) {
+    std::string json;
+    detail::AppendSparse(json, sparse);
+    return Match(column, "sparse", json, options);
+  }
+  // The columns that hits have; "*" is all of them.
+  Query& Select(std::vector<std::string> columns) {
+    select_ = std::move(columns);
+    return *this;
+  }
+
+  // The following choose from the best candidates of the search.
+
+  // How many, up to 10,000. Default: until there are enough.
+  Query& Candidates(uint32_t count) { return Refine("candidates", std::to_string(count)); }
+  // Only documents for which this holds: Where(Column("price") < 60).
+  Query& Where(const Condition& condition) {
+    std::string json;
+    condition.AppendTo(json);
+    return Refine("where", std::move(json));
+  }
+  // By columns instead of the score: {"price"}, {"-price"} for the highest
+  // first, {"brand", "score"}.
+  Query& SortBy(const std::vector<std::string>& keys) {
+    std::string json;
+    detail::AppendTags(json, keys);
+    return Refine("sort", std::move(json));
+  }
+  // At most `size` documents with the same value. TopK then counts groups. See
+  // RunGroups.
+  Query& GroupBy(std::string_view column, uint32_t size = 1) {
+    std::string json;
+    detail::AppendString(json, column);
+    return Refine("group_by", std::move(json)).Refine("group_size", std::to_string(size));
+  }
+  // A number of every group, or of all candidates: "count", or "min", "max",
+  // "sum" or "avg" of a column. Aggregate("cheapest", "min", "price").
+  Query& Aggregate(std::string name, std::string_view function, std::string_view column = {}) {
+    std::string json;
+    if (column.empty()) {
+      detail::AppendString(json, function);
+    } else {
+      json = '{';
+      detail::AppendString(json, function);
+      json += ':';
+      detail::AppendString(json, column);
+      json += '}';
+    }
+    aggregates_.insert_or_assign(std::move(name), std::move(json));
+    return *this;
+  }
+
   // The nearest documents, best first.
-  std::vector<Hit> Run() const {
+  std::vector<Hit> Run() const { return Collection::Hits(Ask()); }
+  std::future<std::vector<Hit>> RunAsync() const {
+    return detail::Async([self = *this] { return self.Run(); });
+  }
+  // After GroupBy or Aggregate: the hits by group, with what was summed up.
+  // Without GroupBy, there is one group.
+  std::vector<Group> RunGroups() const {
+    const detail::Json answer = Ask();
+    std::vector<Hit> hits = Collection::Hits(answer);
+    std::vector<Group> groups;
+    const detail::Json* found = answer.Find("groups");
+    if (found == nullptr) return groups;
+    auto next = hits.begin();
+    for (const detail::Json& item : found->items) {
+      Group group;
+      if (const detail::Json* value = item.Find("value")) group.value = detail::ReadValue(*value);
+      group.count = item.Integer("count");
+      group.aggregates = item.Map("aggregates", detail::ReadValue);
+      const auto end = next + std::clamp<int64_t>(item.Integer("hits"), 0, hits.end() - next);
+      group.hits.assign(std::make_move_iterator(next), std::make_move_iterator(end));
+      next = end;
+      groups.push_back(std::move(group));
+    }
+    return groups;
+  }
+  std::future<std::vector<Group>> RunGroupsAsync() const {
+    return detail::Async([self = *this] { return self.RunGroups(); });
+  }
+
+ private:
+  friend class Collection;
+  explicit Query(Collection collection) : collection_(std::move(collection)) {}
+
+  Query& Refine(const char* key, std::string json) {
+    refine_.insert_or_assign(key, std::move(json));
+    return *this;
+  }
+  Query& Match(std::string_view column, const char* kind, const std::string& what,
+               MatchOptions options) {
+    std::string& out = matches_.emplace_back("{\"column\":");
+    detail::AppendString(out, column);
+    out += std::string(",\"") + kind + "\":" + what;
+    if (options.weight != 1) {
+      out += ",\"weight\":";
+      detail::AppendNumber(out, options.weight, 17, "weight");
+    }
+    if (options.all) out += ",\"all\":true";
+    out += '}';
+    return *this;
+  }
+
+  detail::Json Ask() const {
     std::string body = "{";
     const auto member = [&body](std::string_view key) {
       if (body.size() > 1) body += ',';
@@ -1254,24 +1723,46 @@ class Query {
       member("fusion");
       detail::AppendString(body, fusion_);
     }
-    return collection_.Find(std::move(body), options_);
+    if (weight_) {
+      member("weight");
+      detail::AppendNumber(body, *weight_, 17, "weight");
+    }
+    if (!matches_.empty()) {
+      member("match");
+      body += '[';
+      for (const std::string& match : matches_) {
+        if (body.back() != '[') body += ',';
+        body += match;
+      }
+      body += ']';
+    }
+    if (!select_.empty()) {
+      member("columns");
+      detail::AppendTags(body, select_);
+    }
+    if (!refine_.empty() || !aggregates_.empty()) {
+      const auto append = [](std::string& out, const std::string& json) { out += json; };
+      std::map<std::string, std::string> refine = refine_;
+      if (!aggregates_.empty()) detail::AppendMembers(refine["aggregate"], aggregates_, append);
+      member("refine");
+      detail::AppendMembers(body, refine, append);
+    }
+    return collection_.Ask(std::move(body), options_);
   }
-  std::future<std::vector<Hit>> RunAsync() const {
-    return detail::Async([self = *this] { return self.Run(); });
-  }
-
- private:
-  friend class Collection;
-  explicit Query(Collection collection) : collection_(std::move(collection)) {}
 
   Collection collection_;
-  // What to search for: one of these three.
+  // What to search for: one of these three, and `matches_`.
   std::optional<std::vector<float>> vector_;
   NamedVectors vectors_;
   std::optional<std::string> like_;
   std::vector<std::string> fields_;
   std::map<std::string, double> weights_;
   std::string fusion_;
+  std::optional<double> weight_;
+  std::vector<std::string> matches_;  // the JSON of each
+  std::vector<std::string> select_;
+  std::map<std::string, std::string> refine_;  // with the JSON of each
+  std::map<std::string, std::string> aggregates_;
   SearchOptions options_;
 };
 
@@ -1287,6 +1778,14 @@ inline Query Collection::Like(std::string id) const {
   client::Query query(*this);
   query.like_ = std::move(id);
   return query;
+}
+
+inline Query Collection::Match(std::string column, std::string text, MatchOptions options) const {
+  return client::Query(*this).Match(column, text, options);
+}
+inline Query Collection::Match(std::string column, const SparseVector& sparse,
+                               MatchOptions options) const {
+  return client::Query(*this).Match(column, sparse, options);
 }
 
 // Changes to a running collection, from Collection::Configure.
@@ -1351,17 +1850,46 @@ class CollectionBuilder : public detail::SettingsBuilder<CollectionBuilder> {
   // Groups that an "ivf" index has per segment. Default the square root of the
   // number of vectors. Fixed once the collection exists.
   CollectionBuilder& IvfLists(uint32_t lists) { return Set("ivf_lists", lists); }
+  // In a cluster (server 1.8.0 or newer): how many nodes have a copy. Default
+  // that of the server, normally 3.
+  CollectionBuilder& ReplicationFactor(uint32_t copies) { return Set("replication_factor", copies); }
+  // In a cluster: how many copies a write waits for, "one", "quorum" (default)
+  // or "all".
+  CollectionBuilder& WriteConsistency(std::string_view level) { return Set("write_consistency", level); }
+  // The same for reads and searches.
+  CollectionBuilder& ReadConsistency(std::string_view level) { return Set("read_consistency", level); }
+  // In a cluster: splits the collection into so many parts, up to 64, that each
+  // find their own nodes (server 1.9.0 or newer). Default 1. These four are
+  // fixed once the collection exists.
+  CollectionBuilder& VirtualNodes(uint32_t count) { return Set("virtual_nodes", count); }
+  // Adds a column that documents can have a value in (server 1.9.0 or newer):
+  // Column("price", "float"), or for words that Match finds
+  // Column("title", {.type = "string", .search = true, .stemmer = "english"}).
+  // With columns, a collection needs no vectors.
+  CollectionBuilder& Column(std::string name, ColumnSettings settings) {
+    columns_.insert_or_assign(std::move(name), std::move(settings));
+    return *this;
+  }
+  CollectionBuilder& Column(std::string name, std::string type) {
+    return Column(std::move(name), ColumnSettings{.type = std::move(type)});
+  }
   // Creates the collection, or returns the existing one of that name unchanged.
   Collection Create() const {
     std::string body;
-    if (vectors_.empty()) {
+    const bool only_columns = vectors_.empty() && !dimension_ && !columns_.empty();
+    if (only_columns) {
+      body = "{\"columns\":";
+    } else if (vectors_.empty()) {
       body = "{\"dimension\":" + std::to_string(dimension_.value_or(0));
     } else {
       body = "{\"vectors\":";
       detail::AppendMembers(body, vectors_, detail::AppendSettings);
       if (dimension_) body += ",\"dimension\":" + std::to_string(*dimension_);
     }
-    const std::string metric = metric_.value_or(vectors_.empty() ? "cosine" : "");
+    if (!only_columns && !columns_.empty()) body += ",\"columns\":";
+    if (!columns_.empty()) detail::AppendMembers(body, columns_, detail::AppendColumn);
+    const std::string metric =
+        metric_.value_or(vectors_.empty() && !only_columns ? "cosine" : "");
     for (const auto& [key, name] :
          {std::pair("metric", &metric), {"index", &index_}, {"encoding", &encoding_}}) {
       if (name->empty()) continue;
@@ -1386,6 +1914,7 @@ class CollectionBuilder : public detail::SettingsBuilder<CollectionBuilder> {
   std::string index_;
   std::string encoding_;
   std::map<std::string, VectorSettings> vectors_;
+  std::map<std::string, ColumnSettings> columns_;
 };
 
 class ClientBuilder;
@@ -1441,6 +1970,32 @@ class Client {
     }
     return out;
   }
+  // The searches that are running, longest first (server 1.9.0 or newer). With a
+  // name, only those of clients that have it (ClientBuilder::Name).
+  std::vector<RunningQuery> Queries(std::string_view name = {}) const {
+    const detail::Json json = transport_->Call("GET", QueriesOf(name));
+    std::vector<RunningQuery> out;
+    if (const detail::Json* queries = json.Find("queries"); queries != nullptr) {
+      for (const detail::Json& q : queries->items) {
+        out.push_back({.id = q.String("id"),
+                       .client = q.String("client"),
+                       .collection = q.String("collection"),
+                       .operation = q.String("operation"),
+                       .running = std::chrono::milliseconds(q.Integer("running_ms")),
+                       .node = q.String("node")});
+      }
+    }
+    return out;
+  }
+  // Stops one of them. Whoever waits for it gets an Error with status 499.
+  void StopQuery(std::string_view id) const {
+    transport_->Call("DELETE", "/v1/queries/" + detail::EscapePath(id));
+  }
+  // Stops all searches of the clients with this name. Returns how many.
+  int64_t StopQueries(std::string_view name) const {
+    if (name.empty()) throw Error(0, "whose queries to stop?");
+    return transport_->Call("DELETE", QueriesOf(name)).Integer("stopped");
+  }
   // Flushes every collection, for example before a shutdown. Returns how many.
   int64_t FlushAll() const {
     return transport_->Call("POST", "/v1/admin/drain").Integer("collections_flushed");
@@ -1450,6 +2005,9 @@ class Client {
 
  private:
   friend class ClientBuilder;
+  static std::string QueriesOf(std::string_view name) {
+    return "/v1/queries" + (name.empty() ? "" : "?client=" + detail::EscapePath(name));
+  }
   Client(ClientOptions options, std::string prefix)
       : transport_(std::make_shared<detail::Transport>(std::move(options), std::move(prefix))) {}
 
@@ -1465,6 +2023,11 @@ class ClientBuilder {
   }
   ClientBuilder& ApiKey(std::string key) {
     options_.api_key = std::move(key);
+    return *this;
+  }
+  // Who is asking, such as the name of your service; see Client::Queries.
+  ClientBuilder& Name(std::string name) {
+    options_.name = std::move(name);
     return *this;
   }
   // Longest wait for the network to make progress.

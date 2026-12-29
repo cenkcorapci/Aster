@@ -148,6 +148,9 @@ The answer has the hits one group after the other, and in `groups` how many belo
 fast. For numbers that must be complete, set `candidates` above the number of documents that can
 match, or count somewhere else.
 
+Looking further takes another search, which counts towards `max_qps`. Give `candidates` for searches
+whose filter leaves little, and they need only one.
+
 `json` columns can only be compared with `null`, and `json`, `text` and `sparse` ones cannot be
 grouped by.
 
