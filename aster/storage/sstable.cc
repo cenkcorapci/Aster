@@ -596,7 +596,8 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
     ReadU8(data, doff);
     ReadU16(data, doff);
     if (descs[i].on_disk_len > 0) {
-      if (descs[i].offset + descs[i].on_disk_len > footer_off) {
+      if (descs[i].offset > footer_off ||
+          descs[i].on_disk_len > footer_off - descs[i].offset) {
         return Status::Corruption("block overruns footer");
       }
       if (Crc32(data.data() + descs[i].offset, descs[i].on_disk_len) !=
@@ -670,6 +671,9 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
   if (!tags_payload.ok()) return tags_payload.status();
 
   if (bloom_bits > 0 && !bloom_payload.value().empty()) {
+    if (bloom_payload.value().size() * 8 < bloom_bits) {
+      return Status::Corruption("sstable bloom filter truncated");
+    }
     std::vector<uint8_t> bits(bloom_payload.value().begin(),
                               bloom_payload.value().end());
     reader->bloom_ = BloomFilter::FromBits(bloom_bits, bloom_hashes, bloom_seed,

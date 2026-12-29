@@ -115,6 +115,12 @@ TEST(Cbor, RejectsTruncatedAndTrailing) {
   EXPECT_FALSE(Decode(trailing).ok());
 }
 
+TEST(Cbor, HostileSizesAndDepth) {
+  const std::string huge("\x9b\xff\xff\xff\xff\xff\xff\xff\xff", 9);
+  EXPECT_FALSE(Decode(huge).ok());
+  EXPECT_FALSE(Decode(std::string(2'000'000, '\x81')).ok());
+}
+
 TEST(Cbor, EmptyMetadataObject) {
   auto bytes = EncodeJson("{}");
   ASSERT_TRUE(bytes.ok());

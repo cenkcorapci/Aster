@@ -274,9 +274,9 @@ TEST_F(VectorsHttp, RefusesBadRequests) {
 
 TEST_F(VectorsHttp, NumbersKeepTheirPrecision) {
   Ok("PUT", "c", R"({"dimension":3,"metric":"l2"})");
-  Ok("PUT", "c/docs/a", R"({"vector":[0.12345679,3.4028235e+38,-1e-07]})");
+  Ok("PUT", "c/docs/a", R"({"vector":[0.12345679,1.8446743e+19,-1e-07]})");
   EXPECT_NE(Call("GET", "c/docs/a")
-                .body.find("[0.12345679,3.4028235e+38,-1e-07]"),
+                .body.find("[0.12345679,1.8446743e+19,-1e-07]"),
             std::string::npos)
       << Call("GET", "c/docs/a").body;
   // An infinite distance is still valid JSON.

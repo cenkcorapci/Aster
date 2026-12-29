@@ -26,7 +26,7 @@
     {
       "name": "Aster 1.7.0",
       "adapter": "aster",
-      "image": "aster:local"
+      "image": "aster:lab-170"
     },
     {
       "name": "Cassandra 5.0.9",
@@ -84,6 +84,7 @@
         "concurrency": 16,
         "seconds": 8
       }
-    ]
+    ],
+    "warmup_s": 15
   }
 }

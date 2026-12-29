@@ -163,7 +163,16 @@ struct Decoder {
     return s;
   }
 
-  Result<Value> DecodeOne();
+  static constexpr int kMaxDepth = 100;
+  Result<Value> DecodeOne() {
+    if (depth_ >= kMaxDepth) return Status::InvalidArgument("CBOR too deep");
+    ++depth_;
+    auto value = DecodeValue();
+    --depth_;
+    return value;
+  }
+  Result<Value> DecodeValue();
+  int depth_ = 0;
 };
 
 float DecodeFloat16(uint16_t half) {
@@ -194,7 +203,7 @@ float DecodeFloat16(uint16_t half) {
   return f;
 }
 
-Result<Value> Decoder::DecodeOne() {
+Result<Value> Decoder::DecodeValue() {
   auto head = ReadU8();
   if (!head.ok()) return head.status();
   const uint8_t b = head.value();
@@ -238,7 +247,6 @@ Result<Value> Decoder::DecodeOne() {
       auto arg = ReadArg(ai);
       if (!arg.ok()) return arg.status();
       Value::Array a;
-      a.reserve(static_cast<size_t>(arg.value()));
       for (uint64_t i = 0; i < arg.value(); ++i) {
         auto el = DecodeOne();
         if (!el.ok()) return el.status();

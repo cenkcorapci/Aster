@@ -637,6 +637,80 @@ TEST(VectorOptions, Validated) {
   EXPECT_FALSE(Db::Open(options).ok());
 }
 
+Row PlainRow(const std::string& id, Vec vector) {
+  static Timestamp clock = 0;
+  Row row;
+  row.id = id;
+  row.vector = std::move(vector);
+  row.timestamp = ++clock;
+  return row;
+}
+
+TEST(VectorOptions, DurableRowsHaveOneSize) {
+  Db::Options options;  // no dimension
+  options.data_dir = FreshDir("one_size");
+  {
+    auto db = std::move(Db::Open(options)).value();
+    EXPECT_FALSE(db->Upsert(PlainRow("none", {})).ok());
+    ASSERT_TRUE(db->Upsert(PlainRow("a", Vec(4, 1.0f))).ok());
+    ASSERT_TRUE(db->Flush().ok());
+    EXPECT_FALSE(db->Upsert(PlainRow("b", Vec(8, 1.0f))).ok());
+    ASSERT_TRUE(db->Upsert(PlainRow("c", Vec(4, 1.0f))).ok());
+  }
+  for (const uint32_t dimension : {8u, 0u}) {
+    options.dimension = dimension;
+    auto db = Db::Open(options);
+    ASSERT_EQ(db.ok(), dimension == 0);
+    if (!db.ok()) continue;
+    EXPECT_FALSE(db.value()->Upsert(PlainRow("b", Vec(8, 1.0f))).ok());
+    ASSERT_TRUE(db.value()->Flush().ok());
+    ASSERT_TRUE(db.value()->Compact().ok());
+  }
+  auto db = Db::Open(options);
+  ASSERT_TRUE(db.ok()) << db.status().message();
+  EXPECT_TRUE(db.value()->Get("a").has_value());
+  EXPECT_TRUE(db.value()->Get("c").has_value());
+}
+
+TEST(VectorOptions, LogOfOtherVectorsIsRefused) {
+  Db::Options options;
+  options.dimension = 4;
+  options.data_dir = FreshDir("other_log");
+  {
+    auto db = std::move(Db::Open(options)).value();
+    ASSERT_TRUE(db->Upsert(PlainRow("a", Vec(4, 1.0f))).ok());
+  }
+  options.dimension = 0;
+  options.vectors = {{.name = "t", .dimension = 24}};
+  EXPECT_FALSE(Db::Open(options).ok());
+}
+
+TEST(VectorOptions, MixedSizesInMemory) {
+  Db db{Db::Options{}};
+  ASSERT_TRUE(db.Upsert(PlainRow("a", {})).ok());
+  ASSERT_TRUE(db.Upsert(PlainRow("b", Vec(4, 1.0f))).ok());
+  ASSERT_TRUE(db.Flush().ok());
+  ASSERT_TRUE(db.Upsert(PlainRow("c", Vec(3, 1.0f))).ok());
+  ASSERT_TRUE(db.Flush().ok());
+  EXPECT_TRUE(db.Compact().ok());
+}
+
+TEST(VectorOptions, ValuesThatCannotBeScoredAreRefused) {
+  for (const VectorEncoding encoding :
+       {VectorEncoding::kFloat32, VectorEncoding::kFloat16}) {
+    Db::Options options;
+    options.dimension = 2;
+    options.vector_encoding = encoding;
+    Db db{options};
+    EXPECT_FALSE(db.Upsert(PlainRow("a", {1e20f, 1.0f})).ok());
+    EXPECT_EQ(db.Upsert(PlainRow("b", {65510.0f, 1.0f})).ok(),
+              encoding == VectorEncoding::kFloat32);
+    EXPECT_TRUE(db.Upsert(PlainRow("c", {-65504.0f, 1.0f})).ok());
+    ASSERT_TRUE(db.Flush().ok());
+    EXPECT_EQ(db.Get("c")->vector[0], -65504.0f);
+  }
+}
+
 TEST(VectorOptions, OtherFieldsThanStoredAreRefused) {
   Db::Options options = NamedOptions(FreshDir("changed"));
   {

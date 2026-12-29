@@ -155,15 +155,21 @@ class Cassandra:
         # Recommended for new clusters, instead of the defaults that allow a
         # downgrade to Cassandra 4.
         self.command = ["bash", "-c", (
+            # The start script sizes direct memory by what free reports, which
+            # the image lacks and which would be the host's.
+            "mkdir /tmp/bin && printf '#!/bin/sh\\necho Mem: "
+            "$(($(cat /sys/fs/cgroup/memory.max) / 1048576))\\n' > /tmp/bin/free && "
+            "chmod +x /tmp/bin/free && export PATH=/tmp/bin:$PATH && "
             "cp -r /home/cassandra/conf /tmp/conf && cd /tmp/conf && "
             "sed -e 's/^rpc_address:.*/rpc_address: 0.0.0.0/' "
             "-e \"s/^# broadcast_rpc_address:.*/broadcast_rpc_address: $(hostname -i)/\" "
             "cassandra_latest.yaml > cassandra.yaml && "
             "export JAVA_HOME=/home/jre CASSANDRA_CONF=/tmp/conf "
             "CASSANDRA_LOG_DIR=/tmp/log "
-            f"MAX_HEAP_SIZE={heap} HEAP_NEWSIZE=400M && "
+            f"MAX_HEAP_SIZE={heap} && "
             "exec /home/cassandra/bin/cassandra -f -R "
-            "-Dcassandra.storagedir=/data")]
+            "-Dcassandra.storagedir=/data "
+            "-Dcassandra.sai.vector.allow_custom_parameters=true")]
 
     @staticmethod
     def volumes(system):
@@ -194,7 +200,7 @@ class Cassandra:
     def execute(statement, values, stream=0):
         # A prepared statement is known by the MD5 of its text.
         return cql(10, b"\x00\x10" + hashlib.md5(statement.encode()).digest() +
-                   b"\x00\x01\x03" +  # consistency ONE; values, no column names
+                   b"\x00\x01\x03" +  # consistency ONE; with values, skip metadata
                    struct.pack(">H", len(values)) +
                    b"".join(struct.pack(">I", len(v)) + v for v in values), stream)
 
@@ -239,16 +245,10 @@ class Cassandra:
 
     def ids(self, body, k=10):
         data = body.encode("latin-1")
-        # kind, flags, column count, keyspace, table, column name, type
-        kind, flags, _ = struct.unpack_from(">III", data)
-        if kind != 2 or not flags & 1:
+        kind, flags, _, rows = struct.unpack_from(">IIII", data)
+        if kind != 2 or not flags & 4:  # rows, without metadata
             raise ValueError("unexpected answer")
-        pos = 12
-        for _ in range(3):
-            pos += 2 + struct.unpack_from(">H", data, pos)[0]
-        pos += 2
-        rows = struct.unpack_from(">I", data, pos)[0]
-        return [struct.unpack_from(">Ii", data, pos + 4 + 8 * i)[1]
+        return [struct.unpack_from(">Ii", data, 16 + 8 * i)[1]
                 for i in range(min(rows, k))]
 
 

@@ -54,6 +54,9 @@ Result<VectorSchema> VectorSchema::Make(VectorField unnamed,
     out.metrics_.push_back(field.metric);
     parts.push_back({field.dimension, field.encoding, 0, 0});
     dimension += field.dimension;
+    if (field.dimension > kMaxJoinedDimension) {
+      return Status::InvalidArgument("vectors have too many dimensions");
+    }
   }
   if (out.named_) {
     if (dimension > kMaxJoinedDimension) {
@@ -127,10 +130,19 @@ Status VectorSchema::CheckField(size_t index, VectorView vector) const {
       }
     }
   } else {
+    float largest = 0.0f;
+    float squares = 0.0f;
     for (float x : vector) {
       if (!std::isfinite(x)) {
         return Status::InvalidArgument(prefix + "vector values must be finite");
       }
+      largest = std::max(largest, std::abs(x));
+      squares += x * x;
+    }
+    // Scores are floats too, and must not become infinite or undefined.
+    if (!std::isfinite(squares) ||
+        (field.encoding == VectorEncoding::kFloat16 && largest > 65504.0f)) {
+      return Status::InvalidArgument(prefix + "vector values are too large");
     }
   }
   return Status::Ok();

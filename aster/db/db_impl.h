@@ -315,12 +315,18 @@ class Db::Impl {
   std::mutex wal_sync_mu_;  // held while syncing or replacing wal_
   std::condition_variable wal_sync_cv_;
   std::atomic<bool> wal_sync_idle_{true};
+  // Set until the log is replaced: pages of a failed fsync may be lost even if
+  // the next one succeeds.
   std::atomic<bool> wal_sync_failed_{false};
   bool stop_sync_ = false;
 
   mutable std::mutex qps_mu_;
   mutable std::chrono::steady_clock::time_point qps_window_start_{};
   mutable uint32_t qps_window_count_ = 0;
+  // Of a durable Db whose options name no dimension: that of its first vector.
+  std::atomic<uint32_t> adopted_dimension_{0};
+  // False if a stored vector cannot have this size.
+  bool AdoptDimension(size_t size);
   std::atomic<uint32_t> max_qps_{0};
   mutable std::atomic<unsigned> active_searches_{0};
 

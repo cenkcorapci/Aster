@@ -122,6 +122,11 @@ Result<std::shared_ptr<const Segment>> Segment::BuildFromPacked(
   if (live_slots->size() != rows->size()) {
     return Status::InvalidArgument("live_slots size mismatch");
   }
+  for (const uint32_t slot : *live_slots) {
+    if (slot != kNoSlot && slot >= packed->size()) {
+      return Status::Corruption("row without its vector");
+    }
+  }
   const size_t parts =
       packed->layout().named() ? packed->layout().parts().size() : 1;
   if (parts != metrics.size()) {

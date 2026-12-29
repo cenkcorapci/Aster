@@ -82,14 +82,15 @@ Status Db::Impl::FlushStage(const std::shared_ptr<Stage>& stage) {
   const ConcurrentMemtable& memtable = stage->rows;
   const std::vector<uint32_t> entries = memtable.SortedEntries();
 
-  uint32_t dimension = 0;
+  std::optional<uint32_t> seen;
   bool uniform = true;
   for (uint32_t entry : entries) {
     if (memtable.row(entry).tombstone) continue;
     const auto size = static_cast<uint32_t>(memtable.vector(entry).size());
-    if (dimension == 0) dimension = size;
-    uniform = uniform && size == dimension;
+    uniform = uniform && size == seen.value_or(size);
+    seen = size;
   }
+  const uint32_t dimension = seen.value_or(0);
   // Readers keep using the memtable, so rows are copied out of it.
   RowTableBuilder builder;
   builder.Reserve(entries.size());
@@ -502,8 +503,10 @@ Status Db::Impl::CompactInputs(const View& view,
                            return merge.AppendCodes(range.begin + row, layout,
                                                     out);
                          });
-    } else {
+    } else if (!durable()) {
       made = Segment::Build(id, options_.metric, std::move(rows).value());
+    } else {  // there is no file format for it
+      made = Status::Internal("segments have vectors of different sizes");
     }
     if (!made.ok()) return made.status();
     LiveSegment output;

@@ -22,6 +22,12 @@
 namespace aster {
 namespace hnsw_internal {
 
+// Infinite values, which older releases stored, can give NaN. It would break
+// the order below; rank it last.
+inline float Ordered(float score) noexcept {
+  return score == score ? score : -std::numeric_limits<float>::infinity();
+}
+
 struct ScoredNode {
   float score = 0.0f;  // higher is better
   uint32_t id = 0;
@@ -147,7 +153,7 @@ ScoredNode GreedyDescent(const Scorer& scorer, const NeighborFn& neighbors,
   for (;;) {
     ScoredNode best = current;
     for (uint32_t id : neighbors(current.id)) {
-      const ScoredNode node{scorer(id), id};
+      const ScoredNode node{Ordered(scorer(id)), id};
       if (Better(node, best)) best = node;
     }
     if (best.id == current.id) return current;
@@ -180,7 +186,7 @@ void SearchLayer(const Scorer& scorer, const NeighborFn& neighbors,
       if (i + kPrefetchAhead < fresh.size()) {
         scorer.Prefetch(fresh[i + kPrefetchAhead]);
       }
-      scratch.pool.Insert(scorer(fresh[i]), fresh[i]);
+      scratch.pool.Insert(Ordered(scorer(fresh[i])), fresh[i]);
     }
   }
 }
@@ -191,7 +197,7 @@ template <typename Scorer, typename NeighborFn>
 void SearchLayers(const Scorer& scorer, const NeighborFn& neighbors,
                   uint32_t node_count, uint32_t entry_point, uint16_t max_level,
                   uint32_t ef, SearchScratch& scratch) {
-  ScoredNode entry{scorer(entry_point), entry_point};
+  ScoredNode entry{Ordered(scorer(entry_point)), entry_point};
   for (uint16_t layer = max_level; layer > 0; --layer) {
     entry = GreedyDescent(
         scorer, [&](uint32_t node) { return neighbors(node, layer); }, entry);

@@ -16,6 +16,7 @@
 namespace aster {
 namespace {
 
+using hnsw_internal::Ordered;
 using hnsw_internal::Better;
 using hnsw_internal::GreedyDescent;
 using hnsw_internal::ScoredNode;
@@ -179,7 +180,7 @@ class GraphBuild {
     candidates.clear();
     const auto add = [&](uint32_t id) {
       if (scratch.visited.Insert(id)) {
-        candidates.push_back({pairs_(node, id), id});
+        candidates.push_back({Ordered(pairs_(node, id)), id});
       }
     };
     for (uint32_t i = 1; i <= degree; ++i) add(record[i]);
@@ -232,7 +233,7 @@ class GraphBuild {
     SearchScratch& scratch = ThreadScratch();
     thread_local std::vector<ScoredNode> found;
     const FromNode scorer{pairs_, node};
-    ScoredNode entry{scorer(entry_), entry_};
+    ScoredNode entry{Ordered(scorer(entry_)), entry_};
     for (uint16_t layer = max_level_; layer > levels_[node]; --layer) {
       entry = GreedyDescent(
           scorer, [&](uint32_t v) { return Neighbors(v, layer); }, entry);
@@ -269,7 +270,7 @@ class GraphBuild {
     thread_local std::vector<ScoredNode> candidates;
     candidates.clear();
     const auto add = [&](uint32_t id) {
-      candidates.push_back({pairs_(target.node, id), id});
+      candidates.push_back({Ordered(pairs_(target.node, id)), id});
     };
     for (uint32_t i = 1; i <= record[0]; ++i) add(record[i]);
     for (; edge != kNone; edge = edges_[edge].next) add(edges_[edge].source);
@@ -368,7 +369,7 @@ std::vector<uint32_t> HnswBuilder::SelectNeighborsHeuristic(
   std::vector<ScoredNode> ordered;
   ordered.reserve(candidates.size());
   for (uint32_t i = 0; i < candidates.size(); ++i) {
-    ordered.push_back({Score(metric, base, candidates[i].second), i});
+    ordered.push_back({Ordered(Score(metric, base, candidates[i].second)), i});
   }
   std::sort(ordered.begin(), ordered.end(),
             [&](const ScoredNode& a, const ScoredNode& b) {

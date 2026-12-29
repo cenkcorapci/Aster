@@ -165,7 +165,7 @@ Result<IvfLists> IvfLists::Build(Metric metric, const IvfParams& params,
   for (int round = 0; round < kRounds && lists > 1; ++round) {
     if (cancelled()) return Status::Unavailable("ivf build cancelled");
     For(sample_size, threads, [&](size_t begin, size_t end) {
-      for (size_t i = begin; i < end; ++i) {
+      for (size_t i = begin; i < end && !cancelled(); ++i) {
         nearest[i] = Nearest(kernel, sign, centroids.data(), lists, sample_at(i));
       }
     });

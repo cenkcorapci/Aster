@@ -158,6 +158,9 @@ Result<std::shared_ptr<const Segment>> Db::Impl::LoadSegment(
       same = stored.parts()[i].dimension == schema_.fields()[i].dimension;
     }
   }
+  if (!schema_.named() && schema_.fields()[0].dimension != 0) {
+    same = same && stored.dimension() == schema_.fields()[0].dimension;
+  }
   if (!same) {
     return Status::Corruption("segment has other vectors than the collection");
   }
@@ -257,6 +260,10 @@ Status Db::Impl::RecoverSegments() {
     added.segment = std::move(loaded[i]);
     added.live_rows = added.segment->live_row_count();
     for (LiveSegment& other : segments) HideReplaced(other, added);
+    if (const auto packed = added.segment->packed_vectors();
+        packed != nullptr && !AdoptDimension(packed->dimension())) {
+      return Status::Corruption("segments have vectors of different sizes");
+    }
     segments.push_back(std::move(added));
     next_segment_id_ =
         std::max(next_segment_id_.load(), entries[i].segment_id + 1);
@@ -269,6 +276,10 @@ Status Db::Impl::RecoverWal() {
   const auto apply = [&](std::string_view payload) -> Status {
     auto row = DecodeRow(payload);
     if (!row.ok()) return row.status();
+    // Only the size: values were checked by the release that took the row.
+    if (!row.value().tombstone && !AdoptDimension(row.value().vector.size())) {
+      return Status::Corruption("logged row has another vector size");
+    }
     active_->rows.Apply(std::move(row).value());
     return Status::Ok();
   };
@@ -381,6 +392,12 @@ Status Db::Impl::PublishManifest() {
   std::vector<std::string> kept;
   for (const std::string& path : obsolete) {
     if (std::remove(path.c_str()) != 0 && errno != ENOENT) kept.push_back(path);
+    const std::string name = path.substr(PathTo("").size());
+    if (options_.object_store && MirrorsToObjectStore(storage_mode()) &&
+        (name.starts_with("seg_") || name.starts_with("index/seg_"))) {
+      options_.object_store->Unpin(name);
+      (void)options_.object_store->Remove(name);
+    }
   }
   if (!kept.empty()) DeleteAfterPublish(kept);
   return Status::Ok();

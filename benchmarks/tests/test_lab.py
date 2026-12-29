@@ -2,6 +2,8 @@
 
 import copy
 import json
+import socket
+import struct
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -84,6 +86,36 @@ def test_adapters_build_native_requests():
     assert q.ids('{"result":{"points":[{"id":3,"score":1}]}}') == [3]
     assert not q.is_ready('{"result":{"status":"yellow","indexed_vectors_count":5,'
                           '"points_count":5}}', 5)
+
+
+def test_cassandra_adapter_speaks_cql(tmp_path):
+    a = services.make("cassandra")
+    reqs, batch = a.ingest(np.eye(5, 3, dtype=np.float32), 2)
+    assert (len(reqs), batch) == (3, 2)
+    size = 9 + int.from_bytes(reqs[0][5:9], "big")
+    assert len(reqs[0]) == 2 * size and reqs[0][size + 2 : size + 4] == b"\0\1"
+    assert a.search([1, 0, 0], 10, 40).endswith(struct.pack(">Ii", 4, 40))
+    rows = b"".join(struct.pack(">Ii", 4, i) for i in (7, 3, 9))
+    answer = struct.pack(">IIII", 2, 5, 1, 3) + rows
+    assert a.ids(answer.decode("latin-1"), k=2) == [7, 3]
+
+    def serve(sock):
+        conn, _ = sock.accept()
+        with conn, conn.makefile("rb") as f:
+            while head := f.read(9):
+                f.read(int.from_bytes(head[5:9], "big"))
+                opcode = 2 if head[4] == 1 else 8 if head[4] == 10 else 0
+                conn.sendall(services.cql(opcode, answer if opcode == 8 else b"no"))
+
+    with socket.create_server(("127.0.0.1", 0)) as sock:
+        threading.Thread(target=serve, args=(sock,), daemon=True).start()
+        path = tmp_path / "r.bin"
+        services.write_requests(path, [reqs[0], a.probe(), a.search([1, 0, 0], 2, 2)])
+        r = loadgen.run({"host": "127.0.0.1", "port": sock.getsockname()[1],
+                         "requests": str(path), "protocol": "cql", "mode": "once",
+                         "concurrency": 1, "capture": True})
+    assert (len(r["latencies_ms"]), r["errors"], r["connections"]) == (2, 1, 1)
+    assert a.ids(r["bodies"][2]) == [7, 3, 9]
 
 
 @pytest.mark.parametrize("keep_alive", [True, False])

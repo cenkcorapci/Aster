@@ -85,6 +85,7 @@ SegmentMerge::SegmentMerge(
     }
   };
 
+  bool seen = false;  // a row with a vector
   while (!heap.empty()) {
     Source newest{heap.front(), cursors[heap.front()].ordinal()};
     const std::string_view id = cursors[heap.front()].id();
@@ -108,7 +109,8 @@ SegmentMerge::SegmentMerge(
     const VectorView own = input.rows().vector(newest.ordinal);
     const uint32_t dimension =
         own.empty() ? input.dimension() : static_cast<uint32_t>(own.size());
-    if (dimension_ == 0) dimension_ = dimension;
+    if (!seen) dimension_ = dimension;
+    seen = true;
     if (dimension != dimension_) uniform_dimension_ = false;
     rows_.push_back(newest);
   }

@@ -50,11 +50,27 @@ struct Db::Impl::PendingWrite {
   std::condition_variable cv;
 };
 
+bool Db::Impl::AdoptDimension(size_t size) {
+  // In memory, rows may have vectors of several sizes. Segment files cannot.
+  if (!durable()) return true;
+  uint32_t expected = schema_.LayoutFor(schema_.fields()[0].dimension)
+                          .dimension();
+  if (expected == 0 &&
+      adopted_dimension_.compare_exchange_strong(
+          expected, static_cast<uint32_t>(size))) {
+    return size > 0;
+  }
+  return size == expected;
+}
+
 Status Db::Impl::Write(std::span<Row> rows) {
   if (!setup_.ok()) return setup_;
   for (const Row& row : rows) {
     if (!row.tombstone) {
       if (auto st = schema_.Check(row.vector); !st.ok()) return st;
+      if (!AdoptDimension(row.vector.size())) {
+        return Status::InvalidArgument("vector dimension mismatch");
+      }
     }
     if (!HasStorableNames(row)) {
       return Status::InvalidArgument("id or tag too long");
@@ -145,7 +161,15 @@ void Db::Impl::Commit(std::span<PendingWrite* const> group) {
 Status Db::Impl::AppendLocked(std::span<PendingWrite* const> group) {
   if (!wal_.has_value()) return Status::Ok();
   if (wal_sync_failed_.load(std::memory_order_acquire)) {
-    return Status::IoError("wal fsync failed");
+    // Go on with a new log, and flush the rows that the old one may lack.
+    Status st = Status::IoError("wal fsync failed");
+    if (active_->rows.empty()) {
+      st = RotateWalLocked();
+    } else if (CurrentView()->frozen.size() < kMaxFrozen) {
+      st = RotateLocked();
+    }
+    RequestFlush();
+    if (!st.ok()) return st;
   }
   std::vector<const WalBatch*> batches;
   batches.reserve(group.size());
@@ -239,6 +263,7 @@ Status Db::Impl::RotateWalLocked() {
   {
     std::lock_guard sync_lock(wal_sync_mu_);
     wal_ = std::move(next).value();
+    wal_sync_failed_.store(false, std::memory_order_release);
   }
   ++wal_sequence_;
   active_->wal_files.push_back(sealed);
@@ -257,8 +282,8 @@ void Db::Impl::SyncLoop() {
     wal_sync_cv_.wait_for(lock,
                           std::chrono::milliseconds(WalWriter::kGroupCommitMs),
                           [&] { return stop_sync_; });
-    if (wal_->has_unsynced_data()) {
-      wal_sync_failed_.store(!wal_->Sync().ok(), std::memory_order_release);
+    if (wal_->has_unsynced_data() && !wal_->Sync().ok()) {
+      wal_sync_failed_.store(true, std::memory_order_release);
     }
   }
 }

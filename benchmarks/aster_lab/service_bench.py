@@ -203,6 +203,9 @@ def run_one(system, ds, profile, cfg, client, network, raw_path):
                 point = {"target": target, "attained": True, "ef": ef,
                          "recall": recall(found, ds.gt, k),
                          "complete": all(len(f) == k for f in found), "loads": []}
+                if cfg.get("warmup_s"):  # a JVM needs a while to compile
+                    client.load(srv, "q.bin", mode="closed", concurrency=16,
+                                seconds=cfg["warmup_s"])
                 for load in cfg["loads"]:
                     before = srv.cgroup()["cpu_usec"]
                     m = client.load(srv, "q.bin", **load)
