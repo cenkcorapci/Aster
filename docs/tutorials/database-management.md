@@ -42,7 +42,8 @@ covers every segment that might still hold an older version.
 (see the thread-safety note in `db.h`). `Get` and `Search` read an immutable
 snapshot, so they run in parallel with writes, `Flush`, `Compact`, and index
 builds. A search sees every write acknowledged before that search began.
-Writers are applied one group at a time.
+Writers are applied one group at a time. More in
+[consistency guarantees](../consistency.md).
 
 ## Open a database
 

@@ -32,6 +32,8 @@ TOML is parsed as a strict subset:
     - `idle_compaction_ms` (integer, default 5000; 0 disables): merge leftover
       segments once no write arrived for this long
 
+What each `wal_sync` value protects against: [durability](consistency.md#durability).
+
 Unknown tables/keys or malformed TOML produce a line-numbered error like:
 `path/to/config.toml:12: unknown key '...' in section [server]`.
 

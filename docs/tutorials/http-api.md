@@ -241,6 +241,9 @@ curl -s "${KEY[@]}" -X POST "$BASE/v1/collections/products/docs" \
 An invalid document, or an id that occurs twice, rejects the whole request with 400
 and writes nothing. For loading data this is much faster than single writes.
 
+What a search sees meanwhile, which of two conflicting writes wins, and what survives a
+crash: [consistency guarantees](../consistency.md).
+
 ## Segments and idle merges
 
 Data is searched in segments, each with its own index. When writes pause for five

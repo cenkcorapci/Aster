@@ -338,6 +338,7 @@ building a real release.
 | Clients | [Client tutorial](docs/tutorials/client-libraries.md) |
 | C++ embedding, durability, compaction | [Database management](docs/tutorials/database-management.md) |
 | Server configuration | [Server configuration](docs/server-config.md) |
+| What reads, writes and crashes guarantee | [Consistency guarantees](docs/consistency.md) |
 | Architecture and code | [Design](docs/design.md) · [Code structure](docs/code-structure.md) |
 | Encodings, memory, indexing | [Vector encodings](docs/vector-encoding.md) · [RAM efficiency](docs/ram-efficiency.md) · [Indexing](docs/indexing.md) |
 | Benchmarks | [Performance lab](docs/benchmarks/README.md) |
