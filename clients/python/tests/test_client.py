@@ -94,6 +94,18 @@ class StubServerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Client()
 
+    def test_upsert_takes_arrays_without_a_truth_value(self):
+        class Array(list):  # like a NumPy array
+            def __bool__(self):
+                raise ValueError("The truth value of an array is ambiguous")
+
+        col = self.client.collection("c")
+        col.upsert("a", Array([1.0, 2.0]))
+        col.upsert_batch([{"id": "a", "vector": Array([1.0, 2.0])}])
+        single, batch = (json.loads(body) for _, _, body, _ in _Stub.seen)
+        self.assertEqual(single["vector"], [1.0, 2.0])
+        self.assertEqual(batch["docs"][0]["vector"], [1.0, 2.0])
+
     def test_health_true_and_false(self):
         self.assertTrue(self.client.health())
         dead = Client(seeds=[f"127.0.0.1:{_free_port()}"], timeout_ms=200)

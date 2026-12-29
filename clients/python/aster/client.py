@@ -258,7 +258,7 @@ def _document_body(
     metadata: Union[str, bytes, None],
     timestamp: Optional[int],
 ) -> Dict[str, Any]:
-    body: Dict[str, Any] = {"vectors": _vectors(vectors)} if vectors else {"vector": _vector(vector or ())}
+    body: Dict[str, Any] = {"vectors": _vectors(vectors)} if vectors else {"vector": _vector(() if vector is None else vector)}
     body["tags"] = list(tags)
     if timestamp is not None:
         body["timestamp"] = int(timestamp)

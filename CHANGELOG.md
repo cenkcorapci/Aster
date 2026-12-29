@@ -3,6 +3,11 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
+## [Unreleased]
+
+### Fixed
+- Python client: `upsert` and `upsert_batch` take NumPy arrays again, which 1.7.0 rejected.
+
 ## [1.7.0] - 2026-12-29
 
 Several vectors per document, six distance metrics, three kinds of index, search by a
