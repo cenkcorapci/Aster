@@ -3,15 +3,15 @@
   "compiler": "Apple clang version 17.0.0 (clang-1700.3.19.1)",
   "docker": {
    "CgroupVersion": "2",
-   "ContainersRunning": 15,
+   "ContainersRunning": 12,
    "KernelVersion": "7.0.14-linuxkit",
    "MemTotal": 8215052288,
    "NCPU": 8,
    "OperatingSystem": "Docker Desktop",
    "ServerVersion": "29.10.2"
   },
-  "git_commit": "f985b9e8ae10f18cc3dc04a957ae0d57997cb2cc",
-  "git_dirty": false,
+  "git_commit": "b21dcc2c31a1242163db93cbb06e186146274db6",
+  "git_dirty": true,
   "host": {
    "cpu": "Apple M4",
    "machine": "arm64",
@@ -21,19 +21,11 @@
    "python": "3.13.5"
   },
   "images": {
-   "Aster 1.2.0": {
-    "arch": "arm64",
-    "digests": [
-     "ghcr.io/cenkcorapci/aster@sha256:e0ec4959df50f07ff4b04958e016f9403936936c67e3a6896be6ebae754c3b20"
-    ],
-    "id": "sha256:53af1927841e9951acd023688579526417f1ceb8b73722b0ff2b55ff992e027b",
-    "image": "ghcr.io/cenkcorapci/aster:1.2.0"
-   },
-   "Aster 1.3.0": {
+   "Aster 1.9.1": {
     "arch": "arm64",
     "digests": [],
-    "id": "sha256:2c1fc1d76f6d27560508ef1ed3aed77437323f91c44dbe8ba52e56d2c9ac74c1",
-    "image": "aster:local"
+    "id": "sha256:4ed97a808a46f8fc756a44d738aa5af49d14e70a87cb75ce17714f04c844710d",
+    "image": "ghcr.io/cenkcorapci/aster:1.9.1"
    },
    "Qdrant 1.16.3": {
     "arch": "arm64",
@@ -44,8 +36,8 @@
     "image": "qdrant/qdrant:v1.16.3"
    }
   },
-  "load_average": "10:42  up 33 days, 12:19, 5 users, load averages: 27.91 18.48 18.41",
-  "time_utc": "2026-12-28T09:42:15+00:00"
+  "load_average": "22:57  up 35 days, 35 mins, 3 users, load averages: 2.93 3.24 4.43",
+  "time_utc": "2026-12-29T21:57:44+00:00"
  },
  "level": "L3",
  "manifest": {
@@ -56,7 +48,8 @@
     64,
     128,
     256,
-    512
+    512,
+    1024
    ],
    "index": {
     "ef_construction": 200,
@@ -113,13 +106,8 @@
   "systems": [
    {
     "adapter": "aster",
-    "image": "ghcr.io/cenkcorapci/aster:1.2.0",
-    "name": "Aster 1.2.0"
-   },
-   {
-    "adapter": "aster",
-    "image": "aster:local",
-    "name": "Aster 1.3.0"
+    "image": "ghcr.io/cenkcorapci/aster:1.9.1",
+    "name": "Aster 1.9.1"
    },
    {
     "adapter": "qdrant",
@@ -128,305 +116,19 @@
    }
   ]
  },
- "manifest_sha256": "423d2c7307e97a4c69fd67b4a90f78145cfcd8a8137ddcae7a9f67a3b0ef32d4",
+ "manifest_sha256": "47fcd87284cc3ea3138c73a30ebce710fdfd5fdf4c7a54639bf1fcc4eb03908f",
  "results": [
   {
-   "adapter": "aster",
-   "build_cpu_s": 37.072085,
-   "cgroup": {
-    "cpu_throttled": 0,
-    "cpu_usec": 78600948,
-    "major_faults": 0,
-    "memory_anon": 39354368,
-    "memory_current": 100618240,
-    "memory_file": 57147392,
-    "memory_peak": 263286784
-   },
-   "dataset": {
-    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
-    "dim": 100,
-    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
-    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
-    "metric": "cosine",
-    "n": 100000,
-    "name": "glove",
-    "queries": 2000,
-    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
-    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
-    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
-    "subset": "first 100000 train rows; queries from the test split",
-    "tuning_queries": 500
-   },
-   "disk_bytes": 57163776,
-   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
-   "healthy_s": 0.31490135192871094,
-   "index_wait_s": 9.990400075912476,
-   "ingest_batch": 256,
-   "ingest_connections": 4,
-   "ingest_s": 0.3705411659902893,
-   "rep": 0,
-   "searchable_s": 10.360941241902765,
-   "segments": 1,
-   "settled_cpu_s": 37.087246,
-   "settled_s": 10.418859004974365,
-   "system": "Aster 1.3.0",
-   "targets": [
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 128,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.1868,
-       "p95_ms": 0.249,
-       "p99_ms": 0.3674100000000006,
-       "qps": 5134.720207847105,
-       "requests": 20540,
-       "seconds": 4.000217960972805,
-       "server_cpu_ms_per_query": 0.1668774099318403
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.8092,
-       "p95_ms": 1.5567649999999993,
-       "p99_ms": 2.2141119999999996,
-       "qps": 18151.291295750263,
-       "requests": 72748,
-       "seconds": 4.007869127031881,
-       "server_cpu_ms_per_query": 0.2184690300764282
-      }
-     ],
-     "recall": 0.90835,
-     "target": 0.9
-    },
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 256,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.3071,
-       "p95_ms": 0.398265,
-       "p99_ms": 0.5338039999999993,
-       "qps": 3196.858837092118,
-       "requests": 12788,
-       "seconds": 4.000176627014298,
-       "server_cpu_ms_per_query": 0.28514998436033784
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 1.4082,
-       "p95_ms": 2.844880000000002,
-       "p99_ms": 4.063912000000002,
-       "qps": 10450.37374044226,
-       "requests": 41885,
-       "seconds": 4.007990626967512,
-       "server_cpu_ms_per_query": 0.38130970514504
-      }
-     ],
-     "recall": 0.95605,
-     "target": 0.95
-    },
-    {
-     "attained": false,
-     "target": 0.99
-    }
-   ],
-   "tuning_curve": [
-    [
-     16,
-     0.7812
-    ],
-    [
-     32,
-     0.7812
-    ],
-    [
-     64,
-     0.8516
-    ],
-    [
-     128,
-     0.9134
-    ],
-    [
-     256,
-     0.9612
-    ],
-    [
-     512,
-     0.9848
-    ]
-   ]
-  },
-  {
-   "adapter": "aster",
-   "build_cpu_s": 35.371152,
-   "cgroup": {
-    "cpu_throttled": 0,
-    "cpu_usec": 75321807,
-    "major_faults": 0,
-    "memory_anon": 32677888,
-    "memory_current": 94076928,
-    "memory_file": 57151488,
-    "memory_peak": 262537216
-   },
-   "dataset": {
-    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
-    "dim": 100,
-    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
-    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
-    "metric": "cosine",
-    "n": 100000,
-    "name": "glove",
-    "queries": 2000,
-    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
-    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
-    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
-    "subset": "first 100000 train rows; queries from the test split",
-    "tuning_queries": 500
-   },
-   "disk_bytes": 57163776,
-   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
-   "healthy_s": 0.2176377773284912,
-   "index_wait_s": 9.021796703338623,
-   "ingest_batch": 256,
-   "ingest_connections": 4,
-   "ingest_s": 0.4207146249827929,
-   "rep": 0,
-   "searchable_s": 9.442511328321416,
-   "segments": 1,
-   "settled_cpu_s": 35.383819,
-   "settled_s": 9.489174604415894,
-   "system": "Aster 1.2.0",
-   "targets": [
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 128,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.1799,
-       "p95_ms": 0.2262,
-       "p99_ms": 0.31670800000000016,
-       "qps": 5422.980769287471,
-       "requests": 21693,
-       "seconds": 4.00019858503947,
-       "server_cpu_ms_per_query": 0.15847250265062462
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.7599,
-       "p95_ms": 1.5014300000000003,
-       "p99_ms": 2.3856880000000005,
-       "qps": 19023.751336144775,
-       "requests": 76315,
-       "seconds": 4.011564209999051,
-       "server_cpu_ms_per_query": 0.2058217912599096
-      }
-     ],
-     "recall": 0.90835,
-     "target": 0.9
-    },
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 256,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.2931,
-       "p95_ms": 0.3467,
-       "p99_ms": 0.3936119999999999,
-       "qps": 3423.572793287375,
-       "requests": 13695,
-       "seconds": 4.000207043020055,
-       "server_cpu_ms_per_query": 0.26649090909090906
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 1.3841,
-       "p95_ms": 3.8345999999999973,
-       "p99_ms": 6.217620000000007,
-       "qps": 9379.256390681232,
-       "requests": 37607,
-       "seconds": 4.009592917980626,
-       "server_cpu_ms_per_query": 0.39929489190842127
-      }
-     ],
-     "recall": 0.95605,
-     "target": 0.95
-    },
-    {
-     "attained": false,
-     "target": 0.99
-    }
-   ],
-   "tuning_curve": [
-    [
-     16,
-     0.7812
-    ],
-    [
-     32,
-     0.7812
-    ],
-    [
-     64,
-     0.8516
-    ],
-    [
-     128,
-     0.9134
-    ],
-    [
-     256,
-     0.9612
-    ],
-    [
-     512,
-     0.9848
-    ]
-   ]
-  },
-  {
    "adapter": "qdrant",
-   "build_cpu_s": 98.455289,
+   "build_cpu_s": 37.44691,
    "cgroup": {
     "cpu_throttled": 0,
-    "cpu_usec": 138035277,
-    "major_faults": 34610,
-    "memory_anon": 81629184,
-    "memory_current": 345972736,
-    "memory_file": 231813120,
-    "memory_peak": 546365440
+    "cpu_usec": 97336645,
+    "major_faults": 40006,
+    "memory_anon": 100036608,
+    "memory_current": 329588736,
+    "memory_file": 153522176,
+    "memory_peak": 529723392
    },
    "dataset": {
     "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
@@ -443,18 +145,18 @@
     "subset": "first 100000 train rows; queries from the test split",
     "tuning_queries": 500
    },
-   "disk_bytes": 101617664,
+   "disk_bytes": 101609472,
    "durability": "wait=true; WAL flushed on Qdrant's default 5 s interval",
-   "healthy_s": 1.367811918258667,
-   "index_wait_s": 33.26075315475464,
+   "healthy_s": 0.2709770202636719,
+   "index_wait_s": 13.665982961654663,
    "ingest_batch": 256,
    "ingest_connections": 4,
-   "ingest_s": 1.4767623340012506,
+   "ingest_s": 0.5833383330000288,
    "rep": 0,
-   "searchable_s": 34.73751548875589,
+   "searchable_s": 14.249321294654692,
    "segments": 2,
-   "settled_cpu_s": 98.470863,
-   "settled_s": 34.79291343688965,
+   "settled_cpu_s": 37.455607,
+   "settled_s": 14.282857179641724,
    "system": "Qdrant 1.16.3",
    "targets": [
     {
@@ -467,29 +169,29 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.4085,
-       "p95_ms": 0.5977,
-       "p99_ms": 1.1367999999999912,
-       "qps": 2280.1243070245946,
-       "requests": 9121,
-       "seconds": 4.000220501970034,
-       "server_cpu_ms_per_query": 0.4090638087928955
+       "p50_ms": 0.3652,
+       "p95_ms": 0.46037000000000006,
+       "p99_ms": 0.7028610000000002,
+       "qps": 2653.464231965494,
+       "requests": 10614,
+       "seconds": 4.000053919000038,
+       "server_cpu_ms_per_query": 0.344224043715847
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 1.7611,
-       "p95_ms": 4.28565,
-       "p99_ms": 6.3536,
-       "qps": 7823.4006568899395,
-       "requests": 31351,
-       "seconds": 4.007336626993492,
-       "server_cpu_ms_per_query": 0.4232449363656662
+       "p50_ms": 1.2329,
+       "p95_ms": 2.112259999999999,
+       "p99_ms": 3.3245739999999997,
+       "qps": 12211.737680814656,
+       "requests": 48919,
+       "seconds": 4.005900002000089,
+       "server_cpu_ms_per_query": 0.29426231116744006
       }
      ],
-     "recall": 0.90965,
+     "recall": 0.9106,
      "target": 0.9
     },
     {
@@ -502,217 +204,465 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.6074,
-       "p95_ms": 0.7949249999999999,
-       "p99_ms": 1.3450950000000004,
-       "qps": 1601.9417117460912,
-       "requests": 6408,
-       "seconds": 4.000145544006955,
-       "server_cpu_ms_per_query": 0.5989421036204744
+       "p50_ms": 0.5399,
+       "p95_ms": 0.621585,
+       "p99_ms": 0.6599510000000001,
+       "qps": 1870.9363484069124,
+       "requests": 7484,
+       "seconds": 4.000136084999667,
+       "server_cpu_ms_per_query": 0.5036886691608765
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 2.8972,
-       "p95_ms": 7.6099,
-       "p99_ms": 12.510592000000004,
-       "qps": 4374.351034661113,
-       "requests": 17545,
-       "seconds": 4.010880668007303,
-       "server_cpu_ms_per_query": 0.8000091764035338
+       "p50_ms": 2.19915,
+       "p95_ms": 3.071075000000001,
+       "p99_ms": 3.9379520000000006,
+       "qps": 7150.771809047117,
+       "requests": 28638,
+       "seconds": 4.004882376999831,
+       "server_cpu_ms_per_query": 0.49342761366017185
       }
      ],
-     "recall": 0.9567,
+     "recall": 0.9558,
      "target": 0.95
     },
     {
-     "attained": false,
+     "attained": true,
+     "complete": true,
+     "ef": 1024,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.5311,
+       "p95_ms": 1.8149199999999999,
+       "p99_ms": 1.9764260000000013,
+       "qps": 666.7362969022457,
+       "requests": 2667,
+       "seconds": 4.000082210000073,
+       "server_cpu_ms_per_query": 1.4655163104611924
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 7.5093499999999995,
+       "p95_ms": 9.273595,
+       "p99_ms": 10.741473000000004,
+       "qps": 2119.2578599181047,
+       "requests": 8498,
+       "seconds": 4.009894293999878,
+       "server_cpu_ms_per_query": 1.5340546010826077
+      }
+     ],
+     "recall": 0.9959,
      "target": 0.99
     }
    ],
    "tuning_curve": [
     [
      16,
-     0.645
+     0.6494
     ],
     [
      32,
-     0.7612
+     0.7638
     ],
     [
      64,
-     0.847
+     0.8498
     ],
     [
      128,
-     0.9104
+     0.914
     ],
     [
      256,
-     0.9566
+     0.9576
+    ],
+    [
+     512,
+     0.9838
+    ],
+    [
+     1024,
+     0.9952
+    ]
+   ]
+  },
+  {
+   "adapter": "aster",
+   "build_cpu_s": 25.128586,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 86960303,
+    "major_faults": 0,
+    "memory_anon": 10772480,
+    "memory_current": 72921088,
+    "memory_file": 57364480,
+    "memory_peak": 172363776
+   },
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 57376768,
+   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
+   "healthy_s": 0.17949986457824707,
+   "index_wait_s": 6.39659309387207,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 0.2632229579999148,
+   "rep": 0,
+   "searchable_s": 6.659816051871985,
+   "segments": 1,
+   "settled_cpu_s": 25.137171,
+   "settled_s": 6.693151950836182,
+   "system": "Aster 1.9.1",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 128,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.1541,
+       "p95_ms": 0.1795,
+       "p99_ms": 0.1931,
+       "qps": 6495.528676227953,
+       "requests": 25983,
+       "seconds": 4.000136292999741,
+       "server_cpu_ms_per_query": 0.1246063964900127
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.5356,
+       "p95_ms": 1.0462,
+       "p99_ms": 1.440144,
+       "qps": 27870.60942951385,
+       "requests": 111629,
+       "seconds": 4.005258667999897,
+       "server_cpu_ms_per_query": 0.14235725483521308
+      }
+     ],
+     "recall": 0.9084,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 256,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.2428,
+       "p95_ms": 0.288,
+       "p99_ms": 0.3062,
+       "qps": 4149.43602710748,
+       "requests": 16598,
+       "seconds": 4.000061668999933,
+       "server_cpu_ms_per_query": 0.21165833232919629
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.8957,
+       "p95_ms": 1.6385,
+       "p99_ms": 2.2556260000000035,
+       "qps": 17079.646648883867,
+       "requests": 68430,
+       "seconds": 4.006523167999603,
+       "server_cpu_ms_per_query": 0.23342045886307175
+      }
+     ],
+     "recall": 0.95605,
+     "target": 0.95
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 1024,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.79415,
+       "p95_ms": 0.9699,
+       "p99_ms": 1.0198750000000003,
+       "qps": 1273.8713520506662,
+       "requests": 5096,
+       "seconds": 4.000403958999868,
+       "server_cpu_ms_per_query": 0.753458398744113
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 2.9673499999999997,
+       "p95_ms": 6.375054999999999,
+       "p99_ms": 8.521341000000003,
+       "qps": 4965.306406830287,
+       "requests": 19890,
+       "seconds": 4.005795085000045,
+       "server_cpu_ms_per_query": 0.8041969834087481
+      }
+     ],
+     "recall": 0.9949,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.7814
+    ],
+    [
+     32,
+     0.7814
+    ],
+    [
+     64,
+     0.8518
+    ],
+    [
+     128,
+     0.9136
+    ],
+    [
+     256,
+     0.9614
+    ],
+    [
+     512,
+     0.985
+    ],
+    [
+     1024,
+     0.9968
+    ]
+   ]
+  },
+  {
+   "adapter": "qdrant",
+   "build_cpu_s": 37.669959,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 97453923,
+    "major_faults": 34631,
+    "memory_anon": 96137216,
+    "memory_current": 324079616,
+    "memory_file": 153518080,
+    "memory_peak": 507797504
+   },
+   "dataset": {
+    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
+    "dim": 100,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
+    "metric": "cosine",
+    "n": 100000,
+    "name": "glove",
+    "queries": 2000,
+    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
+    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
+    "subset": "first 100000 train rows; queries from the test split",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 101605376,
+   "durability": "wait=true; WAL flushed on Qdrant's default 5 s interval",
+   "healthy_s": 0.16758990287780762,
+   "index_wait_s": 13.69703483581543,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 0.5940416260000347,
+   "rep": 1,
+   "searchable_s": 14.291076461815464,
+   "segments": 2,
+   "settled_cpu_s": 37.678892,
+   "settled_s": 14.326486349105835,
+   "system": "Qdrant 1.16.3",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 128,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.3671,
+       "p95_ms": 0.41566000000000003,
+       "p99_ms": 0.44184399999999985,
+       "qps": 2732.020594962656,
+       "requests": 10929,
+       "seconds": 4.000335876000008,
+       "server_cpu_ms_per_query": 0.33361423735016926
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.2368,
+       "p95_ms": 2.0586,
+       "p99_ms": 3.3675,
+       "qps": 12259.213027728965,
+       "requests": 49101,
+       "seconds": 4.005232626999714,
+       "server_cpu_ms_per_query": 0.2932217673774465
+      }
+     ],
+     "recall": 0.90685,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 256,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.5462,
+       "p95_ms": 0.6284,
+       "p99_ms": 0.6714000000000003,
+       "qps": 1847.517481611166,
+       "requests": 7391,
+       "seconds": 4.00050341799988,
+       "server_cpu_ms_per_query": 0.5078207279123258
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 2.2178,
+       "p95_ms": 3.0698799999999995,
+       "p99_ms": 3.9972599999999994,
+       "qps": 7093.342752958083,
+       "requests": 28409,
+       "seconds": 4.005022877000101,
+       "server_cpu_ms_per_query": 0.49445242704776654
+      }
+     ],
+     "recall": 0.9542,
+     "target": 0.95
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 1024,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.5571,
+       "p95_ms": 1.8302049999999999,
+       "p99_ms": 1.938704,
+       "qps": 655.8335204318925,
+       "requests": 2624,
+       "seconds": 4.001015376999931,
+       "server_cpu_ms_per_query": 1.4881299542682926
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 7.5711,
+       "p95_ms": 9.61674,
+       "p99_ms": 11.168148000000002,
+       "qps": 2106.776505626984,
+       "requests": 8449,
+       "seconds": 4.01039216900017,
+       "server_cpu_ms_per_query": 1.5424659723044147
+      }
+     ],
+     "recall": 0.99435,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.6456
+    ],
+    [
+     32,
+     0.7538
+    ],
+    [
+     64,
+     0.8462
+    ],
+    [
+     128,
+     0.9138
+    ],
+    [
+     256,
+     0.9608
     ],
     [
      512,
      0.9822
-    ]
-   ]
-  },
-  {
-   "adapter": "qdrant",
-   "build_cpu_s": 67.724471,
-   "cgroup": {
-    "cpu_throttled": 0,
-    "cpu_usec": 109261126,
-    "major_faults": 37250,
-    "memory_anon": 80965632,
-    "memory_current": 265662464,
-    "memory_file": 153522176,
-    "memory_peak": 433848320
-   },
-   "dataset": {
-    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
-    "dim": 100,
-    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
-    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
-    "metric": "cosine",
-    "n": 100000,
-    "name": "glove",
-    "queries": 2000,
-    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
-    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
-    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
-    "subset": "first 100000 train rows; queries from the test split",
-    "tuning_queries": 500
-   },
-   "disk_bytes": 101617664,
-   "durability": "wait=true; WAL flushed on Qdrant's default 5 s interval",
-   "healthy_s": 0.23114585876464844,
-   "index_wait_s": 25.585444688796997,
-   "ingest_batch": 256,
-   "ingest_connections": 4,
-   "ingest_s": 0.9575610010069795,
-   "rep": 1,
-   "searchable_s": 26.543005689803977,
-   "segments": 2,
-   "settled_cpu_s": 67.74792,
-   "settled_s": 26.613266944885254,
-   "system": "Qdrant 1.16.3",
-   "targets": [
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 128,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 1.0955499999999998,
-       "p95_ms": 2.904895000000003,
-       "p99_ms": 4.570349999999998,
-       "qps": 752.318447875148,
-       "requests": 3010,
-       "seconds": 4.000965294020716,
-       "server_cpu_ms_per_query": 1.1407930232558139
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 6.5783,
-       "p95_ms": 18.236330000000002,
-       "p99_ms": 29.60383400000001,
-       "qps": 1954.1821053590277,
-       "requests": 7955,
-       "seconds": 4.070756751985755,
-       "server_cpu_ms_per_query": 1.2639621621621622
-      }
-     ],
-     "recall": 0.90895,
-     "target": 0.9
-    },
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 256,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.74595,
-       "p95_ms": 3.55978,
-       "p99_ms": 7.264089999999999,
-       "qps": 803.405750060943,
-       "requests": 3214,
-       "seconds": 4.000469252001494,
-       "server_cpu_ms_per_query": 1.046974175482265
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 3.8701,
-       "p95_ms": 6.6212599999999995,
-       "p99_ms": 8.789139999999998,
-       "qps": 3884.5079003863384,
-       "requests": 15603,
-       "seconds": 4.01672500098357,
-       "server_cpu_ms_per_query": 0.9145609818624624
-      }
-     ],
-     "recall": 0.95625,
-     "target": 0.95
-    },
-    {
-     "attained": false,
-     "target": 0.99
-    }
-   ],
-   "tuning_curve": [
-    [
-     16,
-     0.6478
     ],
     [
-     32,
-     0.7652
-    ],
-    [
-     64,
-     0.8476
-    ],
-    [
-     128,
-     0.911
-    ],
-    [
-     256,
-     0.9584
-    ],
-    [
-     512,
-     0.9824
+     1024,
+     0.9944
     ]
    ]
   },
   {
    "adapter": "aster",
-   "build_cpu_s": 44.913477,
+   "build_cpu_s": 25.022009,
    "cgroup": {
     "cpu_throttled": 0,
-    "cpu_usec": 85533442,
+    "cpu_usec": 86803427,
     "major_faults": 0,
-    "memory_anon": 39317504,
-    "memory_current": 100573184,
-    "memory_file": 57147392,
-    "memory_peak": 262414336
+    "memory_anon": 8667136,
+    "memory_current": 69939200,
+    "memory_file": 57364480,
+    "memory_peak": 171802624
    },
    "dataset": {
     "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
@@ -729,19 +679,19 @@
     "subset": "first 100000 train rows; queries from the test split",
     "tuning_queries": 500
    },
-   "disk_bytes": 57163776,
+   "disk_bytes": 57376768,
    "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
-   "healthy_s": 0.3207993507385254,
-   "index_wait_s": 11.679820775985718,
+   "healthy_s": 0.17423009872436523,
+   "index_wait_s": 6.3783910274505615,
    "ingest_batch": 256,
    "ingest_connections": 4,
-   "ingest_s": 0.6433796670171432,
+   "ingest_s": 0.2745721659998708,
    "rep": 1,
-   "searchable_s": 12.323200443002861,
+   "searchable_s": 6.652963193450432,
    "segments": 1,
-   "settled_cpu_s": 44.926304,
-   "settled_s": 12.39504337310791,
-   "system": "Aster 1.3.0",
+   "settled_cpu_s": 25.030235,
+   "settled_s": 6.687945127487183,
+   "system": "Aster 1.9.1",
    "targets": [
     {
      "attained": true,
@@ -753,29 +703,29 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.3025,
-       "p95_ms": 0.7398400000000002,
-       "p99_ms": 1.9321760000000388,
-       "qps": 2311.427651200022,
-       "requests": 9247,
-       "seconds": 4.000557834981009,
-       "server_cpu_ms_per_query": 0.3182805234129988
+       "p50_ms": 0.1533,
+       "p95_ms": 0.17854500000000006,
+       "p99_ms": 0.192,
+       "qps": 6532.856409449041,
+       "requests": 26132,
+       "seconds": 4.00008791900018,
+       "server_cpu_ms_per_query": 0.12383885657431502
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 1.2572,
-       "p95_ms": 3.7855800000000004,
-       "p99_ms": 7.187734,
-       "qps": 9653.154024014064,
-       "requests": 38923,
-       "seconds": 4.032153625972569,
-       "server_cpu_ms_per_query": 0.3589593042673997
+       "p50_ms": 0.5375,
+       "p95_ms": 1.1565,
+       "p99_ms": 1.5689679999999993,
+       "qps": 27003.940810331864,
+       "requests": 108167,
+       "seconds": 4.0056005439996625,
+       "server_cpu_ms_per_query": 0.14633086800965175
       }
      ],
-     "recall": 0.90835,
+     "recall": 0.9084,
      "target": 0.9
     },
     {
@@ -788,74 +738,109 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.3902,
-       "p95_ms": 0.7031699999999993,
-       "p99_ms": 0.893663999999997,
-       "qps": 2338.5140526846544,
-       "requests": 9355,
-       "seconds": 4.000403585028835,
-       "server_cpu_ms_per_query": 0.38140352752538753
+       "p50_ms": 0.2398,
+       "p95_ms": 0.2847,
+       "p99_ms": 0.3005,
+       "qps": 4191.265853885117,
+       "requests": 16766,
+       "seconds": 4.000223461000132,
+       "server_cpu_ms_per_query": 0.20916169629011092
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 1.67535,
-       "p95_ms": 3.803585,
-       "p99_ms": 5.672884999999995,
-       "qps": 8382.98616336938,
-       "requests": 33642,
-       "seconds": 4.013128418009728,
-       "server_cpu_ms_per_query": 0.46974558587479937
+       "p50_ms": 0.8889,
+       "p95_ms": 1.7864,
+       "p99_ms": 2.418199999999997,
+       "qps": 16797.641764190626,
+       "requests": 67281,
+       "seconds": 4.005383668999912,
+       "server_cpu_ms_per_query": 0.2370397734873144
       }
      ],
      "recall": 0.95605,
      "target": 0.95
     },
     {
-     "attained": false,
+     "attained": true,
+     "complete": true,
+     "ef": 1024,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.7893,
+       "p95_ms": 0.96442,
+       "p99_ms": 1.0098760000000002,
+       "qps": 1282.010063163218,
+       "requests": 5129,
+       "seconds": 4.000748626999666,
+       "server_cpu_ms_per_query": 0.7481240007798792
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 2.9519,
+       "p95_ms": 6.327374999999996,
+       "p99_ms": 8.355593000000013,
+       "qps": 4981.552290045052,
+       "requests": 19954,
+       "seconds": 4.00557875100003,
+       "server_cpu_ms_per_query": 0.8020315726170191
+      }
+     ],
+     "recall": 0.9949,
      "target": 0.99
     }
    ],
    "tuning_curve": [
     [
      16,
-     0.7812
+     0.7814
     ],
     [
      32,
-     0.7812
+     0.7814
     ],
     [
      64,
-     0.8516
+     0.8518
     ],
     [
      128,
-     0.9134
+     0.9136
     ],
     [
      256,
-     0.9612
+     0.9614
     ],
     [
      512,
-     0.9848
+     0.985
+    ],
+    [
+     1024,
+     0.9968
     ]
    ]
   },
   {
    "adapter": "aster",
-   "build_cpu_s": 42.242295,
+   "build_cpu_s": 24.949353,
    "cgroup": {
     "cpu_throttled": 0,
-    "cpu_usec": 83136478,
+    "cpu_usec": 86760114,
     "major_faults": 0,
-    "memory_anon": 39342080,
-    "memory_current": 100651008,
-    "memory_file": 57143296,
-    "memory_peak": 261611520
+    "memory_anon": 10993664,
+    "memory_current": 72638464,
+    "memory_file": 57364480,
+    "memory_peak": 172851200
    },
    "dataset": {
     "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
@@ -872,162 +857,19 @@
     "subset": "first 100000 train rows; queries from the test split",
     "tuning_queries": 500
    },
-   "disk_bytes": 57163776,
+   "disk_bytes": 57376768,
    "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
-   "healthy_s": 0.28984713554382324,
-   "index_wait_s": 10.940680980682373,
+   "healthy_s": 0.17278170585632324,
+   "index_wait_s": 6.350961923599243,
    "ingest_batch": 256,
    "ingest_connections": 4,
-   "ingest_s": 0.43404166703112423,
-   "rep": 1,
-   "searchable_s": 11.374722647713497,
-   "segments": 1,
-   "settled_cpu_s": 42.263625,
-   "settled_s": 11.444142818450928,
-   "system": "Aster 1.2.0",
-   "targets": [
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 128,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.2485,
-       "p95_ms": 0.5282699999999999,
-       "p99_ms": 1.0579319999999988,
-       "qps": 3365.5502394082496,
-       "requests": 13463,
-       "seconds": 4.000237418047618,
-       "server_cpu_ms_per_query": 0.2357966277946966
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.968,
-       "p95_ms": 2.2781800000000008,
-       "p99_ms": 3.4269920000000096,
-       "qps": 14146.395522913497,
-       "requests": 56753,
-       "seconds": 4.011834668985102,
-       "server_cpu_ms_per_query": 0.27092544887494935
-      }
-     ],
-     "recall": 0.90835,
-     "target": 0.9
-    },
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 256,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.33605,
-       "p95_ms": 0.41460999999999987,
-       "p99_ms": 0.5218120000000003,
-       "qps": 2962.3044553369286,
-       "requests": 11850,
-       "seconds": 4.00026404397795,
-       "server_cpu_ms_per_query": 0.30802278481012657
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 1.45575,
-       "p95_ms": 3.009625000000001,
-       "p99_ms": 4.238398000000001,
-       "qps": 9958.90517377913,
-       "requests": 39940,
-       "seconds": 4.010481001983862,
-       "server_cpu_ms_per_query": 0.4000235853780671
-      }
-     ],
-     "recall": 0.95605,
-     "target": 0.95
-    },
-    {
-     "attained": false,
-     "target": 0.99
-    }
-   ],
-   "tuning_curve": [
-    [
-     16,
-     0.7812
-    ],
-    [
-     32,
-     0.7812
-    ],
-    [
-     64,
-     0.8516
-    ],
-    [
-     128,
-     0.9134
-    ],
-    [
-     256,
-     0.9612
-    ],
-    [
-     512,
-     0.9848
-    ]
-   ]
-  },
-  {
-   "adapter": "aster",
-   "build_cpu_s": 35.752553,
-   "cgroup": {
-    "cpu_throttled": 0,
-    "cpu_usec": 64519794,
-    "major_faults": 1,
-    "memory_anon": 32686080,
-    "memory_current": 96301056,
-    "memory_file": 59527168,
-    "memory_peak": 263884800
-   },
-   "dataset": {
-    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
-    "dim": 100,
-    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
-    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
-    "metric": "cosine",
-    "n": 100000,
-    "name": "glove",
-    "queries": 2000,
-    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
-    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
-    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
-    "subset": "first 100000 train rows; queries from the test split",
-    "tuning_queries": 500
-   },
-   "disk_bytes": 57163776,
-   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
-   "healthy_s": 0.2423241138458252,
-   "index_wait_s": 9.038822889328003,
-   "ingest_batch": 256,
-   "ingest_connections": 4,
-   "ingest_s": 0.510349459014833,
+   "ingest_s": 0.2755905420003728,
    "rep": 2,
-   "searchable_s": 9.549172348342836,
+   "searchable_s": 6.626552465599616,
    "segments": 1,
-   "settled_cpu_s": 35.767985,
-   "settled_s": 9.641250610351562,
-   "system": "Aster 1.3.0",
+   "settled_cpu_s": 24.957704,
+   "settled_s": 6.661208629608154,
+   "system": "Aster 1.9.1",
    "targets": [
     {
      "attained": true,
@@ -1039,29 +881,29 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.3853,
-       "p95_ms": 1.7342199999999994,
-       "p99_ms": 3.1603520000000023,
-       "qps": 1728.8480060912552,
-       "requests": 6917,
-       "seconds": 4.000930085021537,
-       "server_cpu_ms_per_query": 0.3506687870464074
+       "p50_ms": 0.1586,
+       "p95_ms": 0.1844,
+       "p99_ms": 0.1987,
+       "qps": 6314.489524150036,
+       "requests": 25259,
+       "seconds": 4.000165001999903,
+       "server_cpu_ms_per_query": 0.12897786927431806
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 2.1601,
-       "p95_ms": 7.010275000000001,
-       "p99_ms": 11.746045000000002,
-       "qps": 5450.39129493156,
-       "requests": 22018,
-       "seconds": 4.03970995999407,
-       "server_cpu_ms_per_query": 0.395990099009901
+       "p50_ms": 0.5338,
+       "p95_ms": 1.1051449999999996,
+       "p99_ms": 1.5386,
+       "qps": 27461.23950254119,
+       "requests": 110032,
+       "seconds": 4.006811127000219,
+       "server_cpu_ms_per_query": 0.14415353715282828
       }
      ],
-     "recall": 0.90835,
+     "recall": 0.9084,
      "target": 0.9
     },
     {
@@ -1074,74 +916,109 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.6138,
-       "p95_ms": 0.9675,
-       "p99_ms": 1.3235000000000006,
-       "qps": 1555.1703126655536,
-       "requests": 6221,
-       "seconds": 4.000204961048439,
-       "server_cpu_ms_per_query": 0.5548569361838932
+       "p50_ms": 0.2427,
+       "p95_ms": 0.2886,
+       "p99_ms": 0.30684000000000017,
+       "qps": 4145.1957228067495,
+       "requests": 16581,
+       "seconds": 4.00005237600044,
+       "server_cpu_ms_per_query": 0.212251854532296
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 2.5756,
-       "p95_ms": 7.968254999999998,
-       "p99_ms": 13.417789999999988,
-       "qps": 4721.859580858566,
-       "requests": 18934,
-       "seconds": 4.009860877005849,
-       "server_cpu_ms_per_query": 0.6044738565543467
+       "p50_ms": 0.8989,
+       "p95_ms": 1.6570399999999994,
+       "p99_ms": 2.2632,
+       "qps": 17015.28926727815,
+       "requests": 68177,
+       "seconds": 4.006808167000145,
+       "server_cpu_ms_per_query": 0.2342549833521569
       }
      ],
      "recall": 0.95605,
      "target": 0.95
     },
     {
-     "attained": false,
+     "attained": true,
+     "complete": true,
+     "ef": 1024,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.7836,
+       "p95_ms": 0.9573200000000001,
+       "p99_ms": 1.0032,
+       "qps": 1291.0395195677431,
+       "requests": 5165,
+       "seconds": 4.000652127000194,
+       "server_cpu_ms_per_query": 0.7427668925459826
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 2.9421,
+       "p95_ms": 6.406480000000003,
+       "p99_ms": 8.464712,
+       "qps": 4947.173534472496,
+       "requests": 19833,
+       "seconds": 4.008955793000041,
+       "server_cpu_ms_per_query": 0.8062403569807897
+      }
+     ],
+     "recall": 0.9949,
      "target": 0.99
     }
    ],
    "tuning_curve": [
     [
      16,
-     0.7812
+     0.7814
     ],
     [
      32,
-     0.7812
+     0.7814
     ],
     [
      64,
-     0.8516
+     0.8518
     ],
     [
      128,
-     0.9134
+     0.9136
     ],
     [
      256,
-     0.9612
+     0.9614
     ],
     [
      512,
-     0.9848
+     0.985
+    ],
+    [
+     1024,
+     0.9968
     ]
    ]
   },
   {
    "adapter": "qdrant",
-   "build_cpu_s": 85.72234,
+   "build_cpu_s": 36.620294,
    "cgroup": {
     "cpu_throttled": 0,
-    "cpu_usec": 124613786,
-    "major_faults": 40000,
-    "memory_anon": 90992640,
-    "memory_current": 338083840,
-    "memory_file": 190435328,
-    "memory_peak": 492654592
+    "cpu_usec": 96604005,
+    "major_faults": 34525,
+    "memory_anon": 97738752,
+    "memory_current": 340398080,
+    "memory_file": 153489408,
+    "memory_peak": 528121856
    },
    "dataset": {
     "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
@@ -1158,18 +1035,18 @@
     "subset": "first 100000 train rows; queries from the test split",
     "tuning_queries": 500
    },
-   "disk_bytes": 101601280,
+   "disk_bytes": 101576704,
    "durability": "wait=true; WAL flushed on Qdrant's default 5 s interval",
-   "healthy_s": 2.1299211978912354,
-   "index_wait_s": 29.848541975021362,
+   "healthy_s": 0.17123937606811523,
+   "index_wait_s": 13.889887809753418,
    "ingest_batch": 256,
    "ingest_connections": 4,
-   "ingest_s": 1.7371470419457182,
+   "ingest_s": 0.5332091669997681,
    "rep": 2,
-   "searchable_s": 31.58568901696708,
+   "searchable_s": 14.423096976753186,
    "segments": 2,
-   "settled_cpu_s": 85.73839,
-   "settled_s": 31.624406814575195,
+   "settled_cpu_s": 36.62887,
+   "settled_s": 14.460307121276855,
    "system": "Qdrant 1.16.3",
    "targets": [
     {
@@ -1182,29 +1059,29 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.3967,
-       "p95_ms": 0.5275,
-       "p99_ms": 0.8397680000000004,
-       "qps": 2430.5696298812945,
-       "requests": 9723,
-       "seconds": 4.000296835962217,
-       "server_cpu_ms_per_query": 0.384952278103466
+       "p50_ms": 0.3713,
+       "p95_ms": 0.4183,
+       "p99_ms": 0.44427799999999984,
+       "qps": 2702.9526408913066,
+       "requests": 10812,
+       "seconds": 4.0000700849996065,
+       "server_cpu_ms_per_query": 0.33855789863115054
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 1.6273,
-       "p95_ms": 3.566520000000001,
-       "p99_ms": 5.541931999999995,
-       "qps": 8748.260754732424,
-       "requests": 35095,
-       "seconds": 4.0116545429918915,
-       "server_cpu_ms_per_query": 0.3721932184071805
+       "p50_ms": 1.2388499999999998,
+       "p95_ms": 2.0380600000000006,
+       "p99_ms": 3.260092000000004,
+       "qps": 12285.109867480138,
+       "requests": 49218,
+       "seconds": 4.0063133769999695,
+       "server_cpu_ms_per_query": 0.2936352553943679
       }
      ],
-     "recall": 0.91075,
+     "recall": 0.9067,
      "target": 0.9
     },
     {
@@ -1217,390 +1094,109 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.682,
-       "p95_ms": 1.0738400000000008,
-       "p99_ms": 1.6126319999999985,
-       "qps": 1372.0295457171426,
-       "requests": 5489,
-       "seconds": 4.000642710016109,
-       "server_cpu_ms_per_query": 0.6866412825651302
+       "p50_ms": 0.5582,
+       "p95_ms": 0.6408,
+       "p99_ms": 0.68282,
+       "qps": 1810.0130195204208,
+       "requests": 7241,
+       "seconds": 4.000523709999925,
+       "server_cpu_ms_per_query": 0.5204895732633614
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 3.10435,
-       "p95_ms": 5.939150000000001,
-       "p99_ms": 8.082695000000001,
-       "qps": 4723.836353182703,
-       "requests": 18942,
-       "seconds": 4.0098764190333895,
-       "server_cpu_ms_per_query": 0.713766761693591
+       "p50_ms": 2.2246,
+       "p95_ms": 3.05608,
+       "p99_ms": 3.7669019999999978,
+       "qps": 7084.7841644132695,
+       "requests": 28387,
+       "seconds": 4.006755793999673,
+       "server_cpu_ms_per_query": 0.4972184802902737
       }
      ],
-     "recall": 0.9569,
+     "recall": 0.9555,
      "target": 0.95
     },
     {
-     "attained": false,
+     "attained": true,
+     "complete": true,
+     "ef": 1024,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.5807,
+       "p95_ms": 1.84512,
+       "p99_ms": 1.975716,
+       "qps": 646.151273093149,
+       "requests": 2585,
+       "seconds": 4.000611168999967,
+       "server_cpu_ms_per_query": 1.5119384912959382
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 7.6184,
+       "p95_ms": 10.0489,
+       "p99_ms": 11.580003999999995,
+       "qps": 2090.896454604007,
+       "requests": 8385,
+       "seconds": 4.010241627000141,
+       "server_cpu_ms_per_query": 1.5528735837805605
+      }
+     ],
+     "recall": 0.995,
      "target": 0.99
     }
    ],
    "tuning_curve": [
     [
      16,
-     0.648
+     0.6568
     ],
     [
      32,
-     0.7562
+     0.766
     ],
     [
      64,
-     0.85
+     0.8512
     ],
     [
      128,
-     0.9124
+     0.9176
     ],
     [
      256,
-     0.9584
+     0.9594
     ],
     [
      512,
-     0.983
-    ]
-   ]
-  },
-  {
-   "adapter": "aster",
-   "build_cpu_s": 35.637778,
-   "cgroup": {
-    "cpu_throttled": 0,
-    "cpu_usec": 76719257,
-    "major_faults": 1,
-    "memory_anon": 37060608,
-    "memory_current": 100806656,
-    "memory_file": 59568128,
-    "memory_peak": 265691136
-   },
-   "dataset": {
-    "base_sha256": "119360a40fed67fd92d9a16ff15b21e5566ecaef1865f93ff07efc53e2bca8e7",
-    "dim": 100,
-    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
-    "gt_sha256": "af7109353cd246b05447a3061ee4faf870f16bf15f9100a5e5a745d5228c42e9",
-    "metric": "cosine",
-    "n": 100000,
-    "name": "glove",
-    "queries": 2000,
-    "queries_sha256": "ec3570a46c74ec79501f387345d5ce6cd201bbf6be2d80ec8393a0276ce69322",
-    "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
-    "source": "https://ann-benchmarks.com/glove-100-angular.hdf5",
-    "subset": "first 100000 train rows; queries from the test split",
-    "tuning_queries": 500
-   },
-   "disk_bytes": 57163776,
-   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
-   "healthy_s": 0.2326340675354004,
-   "index_wait_s": 9.84953498840332,
-   "ingest_batch": 256,
-   "ingest_connections": 4,
-   "ingest_s": 0.5332636249950156,
-   "rep": 2,
-   "searchable_s": 10.382798613398336,
-   "segments": 1,
-   "settled_cpu_s": 35.648978,
-   "settled_s": 10.431135892868042,
-   "system": "Aster 1.2.0",
-   "targets": [
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 128,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.1936,
-       "p95_ms": 0.234,
-       "p99_ms": 0.29451399999999994,
-       "qps": 5110.887132427277,
-       "requests": 20444,
-       "seconds": 4.00008833501488,
-       "server_cpu_ms_per_query": 0.16863735081197417
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.8048,
-       "p95_ms": 1.5926600000000006,
-       "p99_ms": 2.2583279999999983,
-       "qps": 18089.62971008397,
-       "requests": 72525,
-       "seconds": 4.009203127003275,
-       "server_cpu_ms_per_query": 0.2193009996552913
-      }
-     ],
-     "recall": 0.90835,
-     "target": 0.9
-    },
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 256,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.3193,
-       "p95_ms": 0.38527000000000006,
-       "p99_ms": 0.473574,
-       "qps": 3131.6398696133397,
-       "requests": 12527,
-       "seconds": 4.000140668009408,
-       "server_cpu_ms_per_query": 0.2915506505947154
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 1.4147,
-       "p95_ms": 2.966619999999999,
-       "p99_ms": 4.283172000000001,
-       "qps": 10244.112940672378,
-       "requests": 41089,
-       "seconds": 4.010986625973601,
-       "server_cpu_ms_per_query": 0.3883023680303731
-      }
-     ],
-     "recall": 0.95605,
-     "target": 0.95
-    },
-    {
-     "attained": false,
-     "target": 0.99
-    }
-   ],
-   "tuning_curve": [
-    [
-     16,
-     0.7812
+     0.9844
     ],
     [
-     32,
-     0.7812
-    ],
-    [
-     64,
-     0.8516
-    ],
-    [
-     128,
-     0.9134
-    ],
-    [
-     256,
-     0.9612
-    ],
-    [
-     512,
-     0.9848
-    ]
-   ]
-  },
-  {
-   "adapter": "aster",
-   "build_cpu_s": 23.087061,
-   "cgroup": {
-    "cpu_throttled": 0,
-    "cpu_usec": 87392831,
-    "major_faults": 3,
-    "memory_anon": 16306176,
-    "memory_current": 119103488,
-    "memory_file": 97681408,
-    "memory_peak": 396480512
-   },
-   "dataset": {
-    "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
-    "dim": 768,
-    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
-    "gt_sha256": "d3f660877f3bfe52d3092518a4bee1e8e15c723e287bfb3d77e81f7a0dccdde9",
-    "metric": "cosine",
-    "n": 30000,
-    "name": "clustered-768",
-    "queries": 2000,
-    "queries_sha256": "584bb88745975c238703504407649a7f58ac384f945759dd84b4412d34bebbd7",
-    "seed": 42,
-    "source": "synthetic: 256 Gaussian clusters, unit-normalized",
-    "tuning_queries": 500
-   },
-   "disk_bytes": 96878592,
-   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
-   "healthy_s": 0.24608826637268066,
-   "index_wait_s": 7.148488998413086,
-   "ingest_batch": 256,
-   "ingest_connections": 4,
-   "ingest_s": 0.82721641700482,
-   "rep": 0,
-   "searchable_s": 7.975705415417906,
-   "segments": 1,
-   "settled_cpu_s": 30.458165,
-   "settled_s": 13.79191517829895,
-   "system": "Aster 1.3.0",
-   "targets": [
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 16,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.1987,
-       "p95_ms": 0.2414,
-       "p99_ms": 0.2991479999999996,
-       "qps": 4909.508255815947,
-       "requests": 19639,
-       "seconds": 4.000196959997993,
-       "server_cpu_ms_per_query": 0.17537374611741943
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 1.0485,
-       "p95_ms": 2.4454000000000002,
-       "p99_ms": 3.387849999999997,
-       "qps": 13444.632573947538,
-       "requests": 53906,
-       "seconds": 4.009481084998697,
-       "server_cpu_ms_per_query": 0.23426368122286945
-      }
-     ],
-     "recall": 0.99675,
-     "target": 0.9
-    },
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 16,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.1977,
-       "p95_ms": 0.2516,
-       "p99_ms": 0.3510459999999999,
-       "qps": 4869.422441031601,
-       "requests": 19478,
-       "seconds": 4.00006371102063,
-       "server_cpu_ms_per_query": 0.17639814149296643
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.9405,
-       "p95_ms": 2.22158,
-       "p99_ms": 3.077239999999999,
-       "qps": 14780.6760771002,
-       "requests": 59313,
-       "seconds": 4.01287462702021,
-       "server_cpu_ms_per_query": 0.2614367507966213
-      }
-     ],
-     "recall": 0.99675,
-     "target": 0.95
-    },
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 16,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.196,
-       "p95_ms": 0.2315,
-       "p99_ms": 0.28599100000000144,
-       "qps": 4979.778241800726,
-       "requests": 19920,
-       "seconds": 4.000178126967512,
-       "server_cpu_ms_per_query": 0.17294994979919678
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.9366,
-       "p95_ms": 2.25184,
-       "p99_ms": 3.1186679999999996,
-       "qps": 14721.44851656056,
-       "requests": 59073,
-       "seconds": 4.012716543045826,
-       "server_cpu_ms_per_query": 0.25517877879911294
-      }
-     ],
-     "recall": 0.99675,
-     "target": 0.99
-    }
-   ],
-   "tuning_curve": [
-    [
-     16,
-     0.9966
-    ],
-    [
-     32,
-     0.9966
-    ],
-    [
-     64,
-     0.9998
-    ],
-    [
-     128,
-     1.0
-    ],
-    [
-     256,
-     1.0
-    ],
-    [
-     512,
-     1.0
+     1024,
+     0.9962
     ]
    ]
   },
   {
    "adapter": "qdrant",
-   "build_cpu_s": 53.616238,
+   "build_cpu_s": 37.380179,
    "cgroup": {
     "cpu_throttled": 0,
-    "cpu_usec": 99261693,
-    "major_faults": 73555,
-    "memory_anon": 90669056,
-    "memory_current": 392249344,
-    "memory_file": 255524864,
-    "memory_peak": 769757184
+    "cpu_usec": 98619322,
+    "major_faults": 74104,
+    "memory_anon": 105811968,
+    "memory_current": 360374272,
+    "memory_file": 180596736,
+    "memory_peak": 732758016
    },
    "dataset": {
     "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
@@ -1616,18 +1212,18 @@
     "source": "synthetic: 256 Gaussian clusters, unit-normalized",
     "tuning_queries": 500
    },
-   "disk_bytes": 145395712,
+   "disk_bytes": 145379328,
    "durability": "wait=true; WAL flushed on Qdrant's default 5 s interval",
-   "healthy_s": 0.2582399845123291,
-   "index_wait_s": 18.19702386856079,
+   "healthy_s": 0.1866898536682129,
+   "index_wait_s": 14.495479106903076,
    "ingest_batch": 256,
    "ingest_connections": 4,
-   "ingest_s": 1.0080524999648333,
+   "ingest_s": 0.5821822510001766,
    "rep": 0,
-   "searchable_s": 19.205076368525624,
+   "searchable_s": 15.077661357903253,
    "segments": 2,
-   "settled_cpu_s": 53.627707,
-   "settled_s": 19.256585597991943,
+   "settled_cpu_s": 37.388785,
+   "settled_s": 15.123250246047974,
    "system": "Qdrant 1.16.3",
    "targets": [
     {
@@ -1640,29 +1236,29 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.4032,
-       "p95_ms": 0.5856,
-       "p99_ms": 0.8533740000000005,
-       "qps": 2339.2331800347206,
-       "requests": 9358,
-       "seconds": 4.000456252018921,
-       "server_cpu_ms_per_query": 0.3618964522333832
+       "p50_ms": 0.2757,
+       "p95_ms": 0.305,
+       "p99_ms": 0.32948399999999967,
+       "qps": 3596.5085457010414,
+       "requests": 14387,
+       "seconds": 4.000268543000402,
+       "server_cpu_ms_per_query": 0.24730305136581637
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 1.9181499999999998,
-       "p95_ms": 4.399019999999995,
-       "p99_ms": 7.311285,
-       "qps": 7294.984286402884,
-       "requests": 29264,
-       "seconds": 4.011523377033882,
-       "server_cpu_ms_per_query": 0.3249157326407873
+       "p50_ms": 0.933,
+       "p95_ms": 1.7187,
+       "p99_ms": 2.4867,
+       "qps": 15903.054960980337,
+       "requests": 63701,
+       "seconds": 4.0055825849999565,
+       "server_cpu_ms_per_query": 0.22341511122274374
       }
      ],
-     "recall": 0.9432,
+     "recall": 0.94345,
      "target": 0.9
     },
     {
@@ -1675,29 +1271,29 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.4865,
-       "p95_ms": 0.7087,
-       "p99_ms": 0.9753399999999998,
-       "qps": 1944.8956633496662,
-       "requests": 7781,
-       "seconds": 4.000728751998395,
-       "server_cpu_ms_per_query": 0.42621166945122735
+       "p50_ms": 0.3282,
+       "p95_ms": 0.359,
+       "p99_ms": 0.38440499999999994,
+       "qps": 3023.723265067302,
+       "requests": 12096,
+       "seconds": 4.000366084999769,
+       "server_cpu_ms_per_query": 0.29888847552910053
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 3.4848,
-       "p95_ms": 8.27136,
-       "p99_ms": 11.986713999999996,
-       "qps": 4091.103882442176,
-       "requests": 16420,
-       "seconds": 4.01358666800661,
-       "server_cpu_ms_per_query": 0.46503891595615104
+       "p50_ms": 1.204,
+       "p95_ms": 2.2667,
+       "p99_ms": 3.3621,
+       "qps": 12308.776235450992,
+       "requests": 49301,
+       "seconds": 4.005353502000162,
+       "server_cpu_ms_per_query": 0.2961849658221943
       }
      ],
-     "recall": 0.9938,
+     "recall": 0.99405,
      "target": 0.95
     },
     {
@@ -1710,70 +1306,428 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.4823,
-       "p95_ms": 0.6735899999999998,
-       "p99_ms": 0.9284299999999998,
-       "qps": 1974.3712330100245,
-       "requests": 7898,
-       "seconds": 4.000260876957327,
-       "server_cpu_ms_per_query": 0.4278242593061535
+       "p50_ms": 0.3278,
+       "p95_ms": 0.3583,
+       "p99_ms": 0.38208600000000026,
+       "qps": 3034.5770275922464,
+       "requests": 12139,
+       "seconds": 4.000228001999858,
+       "server_cpu_ms_per_query": 0.29808748661339485
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 2.1008,
-       "p95_ms": 5.273454999999997,
-       "p99_ms": 7.878092999999995,
-       "qps": 6416.952392747672,
-       "requests": 25784,
-       "seconds": 4.018106793053448,
-       "server_cpu_ms_per_query": 0.4545290490226497
+       "p50_ms": 1.1998,
+       "p95_ms": 2.201565,
+       "p99_ms": 3.3916129999999995,
+       "qps": 12378.05666849343,
+       "requests": 49588,
+       "seconds": 4.006121584999619,
+       "server_cpu_ms_per_query": 0.29582550213761394
       }
      ],
-     "recall": 0.9938,
+     "recall": 0.99405,
      "target": 0.99
     }
    ],
    "tuning_curve": [
     [
      16,
-     0.9482
+     0.9474
     ],
     [
      32,
-     0.9922
+     0.9926
     ],
     [
      64,
+     1.0
+    ],
+    [
+     128,
+     1.0
+    ],
+    [
+     256,
+     1.0
+    ],
+    [
+     512,
+     1.0
+    ],
+    [
+     1024,
+     1.0
+    ]
+   ]
+  },
+  {
+   "adapter": "aster",
+   "build_cpu_s": 20.173932,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 90124989,
+    "major_faults": 0,
+    "memory_anon": 8376320,
+    "memory_current": 110878720,
+    "memory_file": 96919552,
+    "memory_peak": 261296128
+   },
+   "dataset": {
+    "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
+    "dim": 768,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "d3f660877f3bfe52d3092518a4bee1e8e15c723e287bfb3d77e81f7a0dccdde9",
+    "metric": "cosine",
+    "n": 30000,
+    "name": "clustered-768",
+    "queries": 2000,
+    "queries_sha256": "584bb88745975c238703504407649a7f58ac384f945759dd84b4412d34bebbd7",
+    "seed": 42,
+    "source": "synthetic: 256 Gaussian clusters, unit-normalized",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 96931840,
+   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
+   "healthy_s": 0.18530583381652832,
+   "index_wait_s": 4.771781921386719,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 0.5009123749996434,
+   "rep": 0,
+   "searchable_s": 5.272694296386362,
+   "segments": 1,
+   "settled_cpu_s": 29.577355,
+   "settled_s": 8.39017939567566,
+   "system": "Aster 1.9.1",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 16,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.175,
+       "p95_ms": 0.1934,
+       "p99_ms": 0.20451399999999992,
+       "qps": 5671.455790395516,
+       "requests": 22687,
+       "seconds": 4.000207501999739,
+       "server_cpu_ms_per_query": 0.14566892934279543
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.669,
+       "p95_ms": 1.4167149999999995,
+       "p99_ms": 1.8930429999999994,
+       "qps": 21711.899187822448,
+       "requests": 86958,
+       "seconds": 4.005084919000183,
+       "server_cpu_ms_per_query": 0.17975754962165644
+      }
+     ],
+     "recall": 0.9964,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 16,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.1735,
+       "p95_ms": 0.1915,
+       "p99_ms": 0.2036,
+       "qps": 5725.784564492873,
+       "requests": 22904,
+       "seconds": 4.000150501999997,
+       "server_cpu_ms_per_query": 0.1443127401327279
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.6736,
+       "p95_ms": 1.4314949999999997,
+       "p99_ms": 1.9085789999999994,
+       "qps": 21549.27509500052,
+       "requests": 86322,
+       "seconds": 4.005796000999908,
+       "server_cpu_ms_per_query": 0.1809416950487709
+      }
+     ],
+     "recall": 0.9964,
+     "target": 0.95
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 16,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.1735,
+       "p95_ms": 0.1911,
+       "p99_ms": 0.20229900000000017,
+       "qps": 5725.28750452265,
+       "requests": 22902,
+       "seconds": 4.000148461000208,
+       "server_cpu_ms_per_query": 0.14422626844817046
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.67575,
+       "p95_ms": 1.4415350000000007,
+       "p99_ms": 1.9088270000000005,
+       "qps": 21454.117829059705,
+       "requests": 85974,
+       "seconds": 4.00734258500006,
+       "server_cpu_ms_per_query": 0.18152262311861728
+      }
+     ],
+     "recall": 0.9964,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.9952
+    ],
+    [
+     32,
+     0.9952
+    ],
+    [
+     64,
+     0.9992
+    ],
+    [
+     128,
+     1.0
+    ],
+    [
+     256,
+     1.0
+    ],
+    [
+     512,
+     1.0
+    ],
+    [
+     1024,
+     1.0
+    ]
+   ]
+  },
+  {
+   "adapter": "qdrant",
+   "build_cpu_s": 32.902728,
+   "cgroup": {
+    "cpu_throttled": 0,
+    "cpu_usec": 93605453,
+    "major_faults": 73903,
+    "memory_anon": 108400640,
+    "memory_current": 367755264,
+    "memory_file": 180600832,
+    "memory_peak": 717369344
+   },
+   "dataset": {
+    "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
+    "dim": 768,
+    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    "gt_sha256": "d3f660877f3bfe52d3092518a4bee1e8e15c723e287bfb3d77e81f7a0dccdde9",
+    "metric": "cosine",
+    "n": 30000,
+    "name": "clustered-768",
+    "queries": 2000,
+    "queries_sha256": "584bb88745975c238703504407649a7f58ac384f945759dd84b4412d34bebbd7",
+    "seed": 42,
+    "source": "synthetic: 256 Gaussian clusters, unit-normalized",
+    "tuning_queries": 500
+   },
+   "disk_bytes": 145448960,
+   "durability": "wait=true; WAL flushed on Qdrant's default 5 s interval",
+   "healthy_s": 0.19711899757385254,
+   "index_wait_s": 11.54795789718628,
+   "ingest_batch": 256,
+   "ingest_connections": 4,
+   "ingest_s": 0.6179668340000717,
+   "rep": 1,
+   "searchable_s": 12.165924731186351,
+   "segments": 2,
+   "settled_cpu_s": 32.911947,
+   "settled_s": 12.223121881484985,
+   "system": "Qdrant 1.16.3",
+   "targets": [
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 16,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.2752,
+       "p95_ms": 0.3048,
+       "p99_ms": 0.33953600000000006,
+       "qps": 3597.7731891823237,
+       "requests": 14392,
+       "seconds": 4.000252168000316,
+       "server_cpu_ms_per_query": 0.24730697609783214
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.9357,
+       "p95_ms": 1.7268,
+       "p99_ms": 2.4936790000000024,
+       "qps": 15859.453971334513,
+       "requests": 63518,
+       "seconds": 4.005055918999915,
+       "server_cpu_ms_per_query": 0.22379303504518405
+      }
+     ],
+     "recall": 0.9444,
+     "target": 0.9
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 16,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.2753,
+       "p95_ms": 0.303215,
+       "p99_ms": 0.326083,
+       "qps": 3604.2399676023206,
+       "requests": 14418,
+       "seconds": 4.0002885849999075,
+       "server_cpu_ms_per_query": 0.246235746982938
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.9391,
+       "p95_ms": 1.7196449999999996,
+       "p99_ms": 2.4259809999999966,
+       "qps": 15849.018279874716,
+       "requests": 63492,
+       "seconds": 4.00605254400034,
+       "server_cpu_ms_per_query": 0.22403126378126376
+      }
+     ],
+     "recall": 0.9444,
+     "target": 0.95
+    },
+    {
+     "attained": true,
+     "complete": true,
+     "ef": 32,
+     "loads": [
+      {
+       "concurrency": 1,
+       "connections": 1,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 0.3269,
+       "p95_ms": 0.35945,
+       "p99_ms": 0.3924,
+       "qps": 3037.555563789995,
+       "requests": 12151,
+       "seconds": 4.000256043000263,
+       "server_cpu_ms_per_query": 0.2985440704468768
+      },
+      {
+       "concurrency": 16,
+       "connections": 16,
+       "errors": 0,
+       "mode": "closed",
+       "p50_ms": 1.2003,
+       "p95_ms": 2.22577,
+       "p99_ms": 3.3157339999999995,
+       "qps": 12396.323567358078,
+       "requests": 49667,
+       "seconds": 4.006591125999876,
+       "server_cpu_ms_per_query": 0.29570618317997865
+      }
+     ],
+     "recall": 0.99355,
+     "target": 0.99
+    }
+   ],
+   "tuning_curve": [
+    [
+     16,
+     0.95
+    ],
+    [
+     32,
+     0.9942
+    ],
+    [
+     64,
+     0.9996
+    ],
+    [
+     128,
      0.9998
     ],
     [
-     128,
-     1.0
-    ],
-    [
      256,
      1.0
     ],
     [
      512,
      1.0
+    ],
+    [
+     1024,
+     1.0
     ]
    ]
   },
   {
    "adapter": "aster",
-   "build_cpu_s": 46.030947,
+   "build_cpu_s": 20.6305,
    "cgroup": {
     "cpu_throttled": 0,
-    "cpu_usec": 104465771,
-    "major_faults": 2,
-    "memory_anon": 13438976,
-    "memory_current": 118091776,
-    "memory_file": 99491840,
-    "memory_peak": 403849216
+    "cpu_usec": 90434280,
+    "major_faults": 0,
+    "memory_anon": 8613888,
+    "memory_current": 110985216,
+    "memory_file": 96923648,
+    "memory_peak": 257253376
    },
    "dataset": {
     "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
@@ -1789,192 +1743,19 @@
     "source": "synthetic: 256 Gaussian clusters, unit-normalized",
     "tuning_queries": 500
    },
-   "disk_bytes": 97009664,
+   "disk_bytes": 96935936,
    "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
-   "healthy_s": 0.39600586891174316,
-   "index_wait_s": 12.758128881454468,
+   "healthy_s": 0.20841383934020996,
+   "index_wait_s": 4.88141393661499,
    "ingest_batch": 256,
    "ingest_connections": 4,
-   "ingest_s": 1.10200687503675,
-   "rep": 0,
-   "searchable_s": 13.860135756491218,
-   "segments": 2,
-   "settled_cpu_s": 46.044589,
-   "settled_s": 13.939719676971436,
-   "system": "Aster 1.2.0",
-   "targets": [
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 16,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.3155,
-       "p95_ms": 0.5430400000000002,
-       "p99_ms": 0.8693199999999998,
-       "qps": 2834.1853437059476,
-       "requests": 11337,
-       "seconds": 4.000091252033599,
-       "server_cpu_ms_per_query": 0.4468171473934903
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 2.2638,
-       "p95_ms": 5.586010000000002,
-       "p99_ms": 7.488196,
-       "qps": 6153.840656452137,
-       "requests": 24703,
-       "seconds": 4.014241086028051,
-       "server_cpu_ms_per_query": 0.47829972068169857
-      }
-     ],
-     "recall": 0.9992,
-     "target": 0.9
-    },
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 16,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.317,
-       "p95_ms": 0.5642,
-       "p99_ms": 0.7760399999999994,
-       "qps": 2855.16148857203,
-       "requests": 11421,
-       "seconds": 4.000124001991935,
-       "server_cpu_ms_per_query": 0.4490096313807898
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 2.2962,
-       "p95_ms": 5.874924999999999,
-       "p99_ms": 8.013865,
-       "qps": 6000.780787285976,
-       "requests": 24096,
-       "seconds": 4.015477461041883,
-       "server_cpu_ms_per_query": 0.48801763778220447
-      }
-     ],
-     "recall": 0.9992,
-     "target": 0.95
-    },
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 16,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.3076,
-       "p95_ms": 0.5153900000000001,
-       "p99_ms": 0.8390119999999995,
-       "qps": 2965.2608005747347,
-       "requests": 11862,
-       "seconds": 4.000322668987792,
-       "server_cpu_ms_per_query": 0.43704670375990556
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 2.3346,
-       "p95_ms": 6.115820000000004,
-       "p99_ms": 8.620104000000001,
-       "qps": 5823.766210998761,
-       "requests": 23413,
-       "seconds": 4.020250667992514,
-       "server_cpu_ms_per_query": 0.5014977149446889
-      }
-     ],
-     "recall": 0.9992,
-     "target": 0.99
-    }
-   ],
-   "tuning_curve": [
-    [
-     16,
-     0.9996
-    ],
-    [
-     32,
-     0.9996
-    ],
-    [
-     64,
-     1.0
-    ],
-    [
-     128,
-     1.0
-    ],
-    [
-     256,
-     1.0
-    ],
-    [
-     512,
-     1.0
-    ]
-   ]
-  },
-  {
-   "adapter": "aster",
-   "build_cpu_s": 29.711057,
-   "cgroup": {
-    "cpu_throttled": 0,
-    "cpu_usec": 87331669,
-    "major_faults": 2,
-    "memory_anon": 14114816,
-    "memory_current": 119296000,
-    "memory_file": 99905536,
-    "memory_peak": 408317952
-   },
-   "dataset": {
-    "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
-    "dim": 768,
-    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
-    "gt_sha256": "d3f660877f3bfe52d3092518a4bee1e8e15c723e287bfb3d77e81f7a0dccdde9",
-    "metric": "cosine",
-    "n": 30000,
-    "name": "clustered-768",
-    "queries": 2000,
-    "queries_sha256": "584bb88745975c238703504407649a7f58ac384f945759dd84b4412d34bebbd7",
-    "seed": 42,
-    "source": "synthetic: 256 Gaussian clusters, unit-normalized",
-    "tuning_queries": 500
-   },
-   "disk_bytes": 96878592,
-   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
-   "healthy_s": 0.28719282150268555,
-   "index_wait_s": 7.07818603515625,
-   "ingest_batch": 256,
-   "ingest_connections": 4,
-   "ingest_s": 0.9016205010120757,
+   "ingest_s": 0.49646166699994865,
    "rep": 1,
-   "searchable_s": 7.979806536168326,
+   "searchable_s": 5.377875603614939,
    "segments": 1,
-   "settled_cpu_s": 39.24746,
-   "settled_s": 14.832395315170288,
-   "system": "Aster 1.3.0",
+   "settled_cpu_s": 30.079663,
+   "settled_s": 8.528518438339233,
+   "system": "Aster 1.9.1",
    "targets": [
     {
      "attained": true,
@@ -1986,26 +1767,26 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.2507,
-       "p95_ms": 0.5813,
-       "p99_ms": 1.0486169999999997,
-       "qps": 3217.399119255583,
-       "requests": 12870,
-       "seconds": 4.000125418999232,
-       "server_cpu_ms_per_query": 0.246820979020979
+       "p50_ms": 0.1755,
+       "p95_ms": 0.1947,
+       "p99_ms": 0.20677400000000018,
+       "qps": 5656.515193811547,
+       "requests": 22627,
+       "seconds": 4.000166043000263,
+       "server_cpu_ms_per_query": 0.1464430989525788
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 1.3109,
-       "p95_ms": 3.859025,
-       "p99_ms": 6.872675,
-       "qps": 9425.458988480994,
-       "requests": 37876,
-       "seconds": 4.018478044017684,
-       "server_cpu_ms_per_query": 0.29559874326750446
+       "p50_ms": 0.6724,
+       "p95_ms": 1.4460649999999993,
+       "p99_ms": 1.9408,
+       "qps": 21457.299739091966,
+       "requests": 85948,
+       "seconds": 4.005536626000321,
+       "server_cpu_ms_per_query": 0.1812822636943268
       }
      ],
      "recall": 0.99655,
@@ -2021,26 +1802,26 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.2593,
-       "p95_ms": 0.450165,
-       "p99_ms": 0.6155949999999993,
-       "qps": 3481.9169762698843,
-       "requests": 13928,
-       "seconds": 4.000095377035905,
-       "server_cpu_ms_per_query": 0.23552067777139574
+       "p50_ms": 0.1737,
+       "p95_ms": 0.1916,
+       "p99_ms": 0.2031,
+       "qps": 5718.272041085297,
+       "requests": 22874,
+       "seconds": 4.00015945999985,
+       "server_cpu_ms_per_query": 0.1442874879776165
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 1.2345,
-       "p95_ms": 3.1508100000000008,
-       "p99_ms": 4.55013900000001,
-       "qps": 10969.61073136985,
-       "requests": 44110,
-       "seconds": 4.021108960034326,
-       "server_cpu_ms_per_query": 0.2666179551122195
+       "p50_ms": 0.6715,
+       "p95_ms": 1.4480899999999994,
+       "p99_ms": 1.9287179999999995,
+       "qps": 21520.443518657572,
+       "requests": 86183,
+       "seconds": 4.004703709999376,
+       "server_cpu_ms_per_query": 0.1801263706299386
       }
      ],
      "recall": 0.99655,
@@ -2056,26 +1837,26 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.2529,
-       "p95_ms": 0.4918,
-       "p99_ms": 0.7758380000000019,
-       "qps": 3326.7126535390757,
-       "requests": 13308,
-       "seconds": 4.000345501990523,
-       "server_cpu_ms_per_query": 0.2516836489329726
+       "p50_ms": 0.1737,
+       "p95_ms": 0.19210499999999991,
+       "p99_ms": 0.20386100000000007,
+       "qps": 5709.850648864143,
+       "requests": 22840,
+       "seconds": 4.000104626999928,
+       "server_cpu_ms_per_query": 0.14444439579684765
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 1.5446,
-       "p95_ms": 4.743399999999999,
-       "p99_ms": 11.082650000000008,
-       "qps": 6839.6056594499005,
-       "requests": 27511,
-       "seconds": 4.022307917999569,
-       "server_cpu_ms_per_query": 0.4040636109192686
+       "p50_ms": 0.6691,
+       "p95_ms": 1.4345399999999995,
+       "p99_ms": 1.9292280000000028,
+       "qps": 21607.327797354064,
+       "requests": 86513,
+       "seconds": 4.0038731679997,
+       "server_cpu_ms_per_query": 0.1798071156935952
       }
      ],
      "recall": 0.99655,
@@ -2085,11 +1866,11 @@
    "tuning_curve": [
     [
      16,
-     0.9958
+     0.995
     ],
     [
      32,
-     0.9958
+     0.995
     ],
     [
      64,
@@ -2106,193 +1887,24 @@
     [
      512,
      1.0
-    ]
-   ]
-  },
-  {
-   "adapter": "aster",
-   "build_cpu_s": 37.843015,
-   "cgroup": {
-    "cpu_throttled": 0,
-    "cpu_usec": 96617705,
-    "major_faults": 373,
-    "memory_anon": 16834560,
-    "memory_current": 121327616,
-    "memory_file": 99495936,
-    "memory_peak": 389505024
-   },
-   "dataset": {
-    "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
-    "dim": 768,
-    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
-    "gt_sha256": "d3f660877f3bfe52d3092518a4bee1e8e15c723e287bfb3d77e81f7a0dccdde9",
-    "metric": "cosine",
-    "n": 30000,
-    "name": "clustered-768",
-    "queries": 2000,
-    "queries_sha256": "584bb88745975c238703504407649a7f58ac384f945759dd84b4412d34bebbd7",
-    "seed": 42,
-    "source": "synthetic: 256 Gaussian clusters, unit-normalized",
-    "tuning_queries": 500
-   },
-   "disk_bytes": 97009664,
-   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
-   "healthy_s": 0.4937009811401367,
-   "index_wait_s": 12.03452181816101,
-   "ingest_batch": 256,
-   "ingest_connections": 4,
-   "ingest_s": 1.0207219179719687,
-   "rep": 1,
-   "searchable_s": 13.05524373613298,
-   "segments": 2,
-   "settled_cpu_s": 37.85532,
-   "settled_s": 13.127525806427002,
-   "system": "Aster 1.2.0",
-   "targets": [
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 16,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.37315,
-       "p95_ms": 0.7128949999999998,
-       "p99_ms": 1.4718950000000004,
-       "qps": 2326.887992910504,
-       "requests": 9308,
-       "seconds": 4.00019254401559,
-       "server_cpu_ms_per_query": 0.522277503223034
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 2.3394500000000003,
-       "p95_ms": 6.0490900000000005,
-       "p99_ms": 8.591630000000011,
-       "qps": 5822.419622064632,
-       "requests": 23388,
-       "seconds": 4.01688671001466,
-       "server_cpu_ms_per_query": 0.5036709851205746
-      }
-     ],
-     "recall": 0.9992,
-     "target": 0.9
-    },
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 16,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.32384999999999997,
-       "p95_ms": 0.572155,
-       "p99_ms": 0.7794569999999995,
-       "qps": 2752.2907103278267,
-       "requests": 11010,
-       "seconds": 4.000304167973809,
-       "server_cpu_ms_per_query": 0.4655244323342416
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 2.1282,
-       "p95_ms": 5.388975,
-       "p99_ms": 7.350350999999998,
-       "qps": 6474.31719024829,
-       "requests": 25978,
-       "seconds": 4.012469459965359,
-       "server_cpu_ms_per_query": 0.4645570867657248
-      }
-     ],
-     "recall": 0.9992,
-     "target": 0.95
-    },
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 16,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.3106,
-       "p95_ms": 0.4805,
-       "p99_ms": 0.5930249999999989,
-       "qps": 3036.1666843264456,
-       "requests": 12146,
-       "seconds": 4.000439126975834,
-       "server_cpu_ms_per_query": 0.4240464350403425
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 2.18555,
-       "p95_ms": 5.398324999999998,
-       "p99_ms": 7.231329999999997,
-       "qps": 6369.516970083087,
-       "requests": 25594,
-       "seconds": 4.018201084982138,
-       "server_cpu_ms_per_query": 0.4633592638899742
-      }
-     ],
-     "recall": 0.9992,
-     "target": 0.99
-    }
-   ],
-   "tuning_curve": [
-    [
-     16,
-     0.9996
     ],
     [
-     32,
-     0.9996
-    ],
-    [
-     64,
-     1.0
-    ],
-    [
-     128,
-     1.0
-    ],
-    [
-     256,
-     1.0
-    ],
-    [
-     512,
+     1024,
      1.0
     ]
    ]
   },
   {
    "adapter": "qdrant",
-   "build_cpu_s": 64.033155,
+   "build_cpu_s": 38.079004,
    "cgroup": {
     "cpu_throttled": 0,
-    "cpu_usec": 111295531,
-    "major_faults": 73748,
-    "memory_anon": 82321408,
-    "memory_current": 363405312,
-    "memory_file": 258973696,
-    "memory_peak": 769888256
+    "cpu_usec": 98757438,
+    "major_faults": 73911,
+    "memory_anon": 111337472,
+    "memory_current": 366858240,
+    "memory_file": 180604928,
+    "memory_peak": 739917824
    },
    "dataset": {
     "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
@@ -2308,18 +1920,18 @@
     "source": "synthetic: 256 Gaussian clusters, unit-normalized",
     "tuning_queries": 500
    },
-   "disk_bytes": 145461248,
+   "disk_bytes": 145387520,
    "durability": "wait=true; WAL flushed on Qdrant's default 5 s interval",
-   "healthy_s": 0.30420994758605957,
-   "index_wait_s": 23.613792896270752,
+   "healthy_s": 0.20998191833496094,
+   "index_wait_s": 13.070192098617554,
    "ingest_batch": 256,
    "ingest_connections": 4,
-   "ingest_s": 1.2321210840018466,
-   "rep": 1,
-   "searchable_s": 24.8459139802726,
+   "ingest_s": 0.5944302919997426,
+   "rep": 2,
+   "searchable_s": 13.664622390617296,
    "segments": 2,
-   "settled_cpu_s": 64.046366,
-   "settled_s": 24.912425994873047,
+   "settled_cpu_s": 38.088235,
+   "settled_s": 13.727141380310059,
    "system": "Qdrant 1.16.3",
    "targets": [
     {
@@ -2332,64 +1944,64 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.4074,
-       "p95_ms": 0.6781050000000002,
-       "p99_ms": 0.8838350000000004,
-       "qps": 2228.4372315923233,
-       "requests": 8914,
-       "seconds": 4.000112668029033,
-       "server_cpu_ms_per_query": 0.37433778326228406
+       "p50_ms": 0.2738,
+       "p95_ms": 0.303,
+       "p99_ms": 0.32853400000000005,
+       "qps": 3620.8180520826436,
+       "requests": 14484,
+       "seconds": 4.000201001999812,
+       "server_cpu_ms_per_query": 0.24596720519193593
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 1.9649,
-       "p95_ms": 4.948,
-       "p99_ms": 8.774105000000004,
-       "qps": 6818.818496330475,
-       "requests": 27356,
-       "seconds": 4.011838709993754,
-       "server_cpu_ms_per_query": 0.3429728395964322
+       "p50_ms": 0.9422,
+       "p95_ms": 1.7169699999999999,
+       "p99_ms": 2.5296,
+       "qps": 15811.850446627304,
+       "requests": 63347,
+       "seconds": 4.006298960000095,
+       "server_cpu_ms_per_query": 0.22421596918559678
       }
      ],
-     "recall": 0.94505,
+     "recall": 0.946,
      "target": 0.9
     },
     {
      "attained": true,
      "complete": true,
-     "ef": 32,
+     "ef": 16,
      "loads": [
       {
        "concurrency": 1,
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.4812,
-       "p95_ms": 0.7084600000000001,
-       "p99_ms": 1.126172000000004,
-       "qps": 1932.073939293249,
-       "requests": 7729,
-       "seconds": 4.000364500971045,
-       "server_cpu_ms_per_query": 0.44293453228101953
+       "p50_ms": 0.2764,
+       "p95_ms": 0.3042,
+       "p99_ms": 0.3294530000000001,
+       "qps": 3586.773584020428,
+       "requests": 14348,
+       "seconds": 4.000252501000432,
+       "server_cpu_ms_per_query": 0.247358656258712
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 2.23245,
-       "p95_ms": 5.43003,
-       "p99_ms": 8.293160000000006,
-       "qps": 6089.804443800343,
-       "requests": 24458,
-       "seconds": 4.016220919031184,
-       "server_cpu_ms_per_query": 0.4392818709624663
+       "p50_ms": 0.9445,
+       "p95_ms": 1.7028500000000002,
+       "p99_ms": 2.49305,
+       "qps": 15780.399352852834,
+       "requests": 63251,
+       "seconds": 4.008200210000723,
+       "server_cpu_ms_per_query": 0.22469644748699624
       }
      ],
-     "recall": 0.9943,
+     "recall": 0.946,
      "target": 0.95
     },
     {
@@ -2402,44 +2014,44 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.5331,
-       "p95_ms": 1.2365250000000005,
-       "p99_ms": 2.340922999999995,
-       "qps": 1478.2418764168024,
-       "requests": 5914,
-       "seconds": 4.000698461022694,
-       "server_cpu_ms_per_query": 0.5723990530943524
+       "p50_ms": 0.3263,
+       "p95_ms": 0.359,
+       "p99_ms": 0.4021010000000011,
+       "qps": 3036.753705609263,
+       "requests": 12148,
+       "seconds": 4.000324417999764,
+       "server_cpu_ms_per_query": 0.2981201843924926
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 2.39435,
-       "p95_ms": 5.71245,
-       "p99_ms": 8.810400000000008,
-       "qps": 5686.639125598987,
-       "requests": 22836,
-       "seconds": 4.015728709986433,
-       "server_cpu_ms_per_query": 0.4714521807672097
+       "p50_ms": 1.2077,
+       "p95_ms": 2.20891,
+       "p99_ms": 3.38743599999999,
+       "qps": 12322.829079768922,
+       "requests": 49359,
+       "seconds": 4.005492543999935,
+       "server_cpu_ms_per_query": 0.29735764500901557
       }
      ],
-     "recall": 0.9943,
+     "recall": 0.9937,
      "target": 0.99
     }
    ],
    "tuning_curve": [
     [
      16,
-     0.9472
+     0.9522
     ],
     [
      32,
-     0.9934
+     0.994
     ],
     [
      64,
-     0.9996
+     0.9998
     ],
     [
      128,
@@ -2452,20 +2064,24 @@
     [
      512,
      1.0
+    ],
+    [
+     1024,
+     1.0
     ]
    ]
   },
   {
    "adapter": "aster",
-   "build_cpu_s": 35.283659,
+   "build_cpu_s": 20.667669,
    "cgroup": {
     "cpu_throttled": 0,
-    "cpu_usec": 93602951,
-    "major_faults": 3,
-    "memory_anon": 10162176,
-    "memory_current": 112492544,
-    "memory_file": 97914880,
-    "memory_peak": 400859136
+    "cpu_usec": 90597499,
+    "major_faults": 0,
+    "memory_anon": 6504448,
+    "memory_current": 109088768,
+    "memory_file": 96919552,
+    "memory_peak": 264671232
    },
    "dataset": {
     "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
@@ -2481,192 +2097,19 @@
     "source": "synthetic: 256 Gaussian clusters, unit-normalized",
     "tuning_queries": 500
    },
-   "disk_bytes": 97013760,
+   "disk_bytes": 96931840,
    "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
-   "healthy_s": 0.3097991943359375,
-   "index_wait_s": 9.219062089920044,
+   "healthy_s": 0.24568915367126465,
+   "index_wait_s": 4.923697233200073,
    "ingest_batch": 256,
    "ingest_connections": 4,
-   "ingest_s": 0.9280092499684542,
+   "ingest_s": 0.4801465410000674,
    "rep": 2,
-   "searchable_s": 10.147071339888498,
-   "segments": 2,
-   "settled_cpu_s": 35.296819,
-   "settled_s": 10.239915370941162,
-   "system": "Aster 1.2.0",
-   "targets": [
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 16,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.3078,
-       "p95_ms": 0.47395,
-       "p99_ms": 0.5776400000000005,
-       "qps": 3072.4672032170824,
-       "requests": 12291,
-       "seconds": 4.0003681689850055,
-       "server_cpu_ms_per_query": 0.4211850134244569
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 2.219,
-       "p95_ms": 5.605449999999999,
-       "p99_ms": 7.559949999999999,
-       "qps": 6238.780349840213,
-       "requests": 25071,
-       "seconds": 4.01857391896192,
-       "server_cpu_ms_per_query": 0.47194451757010086
-      }
-     ],
-     "recall": 0.99895,
-     "target": 0.9
-    },
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 16,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.30475,
-       "p95_ms": 0.45887000000000006,
-       "p99_ms": 0.6025029999999991,
-       "qps": 3098.255364862022,
-       "requests": 12394,
-       "seconds": 4.000315835990477,
-       "server_cpu_ms_per_query": 0.414968452477005
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 2.09445,
-       "p95_ms": 5.213330000000001,
-       "p99_ms": 7.036928999999994,
-       "qps": 6614.268184131903,
-       "requests": 26532,
-       "seconds": 4.011328126012813,
-       "server_cpu_ms_per_query": 0.44656919945725915
-      }
-     ],
-     "recall": 0.99895,
-     "target": 0.95
-    },
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 16,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.3052,
-       "p95_ms": 0.4726950000000001,
-       "p99_ms": 0.6228040000000008,
-       "qps": 3095.264242215028,
-       "requests": 12382,
-       "seconds": 4.000304669025354,
-       "server_cpu_ms_per_query": 0.41336254240025844
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 2.109,
-       "p95_ms": 5.24286,
-       "p99_ms": 7.104823999999999,
-       "qps": 6586.000101706816,
-       "requests": 26435,
-       "seconds": 4.01381712598959,
-       "server_cpu_ms_per_query": 0.44820068091545295
-      }
-     ],
-     "recall": 0.99895,
-     "target": 0.99
-    }
-   ],
-   "tuning_curve": [
-    [
-     16,
-     0.9988
-    ],
-    [
-     32,
-     0.9988
-    ],
-    [
-     64,
-     1.0
-    ],
-    [
-     128,
-     1.0
-    ],
-    [
-     256,
-     1.0
-    ],
-    [
-     512,
-     1.0
-    ]
-   ]
-  },
-  {
-   "adapter": "aster",
-   "build_cpu_s": 28.018691,
-   "cgroup": {
-    "cpu_throttled": 0,
-    "cpu_usec": 89431436,
-    "major_faults": 19,
-    "memory_anon": 13438976,
-    "memory_current": 117538816,
-    "memory_file": 99196928,
-    "memory_peak": 357675008
-   },
-   "dataset": {
-    "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
-    "dim": 768,
-    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
-    "gt_sha256": "d3f660877f3bfe52d3092518a4bee1e8e15c723e287bfb3d77e81f7a0dccdde9",
-    "metric": "cosine",
-    "n": 30000,
-    "name": "clustered-768",
-    "queries": 2000,
-    "queries_sha256": "584bb88745975c238703504407649a7f58ac384f945759dd84b4412d34bebbd7",
-    "seed": 42,
-    "source": "synthetic: 256 Gaussian clusters, unit-normalized",
-    "tuning_queries": 500
-   },
-   "disk_bytes": 96870400,
-   "durability": "WAL group-synced every few ms (wal_sync=every_ms)",
-   "healthy_s": 0.3591041564941406,
-   "index_wait_s": 7.266397953033447,
-   "ingest_batch": 256,
-   "ingest_connections": 4,
-   "ingest_s": 1.1121207079850137,
-   "rep": 2,
-   "searchable_s": 8.378518661018461,
+   "searchable_s": 5.403843774200141,
    "segments": 1,
-   "settled_cpu_s": 36.588506,
-   "settled_s": 14.407840728759766,
-   "system": "Aster 1.3.0",
+   "settled_cpu_s": 30.123914,
+   "settled_s": 8.293123722076416,
+   "system": "Aster 1.9.1",
    "targets": [
     {
      "attained": true,
@@ -2678,29 +2121,29 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.2243,
-       "p95_ms": 0.3412799999999999,
-       "p99_ms": 0.4701779999999999,
-       "qps": 4180.633157531341,
-       "requests": 16723,
-       "seconds": 4.000111794041004,
-       "server_cpu_ms_per_query": 0.19806607666088621
+       "p50_ms": 0.1765,
+       "p95_ms": 0.1998,
+       "p99_ms": 0.221,
+       "qps": 5607.049954474484,
+       "requests": 22429,
+       "seconds": 4.000142710000546,
+       "server_cpu_ms_per_query": 0.14938097998127423
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 1.1726,
-       "p95_ms": 2.8969199999999997,
-       "p99_ms": 4.070796000000002,
-       "qps": 11708.304967784068,
-       "requests": 46979,
-       "seconds": 4.0124510020250455,
-       "server_cpu_ms_per_query": 0.2521672236531216
+       "p50_ms": 0.6749,
+       "p95_ms": 1.4372,
+       "p99_ms": 1.9103,
+       "qps": 21502.275096216195,
+       "requests": 86140,
+       "seconds": 4.006087710000429,
+       "server_cpu_ms_per_query": 0.180806721615974
       }
      ],
-     "recall": 0.99665,
+     "recall": 0.9964,
      "target": 0.9
     },
     {
@@ -2713,29 +2156,29 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.2244,
-       "p95_ms": 0.3394799999999999,
-       "p99_ms": 0.4700319999999996,
-       "qps": 4187.861661664859,
-       "requests": 16753,
-       "seconds": 4.000370918016415,
-       "server_cpu_ms_per_query": 0.19684826598221214
+       "p50_ms": 0.1734,
+       "p95_ms": 0.1914,
+       "p99_ms": 0.2025,
+       "qps": 5726.104339356708,
+       "requests": 22905,
+       "seconds": 4.000101752000774,
+       "server_cpu_ms_per_query": 0.14398768827766864
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 1.0568,
-       "p95_ms": 2.509495,
-       "p99_ms": 3.4849259999999953,
-       "qps": 13214.362048183035,
-       "requests": 53042,
-       "seconds": 4.013966002035886,
-       "server_cpu_ms_per_query": 0.28890087100788053
+       "p50_ms": 0.67735,
+       "p95_ms": 1.4447,
+       "p99_ms": 1.9105380000000005,
+       "qps": 21457.034301001077,
+       "requests": 85932,
+       "seconds": 4.004840501000217,
+       "server_cpu_ms_per_query": 0.18134111855886048
       }
      ],
-     "recall": 0.99665,
+     "recall": 0.9964,
      "target": 0.95
     },
     {
@@ -2748,44 +2191,44 @@
        "connections": 1,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 0.2326,
-       "p95_ms": 0.3511300000000001,
-       "p99_ms": 0.4727,
-       "qps": 4039.526940349986,
-       "requests": 16159,
-       "seconds": 4.000220877001993,
-       "server_cpu_ms_per_query": 0.2051456154465004
+       "p50_ms": 0.1737,
+       "p95_ms": 0.1932,
+       "p99_ms": 0.2055,
+       "qps": 5715.897586833768,
+       "requests": 22864,
+       "seconds": 4.000071669000135,
+       "server_cpu_ms_per_query": 0.14477453638908327
       },
       {
        "concurrency": 16,
        "connections": 16,
        "errors": 0,
        "mode": "closed",
-       "p50_ms": 1.23035,
-       "p95_ms": 3.1044699999999996,
-       "p99_ms": 4.417717,
-       "qps": 11056.734765155932,
-       "requests": 44384,
-       "seconds": 4.014205001993105,
-       "server_cpu_ms_per_query": 0.2654244772891132
+       "p50_ms": 0.6809,
+       "p95_ms": 1.467,
+       "p99_ms": 1.9384119999999996,
+       "qps": 21262.82643032386,
+       "requests": 85173,
+       "seconds": 4.005723334999857,
+       "server_cpu_ms_per_query": 0.1829566529299191
       }
      ],
-     "recall": 0.99665,
+     "recall": 0.9964,
      "target": 0.99
     }
    ],
    "tuning_curve": [
     [
      16,
-     0.9964
+     0.9952
     ],
     [
      32,
-     0.9964
+     0.9952
     ],
     [
      64,
-     0.9998
+     0.9992
     ],
     [
      128,
@@ -2798,183 +2241,14 @@
     [
      512,
      1.0
-    ]
-   ]
-  },
-  {
-   "adapter": "qdrant",
-   "build_cpu_s": 60.357061,
-   "cgroup": {
-    "cpu_throttled": 0,
-    "cpu_usec": 106876292,
-    "major_faults": 73749,
-    "memory_anon": 43315200,
-    "memory_current": 310067200,
-    "memory_file": 256237568,
-    "memory_peak": 706351104
-   },
-   "dataset": {
-    "base_sha256": "298584787d85d65b72c089d5dcfce03cbd02cb70894448e653de12193c26bb12",
-    "dim": 768,
-    "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
-    "gt_sha256": "d3f660877f3bfe52d3092518a4bee1e8e15c723e287bfb3d77e81f7a0dccdde9",
-    "metric": "cosine",
-    "n": 30000,
-    "name": "clustered-768",
-    "queries": 2000,
-    "queries_sha256": "584bb88745975c238703504407649a7f58ac384f945759dd84b4412d34bebbd7",
-    "seed": 42,
-    "source": "synthetic: 256 Gaussian clusters, unit-normalized",
-    "tuning_queries": 500
-   },
-   "disk_bytes": 145399808,
-   "durability": "wait=true; WAL flushed on Qdrant's default 5 s interval",
-   "healthy_s": 0.31824207305908203,
-   "index_wait_s": 21.555309057235718,
-   "ingest_batch": 256,
-   "ingest_connections": 4,
-   "ingest_s": 1.0805897919926792,
-   "rep": 2,
-   "searchable_s": 22.635898849228397,
-   "segments": 2,
-   "settled_cpu_s": 60.369441,
-   "settled_s": 22.714792013168335,
-   "system": "Qdrant 1.16.3",
-   "targets": [
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 16,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.4288,
-       "p95_ms": 0.8258799999999995,
-       "p99_ms": 1.3892980000000004,
-       "qps": 2015.645374419966,
-       "requests": 8063,
-       "seconds": 4.000207626959309,
-       "server_cpu_ms_per_query": 0.422265533920377
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 2.3169,
-       "p95_ms": 6.26046,
-       "p99_ms": 10.602209999999992,
-       "qps": 5617.933584445395,
-       "requests": 22655,
-       "seconds": 4.032621543039568,
-       "server_cpu_ms_per_query": 0.45105623482674906
-      }
-     ],
-     "recall": 0.9447,
-     "target": 0.9
-    },
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 32,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.82625,
-       "p95_ms": 1.21675,
-       "p99_ms": 2.0184850000000067,
-       "qps": 1141.3040161304193,
-       "requests": 4566,
-       "seconds": 4.00068687699968,
-       "server_cpu_ms_per_query": 0.7735135786246167
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 3.5091,
-       "p95_ms": 8.836909999999998,
-       "p99_ms": 14.509788000000004,
-       "qps": 3746.355733253825,
-       "requests": 15058,
-       "seconds": 4.019372711016331,
-       "server_cpu_ms_per_query": 0.6750567804489307
-      }
-     ],
-     "recall": 0.99425,
-     "target": 0.95
-    },
-    {
-     "attained": true,
-     "complete": true,
-     "ef": 32,
-     "loads": [
-      {
-       "concurrency": 1,
-       "connections": 1,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 0.8701,
-       "p95_ms": 1.50435,
-       "p99_ms": 2.4164400000000037,
-       "qps": 1048.7757035825073,
-       "requests": 4196,
-       "seconds": 4.000855460006278,
-       "server_cpu_ms_per_query": 0.8326746901811248
-      },
-      {
-       "concurrency": 16,
-       "connections": 16,
-       "errors": 0,
-       "mode": "closed",
-       "p50_ms": 4.65295,
-       "p95_ms": 18.907979999999974,
-       "p99_ms": 33.27691899999999,
-       "qps": 2391.4228450501696,
-       "requests": 9620,
-       "seconds": 4.022709752025548,
-       "server_cpu_ms_per_query": 0.7877387733887733
-      }
-     ],
-     "recall": 0.99425,
-     "target": 0.99
-    }
-   ],
-   "tuning_curve": [
-    [
-     16,
-     0.9468
     ],
     [
-     32,
-     0.9922
-    ],
-    [
-     64,
-     0.9998
-    ],
-    [
-     128,
-     1.0
-    ],
-    [
-     256,
-     1.0
-    ],
-    [
-     512,
+     1024,
      1.0
     ]
    ]
   }
  ],
- "run_id": "service-1.3.0",
+ "run_id": "service-20261229T215744Z",
  "schema": 1
 }

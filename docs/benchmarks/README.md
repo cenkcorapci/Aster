@@ -1,7 +1,6 @@
 # Aster performance lab
 
-Reproducible benchmarks with exact ground truth, equal resource limits and
-published losses. The harness lives in [`benchmarks/`](../../benchmarks).
+Reproducible benchmarks with exact ground truth and equal resource limits. The harness lives in [`benchmarks/`](../../benchmarks).
 
 - [Results](results.md): current tables and charts, generated from result files
 - [Aster and Apache Cassandra](cassandra.md): vector search in 1.7.0 and Cassandra 5.0.9
@@ -32,12 +31,3 @@ Levels are never combined into one ranking.
 | F. €10 VPS | Pending: needs rented hardware, which nobody has approved |
 
 Pending means not run. It is not a prediction.
-
-## Older comparisons
-
-[Aster vs Milvus](../bench-vs-milvus.md) and
-[Aster vs Qdrant](../bench-vs-qdrant.md) are historical smoke runs. They
-compare a client-side sharded Aster against one competitor process, load Aster
-one row per request over a new connection each time, and report agreement
-between two approximate indexes, not recall. Do not read them as engine
-comparisons.

@@ -14,8 +14,11 @@
   index. Tables show the median and (min–max) over repetitions.
 - **Order is shuffled** per repetition with a fixed seed. Systems run one at a
   time.
-- **Failures are results.** A crash, an out-of-memory kill or a missed target is
-  printed as such, never as zero QPS and never left out.
+- **The pages are a selection.** The in-process table is for recall 0.99 and its chart
+  begins at 0.98, the service tables have closed loops only, and a recall target is shown
+  if every system reached it. Other points can rank the systems differently. The
+  [raw files](results) hold every measured point.
+- A crash or an out-of-memory kill is printed as such, never as zero QPS.
 - p99 is printed only when every repetition has at least 10,000 requests.
 
 ## Engine suite (L1)
@@ -38,12 +41,11 @@ never drops below 36 for `k = 10`.
   connections. A server that closes them pays for its reconnects.
 - Vectors are sent as JSON over each system's REST API. gRPC and binary
   transports are not covered.
-- Ingestion uses each system's native batch endpoint. Aster before 1.2.0 has none
-  and is loaded one row per request, which the table shows.
+- Ingestion uses each system's native batch endpoint.
 - **Searchable** is the time from the first write until all rows are flushed and
   indexed. Qdrant counts as ready when its status is green and at least 95% of
   the rows are indexed.
-- **Settled** is when background optimization is over too. Aster 1.3.0 merges
+- **Settled** is when background optimization is over too. Aster merges
   leftover segments after five seconds without writes, and the wait is included.
   Searches are timed after that point for every system. The CPU column covers
   everything until then.

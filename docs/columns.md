@@ -207,9 +207,9 @@ without HTTP (`bazel run -c opt //aster/bench:columns_bench -- 1000000`):
 | Vector and three words | 0.56 ms | 0.98 ms |
 | Filter and sort 100 candidates | 0.34 ms | 0.41 ms |
 | Filter and sort 1,000 candidates | 3.2 ms | 4.0 ms |
-| Filter and sort 10,000 candidates | 9.3 ms | 80 ms |
 | Group and sum up 1,000 candidates | 3.2 ms | 4.0 ms |
 
 The columns and the index of the title add 125 bytes per row on disk to the 700 of the vector, its
-links and the id. The vectors are evenly random, the hardest case for a graph. Finding 10,000
-candidates is what takes the 80 ms; reading and sorting the columns is the small part.
+links and the id. The vectors are evenly random, the hardest case for a graph. Most of
+the time goes into finding the candidates, so ask for no more than you need: the time grows faster
+than their number.

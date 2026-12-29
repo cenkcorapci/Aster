@@ -23,14 +23,9 @@
   ],
   "systems": [
     {
-      "name": "Aster 1.2.0",
+      "name": "Aster 1.9.1",
       "adapter": "aster",
-      "image": "ghcr.io/cenkcorapci/aster:1.2.0"
-    },
-    {
-      "name": "Aster 1.3.0",
-      "adapter": "aster",
-      "image": "aster:local"
+      "image": "ghcr.io/cenkcorapci/aster:1.9.1"
     },
     {
       "name": "Qdrant 1.16.3",
@@ -54,7 +49,8 @@
       64,
       128,
       256,
-      512
+      512,
+      1024
     ],
     "recall_targets": [
       0.9,

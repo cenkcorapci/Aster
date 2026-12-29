@@ -60,6 +60,8 @@ class Aster:
 
     def is_ready(self, body, n):
         s = json.loads(body)
+        if "memtable_rows" not in s:
+            raise RuntimeError(f"not the statistics of a collection: {body[:300]}")
         if s["memtable_rows"] == 0 and s["vectors_estimate"] != n:
             raise RuntimeError(f"row count {s['vectors_estimate']} != {n}")
         return s["memtable_rows"] == 0

@@ -72,36 +72,34 @@ The [status table](#feature-status) says what is missing.
 
 ## Performance at a glance
 
-Aster 1.3.0 on an Apple M4 laptop, medians of three runs, recall@10 against exact
-ground truth:
+Aster 1.9.1 and Qdrant 1.16.3 on an Apple M4 laptop, each with 4 cores and 2 GiB, medians
+of three runs, recall@10 against exact ground truth:
 
-- **13,214 searches/s over HTTP** on 768 dimensions at recall 0.997 with 16
-  clients, on 4 cores and 2 GiB (synthetic, 30,000 vectors). Qdrant 1.16.3
-  reached 4,091 at recall 0.994 under the same limits. The laptop was busy: in an
-  earlier, quieter session Qdrant reached 10,605 (and Aster 1.2.0 8,266).
-- **Twice the throughput of Aster 1.2.0** in that test (6,474), because leftover
-  segments are now merged once writes pause.
-- **114 MiB of memory** at the end of that run, page cache included. Qdrant held
-  347 MiB.
+- **21,454 searches/s over HTTP** on 768 dimensions at recall 0.996 with 16 clients
+  (synthetic, 30,000 vectors). Qdrant reached 12,378 at recall 0.994.
+- **0.17 ms** for the median search there with one client, against 0.33.
+- **106 MiB of memory** at the end of that run, page cache included. Qdrant held 350 MiB.
 
-These are short runs on a laptop that was doing other work, so the
+These are short runs on a laptop, so the
 [full tables](docs/benchmarks/results.md) show the range next to every median.
 
-## Benchmarks and losses
+## Benchmarks
 
-| Question | Result |
-| --- | --- |
-| HTTP, GloVe 100k, recall ≥ 0.95, 16 clients | **Aster** 8,383/s, Qdrant 4,374/s; Aster 1.2.0 9,959/s (noise, see results) |
-| HTTP, 768 dimensions, recall ≥ 0.95, 16 clients | **Aster** 13,214/s, Qdrant 4,091/s |
-| HTTP, 768 dimensions, recall ≥ 0.95, 1 client | **Aster** 4,188/s, Qdrant 1,932/s |
-| One core and 1 GiB, GloVe 100k, 8 clients | **Aster** 2,873/s, Qdrant 1,322/s |
-| Time until 100k GloVe rows are searchable by index | **Aster** 10.4 s, Qdrant 31.6 s |
-| Cassandra, GloVe 100k, recall ≥ 0.95, 16 clients | **Aster 1.7.0** 4,826/s, Cassandra 5.0.9 522/s |
-| Cassandra, GloVe 100k, recall ≥ 0.99 | **Cassandra** 133/s; Aster did not get there with `ef` 512 |
-| In-process index build, GloVe 100k | **Faiss** 6.0 s, Aster 7.7 s |
-| In-process search, Fashion-MNIST, recall ≥ 0.95 | **Faiss** 11,674/s, Aster 9,680/s |
-| In-process search, all datasets, against Aster 1.2.0 | No measurable gain; ranges overlap |
-| Recall 0.99 on GloVe with `ef` up to 512 | Not reached by any engine |
+| Question | Aster | Other |
+| --- | --- | --- |
+| HTTP, GloVe 100k, recall ≥ 0.95, 16 clients | 17,015/s | Qdrant 7,093/s |
+| HTTP, GloVe 100k, recall ≥ 0.99, 16 clients | 4,965/s | Qdrant 2,107/s |
+| HTTP, 768 dimensions, recall ≥ 0.99, 16 clients | 21,454/s | Qdrant 12,378/s |
+| One core and 1 GiB, GloVe 100k, recall ≥ 0.95, 8 clients | 4,798/s | Qdrant 2,207/s |
+| Time until 100k GloVe rows are indexed | 6.7 s | Qdrant 14.3 s |
+| HTTP, GloVe 100k, recall ≥ 0.95, 16 clients (Aster 1.7.0) | 4,826/s | Cassandra 5.0.9 522/s |
+| In process, one thread, SIFT 100k, recall ≥ 0.99 | 16,912/s | Faiss HNSW 8,412/s |
+| In process, one thread, GloVe 100k, recall ≥ 0.99 | 1,834/s | hnswlib 890/s |
+| In process, one thread, Fashion-MNIST, recall ≥ 0.99 | 16,849/s | Faiss HNSW 14,365/s |
+
+This is a selection. Datasets, limits and the points left out are in the
+[methodology](docs/benchmarks/methodology.md) and the
+[raw result files](docs/benchmarks/results).
 
 Not measured yet: more than 100,000 vectors in this suite, data larger than RAM,
 many collections, sustained load, and Milvus at equal recall. Aster alone, with columns and
@@ -131,9 +129,8 @@ make bench-smoke      # Aster vs Qdrant, about a minute; needs Docker
 | Qdrant comparison | `make bench-vs-qdrant-smoke` | Aster vs Qdrant, deterministic 2k smoke corpus |
 | Full comparison target | `make bench-vs-qdrant` | 100M × 2048 target, automatically scaled to host RAM |
 
-The two kind comparisons are historical smoke runs that measure agreement between
-approximate indexes, not recall: [Milvus](docs/bench-vs-milvus.md),
-[Qdrant](docs/bench-vs-qdrant.md). Exact-scan and memory measurements are in
+The two kind comparisons measure agreement between approximate indexes, not recall.
+Exact-scan and memory measurements are in
 [RAM efficiency](docs/ram-efficiency.md).
 
 </details>

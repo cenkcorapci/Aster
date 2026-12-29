@@ -90,15 +90,24 @@ class Client:
         sh("docker", "rm", "-f", self.name, check=False)
 
     def load(self, server, requests, **spec):
+        # Every call has files of its own. Docker Desktop can show a container
+        # the old content of a file that was written again under the same name.
+        self.calls = getattr(self, "calls", 0) + 1
+        adhoc, name = self.work / f"adhoc-{self.calls}.bin", f"spec-{self.calls}.json"
         if not isinstance(requests, str):
-            services.write_requests(self.work / "adhoc.bin", requests)
-            requests = "adhoc.bin"
+            services.write_requests(adhoc, requests)
+            requests = adhoc.name
         spec = {"protocol": getattr(server.adapter, "protocol", "http"),
                 "host": server.name, "port": server.adapter.port,
                 "requests": f"/work/{requests}", "concurrency": 1, **spec}
-        (self.work / "spec.json").write_text(json.dumps(spec))
-        sh("docker", "exec", self.name, "python", "/work/loadgen.py", "/work/spec.json")
-        return json.loads((self.work / "spec.json.out").read_text())
+        path, out = self.work / name, self.work / f"{name}.out"
+        path.write_text(json.dumps(spec))
+        try:
+            sh("docker", "exec", self.name, "python", "/work/loadgen.py", f"/work/{name}")
+            return json.loads(out.read_text())
+        finally:
+            for f in (adhoc, path, out):
+                f.unlink(missing_ok=True)
 
     def call(self, server, request):
         r = self.load(server, [request], mode="once", capture=True)
@@ -133,6 +142,8 @@ def run_one(system, ds, profile, cfg, client, network, raw_path):
     k = cfg["top_k"]
     a = services.make(system["adapter"])
     res = {"adapter": system["adapter"], "durability": a.durability}
+    # Names are never used twice, for the reason given in Client.load.
+    ingest, queries = f"ingest-{uuid.uuid4().hex[:8]}.bin", ""
     with Server(system, profile, network) as srv:
         try:
             res["healthy_s"] = client.wait_healthy(srv)
@@ -140,14 +151,15 @@ def run_one(system, ds, profile, cfg, client, network, raw_path):
                 client.call(srv, r)
 
             reqs, res["ingest_batch"] = a.ingest(ds.base, cfg["ingest"]["batch"])
-            services.write_requests(client.work / "ingest.bin", reqs)
+            services.write_requests(client.work / ingest, reqs)
             del reqs
             c0 = srv.cgroup()
-            ing = client.load(srv, "ingest.bin", mode="once",
+            ing = client.load(srv, ingest, mode="once",
                               concurrency=cfg["ingest"]["concurrency"])
             if ing["errors"]:
                 raise RuntimeError(f"ingest: {ing['errors']} failed requests, "
                                    f"first: {ing['first_error']}")
+            (client.work / ingest).unlink()
             res["ingest_s"] = ing["seconds"]
             res["ingest_connections"] = ing["connections"]
             t0 = time.time()
@@ -196,19 +208,20 @@ def run_one(system, ds, profile, cfg, client, network, raw_path):
                 if ef is None:
                     res["targets"].append({"target": target, "attained": False})
                     continue
-                services.write_requests(client.work / "q.bin",
+                queries = f"queries-{uuid.uuid4().hex[:8]}.bin"
+                services.write_requests(client.work / queries,
                                         [a.search(q, k, ef) for q in ds.queries])
-                r = client.load(srv, "q.bin", mode="once", capture=True, concurrency=4)
+                r = client.load(srv, queries, mode="once", capture=True, concurrency=4)
                 found = [a.ids(b) for b in r["bodies"]]
                 point = {"target": target, "attained": True, "ef": ef,
                          "recall": recall(found, ds.gt, k),
                          "complete": all(len(f) == k for f in found), "loads": []}
                 if cfg.get("warmup_s"):  # a JVM needs a while to compile
-                    client.load(srv, "q.bin", mode="closed", concurrency=16,
+                    client.load(srv, queries, mode="closed", concurrency=16,
                                 seconds=cfg["warmup_s"])
                 for load in cfg["loads"]:
                     before = srv.cgroup()["cpu_usec"]
-                    m = client.load(srv, "q.bin", **load)
+                    m = client.load(srv, queries, **load)
                     s = summarize(m, srv.cgroup()["cpu_usec"] - before)
                     point["loads"].append({**load, **s})
                     raw[f"{target}/{json.dumps(load, sort_keys=True)}"] = m["latencies_ms"]

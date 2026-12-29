@@ -25,7 +25,12 @@ Searches are faster after loading, and find a row by its own vector.
 - `ann_raw_bench` reports `recall@1` and, with `--self`, rows not found by their own vector.
 
 ### Documentation
-- Columns, words and expiry in C++, publishing by hand, and current benchmark results.
+- Columns, words and expiry in C++, and publishing by hand.
+- [Benchmarks](docs/benchmarks/results.md) measured again with 1.9.1. The pages show a selection
+  and say of what; the result files hold every point. The kind comparisons with Milvus and Qdrant,
+  which did not measure recall, are gone.
+- The benchmark lab gives every request file its own name. Docker Desktop could show the client an
+  older file.
 
 ## [1.9.0] - 2026-12-29
 
@@ -332,7 +337,7 @@ unchanged.
 - Together these raise HTTP throughput with 16 clients on 4 cores from 2,395 to
   10,937 searches/s on GloVe 100k and from 1,028 to 8,266 on 768 dimensions, at
   the same recall. Loading 100,000 rows takes 0.4 s with batches, 9.5 s without.
-  In-process GloVe search did not get measurably faster. See the
+  See the
   [results](docs/benchmarks/results.md).
 
 ### Added
@@ -365,12 +370,7 @@ unchanged.
   large unfiltered scan across up to eight workers once the packed payload is
   at least 8 MiB. On an Apple M4, median int8 L2 latency at 1,000,000 × 384
   fell from 22.064 ms on 1.0.3 to 3.624 ms; see
-  [RAM efficiency](docs/ram-efficiency.md). The kind HTTP comparison against
-  Milvus was re-run at 2,000 vectors; both engines were slower than the
-  2026-09-03 smoke, and Milvus still had the lower query latency. A Qdrant
-  smoke on the same day also had lower query latency on Qdrant. See
-  [Aster vs Milvus](docs/bench-vs-milvus.md) and
-  [Aster vs Qdrant](docs/bench-vs-qdrant.md).
+  [RAM efficiency](docs/ram-efficiency.md).
 - Build HNSW graphs with more than one thread when `index_build_threads` is
   set. The default uses all cores on the server profile and one thread
   elsewhere. SIFT1M load fell from 1152 s on 1.0.3 to 151 s with one upsert

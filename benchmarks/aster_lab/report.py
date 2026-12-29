@@ -88,15 +88,18 @@ def service_tables(run):
                   "| p95 (ms) | p99 (ms) | Server CPU ms/query | QPS/core | Errors |",
                   "| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
         for ti, target in enumerate(m["config"]["recall_targets"]):
+            # Systems are compared at equal recall, so all have to reach it.
+            if not all(r["targets"][ti]["attained"] for reps in systems.values()
+                       for r in reps if "failure" not in r):
+                continue
             for li, load in enumerate(m["config"]["loads"]):
+                if load["mode"] != "closed":  # in the result file only
+                    continue
                 for name, reps in systems.items():
                     pts = [r["targets"][ti] for r in reps if "failure" not in r]
                     head = f"| {target:.2f} | {load_name(load)} | {name} |"
                     if not pts:
                         lines.append(f"{head} – | failed |" + " – |" * 7)
-                        continue
-                    if not all(p["attained"] for p in pts):
-                        lines.append(f"{head} – | not reached |" + " – |" * 7)
                         continue
                     ld = [p["loads"][li] for p in pts]
                     get = lambda k: [x[k] for x in ld]
@@ -171,9 +174,13 @@ def _save(fig, path):
     fig.savefig(path, format="svg", metadata={"Date": None}, facecolor="white")
 
 
+CHART_MIN_RECALL = 0.98
+
+
 def pareto_chart(run, path):
     data = grouped(run)
-    fig, axes = _figure(len(data), "In-process search, one thread: recall against throughput")
+    fig, axes = _figure(len(data), "In-process search, one thread, "
+                        f"recall@10 ≥ {CHART_MIN_RECALL}")
     for ax, systems in zip(axes, data.values()):
         for i, (name, reps) in enumerate(systems.items()):
             by_ef = defaultdict(list)
@@ -184,6 +191,9 @@ def pareto_chart(run, path):
                 continue
             med = [(spread([p["recall"] for p in v])["median"],
                     spread([p["qps"] for p in v])["median"]) for _, v in sorted(by_ef.items())]
+            med = [x for x in med if x[0] >= CHART_MIN_RECALL]
+            if not med:
+                continue
             ax.plot(*zip(*med), color=COLORS[i], lw=2, marker="osD^v"[i], ms=5, label=name)
         ax.set_yscale("log")
         ax.set_title(_dataset_title(systems), loc="left", fontsize=9)

@@ -5,8 +5,7 @@ a shared workload. Aster runs **multi-shard** with MinIO synchronization;
 Milvus runs **standalone** (rocksmq) with external MinIO, and Qdrant runs as
 one container in the same kind cluster.
 
-Measured laptop numbers: [docs/bench-vs-milvus.md](../../docs/bench-vs-milvus.md).
-Qdrant methodology and commands: [docs/bench-vs-qdrant.md](../../docs/bench-vs-qdrant.md).
+Comparisons at equal recall are in the [performance lab](../../docs/benchmarks/README.md).
 
 ## What is compared
 
@@ -44,28 +43,6 @@ make bench-vs-milvus FORCE_NODES=1 COMPARE_NODES=8
 
 make bench-vs-milvus COMPARE_NODES=4 QUERIES=20 TARGET_VECTORS=100000000
 ```
-
-## Measured (Apple M4, 32 GiB)
-
-| Profile | Date | Vectors | Shards | Aster p50 | Milvus p50 | Jaccard@10 | Recall@10 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Smoke | 2026-12-22 | 2 000 | 2 | 40.8 ms | 10.0 ms | 0.91 | 0.95 |
-| Smoke | 2026-09-03 | 2 000 | 2 | 17.8 ms | 4.5 ms | 0.91 | 0.95 |
-| Laptop full | 2026-09-03 | 40 000 | 4 | 41.5 ms | 4.6 ms | 0.20 | 0.32 |
-
-Milvus wins query latency on this topology (single process vs HTTP
-scatter-gather). The December smoke was slower for both engines than the
-September smoke; agreement at 2k matched. The 40 000-vector profile was
-not re-run. Agreement is high at 2k and lower at 40k — both sides are
-ANN; treat recall as comparative, not a hard gate. Details and load timings:
-[docs/bench-vs-milvus.md](../../docs/bench-vs-milvus.md).
-
-A Qdrant smoke on 2026-12-22, 2 000 × 2048 and 2 Aster shards, measured
-Aster search p50 73.2 ms and Qdrant search p50 33.7 ms, with mean
-Jaccard@10 0.96 and mean Qdrant recall@10 versus Aster 0.98. That run
-reused the existing kind cluster because a new `aster-vs-qdrant` cluster
-filled the Docker disk. Details:
-[docs/bench-vs-qdrant.md](../../docs/bench-vs-qdrant.md).
 
 ## Methodology (accuracy)
 

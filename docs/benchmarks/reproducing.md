@@ -20,17 +20,17 @@ samples, `run.log`, `report.md` and `chart.svg`. An existing run id is an error,
 so old data is never mixed in. Containers, volumes and networks are labelled
 `aster-lab` and removed afterwards; nothing else is touched.
 
-## The 1.2.0 baselines
+## The versions measured
 
-The service baseline is the published image `ghcr.io/cenkcorapci/aster:1.2.0`.
-The engine baseline is built from the tag:
+The service suite uses the published image, `ghcr.io/cenkcorapci/aster:1.9.1`. The engine
+suite needs the benchmark program, built from the tag:
 
 ```bash
-git worktree add ../aster-1.2.0 v1.2.0
-(cd ../aster-1.2.0 && bazel build -c opt //aster/bench:ann_raw_bench)
+git worktree add ../aster-1.9.1 v1.9.1
+(cd ../aster-1.9.1 && bazel build -c opt //aster/bench:ann_raw_bench)
 mkdir -p bench-results/bin
-cp ../aster-1.2.0/bazel-bin/aster/bench/ann_raw_bench \
-  bench-results/bin/ann_raw_bench-1.2.0
+cp ../aster-1.9.1/bazel-bin/aster/bench/ann_raw_bench \
+  bench-results/bin/ann_raw_bench-1.9.1
 ```
 
 ## Publishing results

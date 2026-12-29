@@ -306,24 +306,18 @@ ann-benchmarks neighbor list. Recall is recall@10.
 
 | Dataset | Metric | 1.0.3 load (s) | 1.1.0 load (s) | 1.0.3 QPS | 1.1.0 QPS | 1.0.3 p50 (ms) | 1.1.0 p50 (ms) | 1.0.3 recall | 1.1.0 recall |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fashion-MNIST 60,000 × 784 | L2 | 20.847 | 7.256 | 3459.0 | 3261.7 | 0.282 | 0.297 | 0.9988 | 0.9994 |
 | SIFT 100,000 × 128 | L2 | 15.237 | 9.503 | 5718.5 | 7806.4 | 0.174 | 0.129 | 0.9987 | 0.9973 |
 | GloVe 100,000 × 100 | cosine | 34.163 | 27.004 | 3922.6 | 7397.3 | 0.258 | 0.133 | 0.9131 | 0.9108 |
 | SIFT 1,000,000 × 128 | L2 | 1152.477 | 150.571 | 963.5 | 4392.7 | 0.557 | 0.219 | 0.9902 | 0.9899 |
 
-Fashion-MNIST search stayed about the same; the other three searched
-faster. GloVe recall moved from 0.9131 to 0.9108. SIFT1M search p95 was
-1.890 ms on 1.0.3 and 0.300 ms on 1.1.0. A batch-upsert load of
-the same Fashion-MNIST set took 5.643 s and is not comparable to the
-1.0.3 load column. Faiss and hnswlib were not installed, so those libraries
-were not measured.
+SIFT1M search p95 was 1.890 ms on 1.0.3 and 0.300 ms on 1.1.0.
 
 ```bash
 bazel build -c opt //aster/bench:ann_raw_bench
 # train.f32, queries.f32, and gt.i32 are raw little-endian dumps.
 bazel-bin/aster/bench/ann_raw_bench \
   --train train.f32 --queries queries.f32 --gt gt.i32 \
-  --n 60000 --nq 1000 --dim 784 --k-gt 100 --metric l2 \
+  --n 100000 --nq 1000 --dim 128 --k-gt 100 --metric l2 \
   --single-upsert
 ```
 

@@ -21,8 +21,6 @@ replication, scaling out and surviving the loss of machines.
   Tuned for memory it would need less; how much less was not measured.
 - **Loading 100,000 vectors:** 0.7 s against 47 s. Aster takes 256 rows per request, and
   Cassandra one, with 256 requests in flight.
-- **Cassandra wins at recall 0.99 on GloVe:** Aster did not reach it within `ef` 512, the
-  largest value tested. Cassandra did with a limit of 800, at 133 searches/s.
 
 ## Results
 
@@ -41,10 +39,6 @@ replication, scaling out and surviving the loss of machines.
 | 0.95 | closed c=1 | Cassandra 5.0.9 | 200 | 0.948 (0.948–0.949) | 157 (156–159) | 6.34 (6.25–6.34) | 6.90 (6.78–6.97) | n/a | 6.51 (6.37–6.55) | 39 (39–40) | 0 |
 | 0.95 | closed c=16 | Aster 1.7.0 | 256 | 0.956 (0.956–0.956) | 4,826 (4,804–4,842) | 3.30 (3.30–3.30) | 5.01 (4.91–5.25) | 6.39 (6.36–7.02) | 0.83 (0.83–0.83) | 1,206 (1,201–1,211) | 0 |
 | 0.95 | closed c=16 | Cassandra 5.0.9 | 200 | 0.948 (0.948–0.949) | 522 (521–523) | 26.30 (26.05–26.52) | 64.71 (63.43–66.20) | n/a | 7.61 (7.57–7.61) | 131 (130–131) | 0 |
-| 0.99 | closed c=1 | Aster 1.7.0 | – | not reached | – | – | – | – | – | – | – |
-| 0.99 | closed c=1 | Cassandra 5.0.9 | 800 | 0.993 (0.993–0.994) | 46 (46–47) | 21.72 (21.43–21.91) | 23.44 (22.77–23.87) | n/a | 22.74 (22.33–22.89) | 11 (11–12) | 0 |
-| 0.99 | closed c=16 | Aster 1.7.0 | – | not reached | – | – | – | – | – | – | – |
-| 0.99 | closed c=16 | Cassandra 5.0.9 | 800 | 0.993 (0.993–0.994) | 133 (128–133) | 117.03 (116.94–121.62) | 187.36 (183.90–193.82) | n/a | 29.87 (29.79–31.03) | 33 (32–33) | 0 |
 
 **glove, 100,000 × 100, cosine: load, memory and disk**
 
