@@ -7,6 +7,8 @@ cc_library(
     name = "index",
     srcs = [
         "bloom.cc",
+        "column.cc",
+        "column_store.cc",
         "code_kernels.cc",
         "distance.cc",
         "exact_index.cc",
@@ -16,12 +18,17 @@ cc_library(
         "hnsw_search.cc",
         "ivf.cc",
         "packed_scorer.cc",
+        "postings.cc",
         "row_table.cc",
         "tags.cc",
+        "text_analyzer.cc",
         "vector_encoding.cc",
     ],
     hdrs = [
+        "bit_pack.h",
         "bloom.h",
+        "column.h",
+        "column_store.h",
         "code_kernels.h",
         "distance.h",
         "hnsw_build.h",
@@ -31,15 +38,31 @@ cc_library(
         "hnsw_search_layer.h",
         "ivf.h",
         "packed_scorer.h",
+        "postings.h",
         "row_mask.h",
         "row_table.h",
         "tags.h",
+        "text_analyzer.h",
         "topk_heap.h",
         "vector_encoding.h",
         "vector_field.h",
         "vector_index.h",
     ],
-    deps = ["//aster/core"],
+    deps = ["//aster/core"] + select({
+        "//platforms:is_baremetal": [],
+        "//conditions:default": ["@zstd//:zstd"],
+    }),
+)
+
+cc_test(
+    name = "column_test",
+    size = "small",
+    srcs = ["column_test.cc"],
+    deps = [
+        ":index",
+        "//aster/core",
+        "@googletest//:gtest_main",
+    ],
 )
 
 cc_test(
