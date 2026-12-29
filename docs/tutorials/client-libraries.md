@@ -216,6 +216,57 @@ await aster.usage();
 await aster.flushAll();
 ```
 
+### JavaScript / TypeScript: columns and full-text search
+
+```ts
+import {
+  aggregate, columns, document, groupBy, match, select, sort, sparse, ttlSeconds, values, weight, where,
+} from "@asterdb/client";
+
+const shop = await aster.createCollection("shop", 384, "cosine",
+  columns({
+    title: { type: "string", search: true, stemmer: "english", stopwords: "english" },
+    brand: "string",
+    price: "float",
+    terms: "sparse",
+  }),
+  ttlSeconds(30 * 86_400));  // vanish after that, unless a document says otherwise
+
+await shop.upsert(document("sku-1", vector,
+  values({ title: "Brass desk lamp", brand: "acme", price: 49.5, terms: sparse({ 17: 0.8, 4211: 0.3 }) }),
+  ttlSeconds(3600)));
+
+await shop.search(match("title", "desk lamp"));                     // words
+await shop.search(match("terms", sparse({ 17: 1.2 })));             // a sparse vector
+await shop.search(vector, weight(0.5), match("title", "lamp", { all: true })); // both in one
+
+const offers = await shop.search(vector,
+  where({ price: { lt: 60 }, brand: ["acme", "other"] }),
+  sort("price"),
+  groupBy("brand"),                                                 // the best of each
+  aggregate({ offers: "count", cheapest: { min: "price" } }),
+  select("title", "price"));
+for (const { value, aggregates, hits } of offers.groups) {
+  console.log(value, aggregates, hits[0]?.columns);
+}
+```
+
+The result is a list of hits as always, and has `groups` as well. A collection with columns
+needs no vectors: `createCollection("texts", columns({ body: { type: "text", search: true } }))`,
+and `document("1", values({ body: "Hello" }))`.
+
+A `number` is exact up to 2^53. Write larger integers as `bigint`, such as `values({ stock: 2n ** 60n })`.
+They are read as `bigint` too, in `json` and `float` columns as well, and smaller ones as `number`.
+A `bignumber` is read as a string.
+
+See what is running, and stop it:
+
+```ts
+const aster = connect(url, { name: "shop-backend" });
+await aster.queries("shop-backend");      // [{ id, client: "shop-backend", collection, operation, runningMs: 812 }]
+await aster.stopQueries("shop-backend");  // how many
+```
+
 ### JavaScript / TypeScript: more ways to search
 
 ```ts
@@ -304,6 +355,64 @@ let usage = aster.usage().send()?;
 aster.flush_all().send()?;
 ```
 
+### Rust: columns and full-text search
+
+```rust
+use aster_client::{Aggregate, Column, ColumnType, Filter, Match, SparseVector, Stemmer};
+use std::time::Duration;
+
+let title = Column::new(ColumnType::String).stemmer(Stemmer::English).stopwords(["_english_"]);
+let shop = aster
+    .create_collection("shop", 384)
+    .column("title", title) // Column::new(...).search() for the usual settings
+    .column("brand", ColumnType::String)
+    .column("price", ColumnType::Float)
+    .column("terms", ColumnType::Sparse)
+    .settings(Settings::new().ttl(Duration::from_secs(30 * 86400))) // vanish after that
+    .send()?;
+
+let lamp = Document::new("sku-1", vector.clone())
+    .column("title", "Brass desk lamp")
+    .column("brand", "acme")
+    .column("price", 49.5)
+    .column("terms", SparseVector::from([(17, 0.8), (4211, 0.3)]))
+    .ttl(Duration::from_secs(3600)); // unless a document says otherwise
+shop.upsert(&lamp).send()?;
+
+shop.matching(Match::text("title", "desk lamp").all()).send()?; // words
+shop.matching(Match::sparse("terms", [(17, 1.2)])).send()?; // a sparse vector
+let words = Match::text("title", "lamp").weight(2.0);
+shop.search(vector.clone()).matching(words).send()?; // both in one
+
+let offers = shop
+    .search(vector)
+    .filter(Filter::new().lt("price", 60).one_of("brand", ["acme", "other"]))
+    .sort("price")
+    .select(["title", "price"])
+    .group_by("brand") // the best of each
+    .aggregate("offers", Aggregate::count())
+    .aggregate("cheapest", Aggregate::min("price"))
+    .send()?;
+for group in offers {
+    println!("{:?} {:?} {:?}", group.value, group.aggregates, group.hits[0].columns);
+}
+```
+
+With `group_by` or `aggregate` a search returns groups, otherwise hits as always. Columns are read
+as `Value`, with `as_str()`, `as_i64()`, `as_f64()`, `as_sparse()` and more. Bignumbers are strings,
+so that they stay exact. `Value::from_json` and `to_json` convert any other JSON. For a collection
+without vectors there are `create_collection_with_columns` and `Document::with_columns`.
+
+See what is running, and stop it:
+
+```rust
+let aster = Client::builder(url).name("shop-backend").build()?;
+for query in aster.queries().send()? {
+    println!("{} {} {} ms", query.id, query.client, query.running_ms);
+}
+aster.stop_queries("shop-backend").send()?; // or stop_query(&id)
+```
+
 ### Rust: more ways to search
 
 ```rust
@@ -377,6 +486,57 @@ err = products.Compact(ctx)
 all, err := client.ListCollections(ctx)
 usage, err := client.Usage(ctx)
 flushed, err := client.FlushAll(ctx)
+```
+
+### Go: columns and full-text search
+
+```go
+shop, err := client.CreateCollection(ctx, "shop", 384, aster.Cosine,
+	aster.WithColumns(map[string]aster.ColumnConfig{
+		"title": {Type: aster.StringColumn, Search: true, Stemmer: aster.StemEnglish,
+			Stopwords: []string{aster.EnglishStopwords}},
+		"brand": {Type: aster.StringColumn},
+		"price": {Type: aster.FloatColumn},
+		"terms": {Type: aster.SparseColumn},
+	}),
+	aster.TTL(30*24*time.Hour)) // vanish after that, unless a document says otherwise
+
+err = shop.Upsert(ctx, aster.Doc("sku-1", vector...).
+	WithColumn("title", "Brass desk lamp").WithColumn("brand", "acme").WithColumn("price", 49.5).
+	WithColumn("terms", aster.Sparse{17: 0.8, 4211: 0.3}).
+	WithTTL(time.Hour))
+
+hits, err := shop.Match("title", "desk lamp").Do(ctx)                                  // words
+hits, err = shop.MatchSparse("terms", aster.Sparse{17: 1.2}).Do(ctx)                   // a sparse vector
+hits, err = shop.Query(vector...).Match("title", "lamp", aster.MatchWeight(2)).Do(ctx) // both in one
+
+groups, err := shop.Query(vector...).
+	Where(aster.Col("price").Lt(60), aster.Col("brand").In("acme", "other")).
+	Sort("price").
+	GroupBy("brand"). // the best of each
+	Aggregate("offers", aster.Count()).
+	Aggregate("cheapest", aster.Col("price").Min()).
+	Select("title", "price").
+	Groups(ctx) // Do returns only the hits
+for _, group := range groups {
+	cheapest, _ := group.Aggregates.Float("cheapest")
+	title, _ := group.Hits[0].Columns.Text("title")
+	fmt.Println(group.Value, group.Count, cheapest, title)
+}
+```
+
+`Int`, `Float`, `Text` and `Sparse` return a value and whether there is one. `Decode` fills a
+struct. `WhereAny` takes alternatives, and `Eq(nil)` finds documents without a value. Bignumbers
+are strings, or a `*big.Int`, `*big.Rat` or `*big.Float`.
+`CreateCollectionWithoutVectors` makes a collection that has only columns.
+
+See what is running, and stop it:
+
+```go
+client := aster.New(url, aster.WithName("shop-backend"))
+running, err := client.Queries(ctx, "shop-backend") // "" for all: ID, Client, RunningMS, ...
+err = client.StopQuery(ctx, running[0].ID)
+stopped, err := client.StopQueries(ctx, "shop-backend")
 ```
 
 ### Go: more ways to search
@@ -712,6 +872,52 @@ products.Compact();
 std::vector<CollectionInfo> all = aster.ListCollections();
 ServerUsage usage = aster.Usage();
 aster.FlushAll();
+```
+
+### C++: columns and full-text search
+
+```cpp
+Collection shop = aster.NewCollection("shop")
+                      .Dimension(384)
+                      .Column("title", {.type = "string", .search = true, .stemmer = "english"})
+                      .Column("brand", "string")
+                      .Column("price", "float")
+                      .Column("terms", "sparse")
+                      .Ttl(std::chrono::hours(24 * 30))  // unless a document says otherwise
+                      .Create();
+
+shop.Upsert(Document::Builder("sku-1")
+                .Vector(vector)
+                .Column("title", "Brass desk lamp")
+                .Column("brand", "acme")
+                .Column("price", 49.5)
+                .Column("terms", SparseVector{{17, 0.8f}, {4211, 0.3f}})
+                .Ttl(std::chrono::hours(1))
+                .Build());
+
+shop.Match("title", "desk lamp").Run();                               // words
+shop.Match("terms", SparseVector{{17, 1.2f}}).Run();                  // a sparse vector
+shop.Query(vector).Match("title", "lamp", {.weight = 2}).Run();       // both in one
+
+std::vector<Group> offers = shop.Query(vector)
+                                .Where(Column("price") < 60 && Column("brand").In({"acme", "other"}))
+                                .SortBy({"price"})
+                                .GroupBy("brand")  // the best of each
+                                .Aggregate("offers", "count")
+                                .Aggregate("cheapest", "min", "price")
+                                .Select({"title", "price"})
+                                .RunGroups();
+for (const Group& group : offers)
+  std::cout << group.value.Text() << ' ' << group.aggregates.at("cheapest").Float() << ' '
+            << group.hits.at(0).columns.at("title").Text() << '\n';
+```
+
+See what is running, and stop it:
+
+```cpp
+Client aster = Client::Builder().Url(url).Name("shop-backend").Build();
+for (const RunningQuery& query : aster.Queries()) std::cout << query.id << ' ' << query.client << '\n';
+aster.StopQueries("shop-backend");
 ```
 
 ### C++: more ways to search

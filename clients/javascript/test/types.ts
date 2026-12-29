@@ -3,31 +3,51 @@ import {
   type Change,
   type Collection,
   type CollectionInfo,
+  type ColumnValue,
+  type Conditions,
   type Document,
+  type Group,
   type Hit,
+  type Hits,
   type Metric,
   type Search,
   type Settings,
+  type Sparse,
   type Vector,
+  aggregate,
+  candidates,
+  columns,
   connect,
   document,
   efSearch,
   encoding,
   fields,
   fusion,
+  groupBy,
   hnswM,
   index,
   ivfLists,
   ivfProbes,
   like,
+  match,
   maxVectors,
   metadata,
   minScore,
   offset,
   probes,
+  readConsistency,
+  replicationFactor,
+  select,
+  sort,
+  sparse,
   tagged,
   topK,
+  ttlSeconds,
+  values,
+  virtualNodes,
+  weight,
   weights,
+  where,
   writtenAt,
 } from "../dist/index.js";
 
@@ -71,11 +91,51 @@ export const named = async (): Promise<number | undefined> => {
   return hit?.scores?.title ?? (await col.info()).vectors?.image?.dimension;
 };
 
+export const withColumns = async (): Promise<readonly Group[]> => {
+  const aster = connect("http://127.0.0.1:8080", { name: "types" });
+  const col = await aster.createCollection(
+    "c", 2, "l2",
+    columns({
+      title: { type: "string", search: true, stemmer: "english", stopwords: ["_english_", "inc"], minLength: 2 },
+      price: "float", stock: { type: "int" }, terms: "sparse", extra: "json",
+    }),
+    ttlSeconds(60), virtualNodes(4), replicationFactor(3), readConsistency("one"));
+  await aster.createCollection("shop", { title: { dimension: 2 } }, columns({ price: "float" }), ttlSeconds(5));
+  const texts = await aster.createCollection("t", columns({ body: { type: "text", search: true } }), maxVectors(5));
+  await texts.upsert(document("a", values({ body: "x" }), tagged("t")));
+
+  const terms: Sparse = sparse([1, 2], new Float32Array([0.5, 1]));
+  const stock: ColumnValue = 2n ** 60n;
+  await col.upsert(document("a", title, ttlSeconds(0), values({ stock, terms, extra: { a: [1n, null] }, price: undefined })));
+  const doc = await col.get("a");
+  if (doc) await col.upsert(doc);
+  const expiry: number | undefined = doc?.expiresAt;
+
+  const cheap: Conditions = { price: { gte: 1, lt: 60, notIn: [5] }, title: { prefix: "L" }, stock: [1, 2n], extra: null };
+  const words = match("title", "desk lamp", { all: true, weight: 2 });
+  await texts.search(match("body", "x"), topK(5), tagged("x"), offset(1));
+  await col.search(title, words, weight(0.5), fusion("score"), select("*"));
+  await col.search({ title }, words, match("terms", terms), where(cheap));
+  await col.search(like("a"), words, weight(2), where(cheap, { title: null }));
+  const hits: Hits = await col.search(
+    title, candidates(100), sort("-price", "score"), groupBy("title", 2),
+    aggregate({ n: "count", cheapest: { min: "price" } }));
+  const price: ColumnValue | undefined = hits[0]?.columns?.price;
+
+  const info = await col.configure(ttlSeconds(expiry ?? 5), ivfProbes(3), efSearch(5));
+  const column = info.columns?.title;
+  const tokenizer = column?.search ? column.tokenizer : price;
+  const [query] = await aster.queries("types");
+  if (query && tokenizer) await aster.stopQuery(query.id);
+  const stopped: number = await aster.stopQueries("types");
+  return hits.groups.slice(stopped);
+};
+
 export const refused = (col: Collection) => {
   // @ts-expect-error weights need named vectors
   col.search([1, 0], weights({ title: 2 }));
-  // @ts-expect-error so does a fusion
-  col.search([1, 0], fusion("score"));
+  // @ts-expect-error and a weight an unnamed one
+  col.search({ title }, weight(2));
   // @ts-expect-error fields go with like
   col.search({ title }, fields("title"));
   // @ts-expect-error one target only
@@ -98,4 +158,32 @@ export const refused = (col: Collection) => {
   aster.createCollection("a", { title: { dimension: 2 } }, index("flat"));
   // @ts-expect-error and its own encoding
   aster.createCollection("a", { title: { dimension: 2 } }, encoding("int8"));
+  // @ts-expect-error replication is fixed when a collection is created
+  col.configure(replicationFactor(3));
+  // @ts-expect-error so are consistency
+  col.configure(readConsistency("one"));
+  // @ts-expect-error columns
+  col.configure(columns({ a: "int" }));
+  // @ts-expect-error and the index
+  col.configure(hnswM(5));
+  // @ts-expect-error a collection needs vectors or columns
+  aster.createCollection("a");
+  // @ts-expect-error unknown type of column
+  columns({ a: "varchar" });
+  // @ts-expect-error only strings and texts are searched for words
+  columns({ a: { type: "int", search: true } });
+  // @ts-expect-error a stemmer needs search
+  columns({ a: { type: "string", stemmer: "english" } });
+  // @ts-expect-error undefined is no condition
+  where({ price: undefined });
+  // @ts-expect-error unknown operator
+  where({ price: { like: 5 } });
+  // @ts-expect-error unknown function
+  aggregate({ n: { median: "price" } });
+  // @ts-expect-error values belong to documents
+  col.search(title, values({ price: 5 }));
+  // @ts-expect-error a condition on a document
+  document("a", title, where({ price: 5 }));
+  // @ts-expect-error a time to live on a search
+  col.search(title, ttlSeconds(5));
 };

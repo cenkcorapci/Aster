@@ -2,14 +2,17 @@
 //! With ASTER_AUTH_URL and ASTER_AUTH_KEY also against one that needs a key.
 
 use aster_client::{
-    Client, Collection, Consistency, Document, Encoding, Error, Fusion, Index, Metric, Result, Settings,
+    Aggregate, Client, Collection, Column, ColumnType, Consistency, Document, Encoding, Error, Filter,
+    Fusion, Index, Match, Metric, Result, Settings, SparseVector, Stemmer, Tokenizer, Value,
     VectorConfig,
 };
+use std::collections::BTreeSet;
 use std::future::{Future, IntoFuture};
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake};
 use std::thread::Thread;
+use std::time::{Duration, Instant};
 
 /// The smallest possible async runtime: proof that none in particular is needed.
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -363,8 +366,353 @@ fn cluster() -> Result<()> {
     assert_eq!(hits.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     careful.delete("b").send()?;
     assert!(careful.get("b").send()?.is_none());
-    let changes = Settings::new().replication_factor(3).read_consistency(Consistency::Quorum);
-    let info = col.configure(changes).send()?;
-    assert_eq!((info.replication_factor, info.read_consistency), (3, Consistency::Quorum));
+    // Fixed since 1.9.0.
+    for changes in [
+        Settings::new().replication_factor(3),
+        Settings::new().write_consistency(Consistency::One),
+        Settings::new().read_consistency(Consistency::Quorum),
+        Settings::new().virtual_nodes(2),
+    ] {
+        assert_eq!(status(col.configure(changes).send()), 400);
+    }
+    assert_eq!(col.info().send()?.virtual_nodes, 1);
+    col.delete_collection().send()?;
+
+    let settings = Settings::new().virtual_nodes(8);
+    let parts = client.create_collection(&format!("rust-parts-{}", std::process::id()), 2);
+    let parts = parts.settings(settings).column("n", ColumnType::Int).send()?;
+    assert_eq!(parts.info().send()?.virtual_nodes, 8);
+    let docs: Vec<_> = (0..50)
+        .map(|i| Document::new(i.to_string(), [1.0, i as f32]).column("n", i % 5))
+        .collect();
+    parts.upsert_all(&docs).send()?;
+    assert_eq!(ids(parts.search([1.0, 0.0]).top_k(3).send()?), ["0", "1", "2"]);
+    let groups = parts.search([1.0, 0.0]).group_by("n").send()?;
+    assert_eq!(groups.iter().map(|g| g.count).collect::<Vec<_>>(), [10; 5]);
+    parts.delete_collection().send()
+}
+
+fn make_shop(client: &Client, name: &str) -> Result<Collection> {
+    let title = Column::new(ColumnType::String).stemmer(Stemmer::English);
+    let shop = client
+        .create_collection(name, 2)
+        .metric(Metric::L2)
+        .column("title", title.stopwords(["_english_", "say \"ü\""]))
+        .column("price", ColumnType::Float)
+        .column("stock", ColumnType::Int)
+        .column("debt", ColumnType::BigNumber)
+        .column("brand", ColumnType::String)
+        .column("notes", ColumnType::Text)
+        .column("extra", ColumnType::Json)
+        .column("terms", ColumnType::Sparse)
+        .send()?;
+    shop.upsert(&first_offer()).send()?;
+    let c = Document::new("c", [3.0, 0.0]).column("title", "chair").column("brand", "other");
+    shop.upsert_all(&[
+        Document::new("b", [2.0, 0.0])
+            .column("title", "Lamp")
+            .column("price", 20)
+            .column("brand", "acme")
+            .column("stock", (1i64 << 53) + 1)
+            .column("debt", None::<String>),
+        c.column("price", 15.0),
+        Document::new("d", [4.0, 0.0]).column("terms", SparseVector::from([(3, 2.0)])),
+    ])
+    .send()?;
+    Ok(shop)
+}
+
+fn first_offer() -> Document {
+    let extra = Value::object([
+        ("k", Value::from([Some(1), None])),
+        ("say \"hi\"\\", "ü😀\n\u{1}".into()),
+        ("large", u64::MAX.into()),
+        ("whole", 2.0.into()),
+        ("indices", Value::Array(Vec::new())),
+    ]);
+    Document::new("a", [1.0, 0.0])
+        .column("title", "The desk lamps")
+        .column("price", 9.5)
+        .column("stock", i64::MIN)
+        .column("debt", "123456789012345678901234567890.05")
+        .column("brand", "acme")
+        .column("notes", "line\n\"quoted\" \\ ünï 😀")
+        .column("extra", extra)
+        .column("terms", SparseVector::from([(7, 1.5), (3, 0.5)]))
+}
+
+#[test]
+fn columns_come_back_as_they_were() -> Result<()> {
+    let Ok(url) = std::env::var("ASTER_URL") else {
+        eprintln!("ASTER_URL not set; skipped");
+        return Ok(());
+    };
+    let client = Client::new(&url)?;
+    let shop = make_shop(&client, "rust-columns")?;
+
+    let info = shop.info().send()?;
+    assert_eq!(info.columns.len(), 8);
+    assert_eq!(info.columns["price"].column_type, ColumnType::Float);
+    assert!(info.columns["price"].search.is_none());
+    let title = info.columns["title"].search.as_ref().expect("searched");
+    assert_eq!((title.tokenizer, title.stemmer), (Tokenizer::Word, Stemmer::English));
+    assert_eq!(title.stopwords, ["_english_", "say \"ü\""]);
+    assert_eq!((title.lowercase, title.fold_accents, title.turkish), (true, true, false));
+    assert_eq!((title.min_length, title.max_length, title.min_prefix), (1, 40, 0));
+    assert_eq!((title.k1, title.b), (1.2, 0.75));
+    assert!(client.list_collections().send()?.contains(&info));
+
+    let given = first_offer().columns;
+    for flushed in [false, true] {
+        if flushed {
+            shop.flush().send()?;
+        }
+        let found = shop.search([1.0, 0.0]).top_k(2).select(["*"]).send()?;
+        for columns in [shop.get("a").send()?.expect("stored").columns, found[0].columns.clone()] {
+            for name in ["title", "price", "stock", "debt", "brand", "notes", "extra"] {
+                assert_eq!(columns[name], given[name], "{name}");
+            }
+            let terms = SparseVector::new([3, 7], [0.5, 1.5]);
+            assert_eq!(columns["terms"].as_sparse(), Some(terms));
+        }
+        assert_eq!(found[1].columns["stock"].as_i64(), Some(9007199254740993));
+        assert_eq!(found[1].columns["price"].as_f64(), Some(20.0));
+        assert!(!found[1].columns.contains_key("debt"));
+        let some = shop.search([1.0, 0.0]).select(["price"]).select(["stock"]).send()?;
+        assert_eq!(some[0].columns.keys().collect::<Vec<_>>(), ["price", "stock"]);
+        assert!(some[3].columns.is_empty());
+    }
+
+    // As deep as the server takes it, and it can still be read.
+    let deep = (0..64).fold(Value::from(1), |inner, _| Value::from([inner]));
+    shop.upsert(&Document::new("deep", [9.0, 0.0]).column("extra", deep.clone())).send()?;
+    assert_eq!(shop.get("deep").send()?.unwrap().columns["extra"], deep);
+    let found = shop.search([9.0, 0.0]).top_k(1).select(["extra"]).send()?;
+    assert_eq!(found[0].columns["extra"], deep);
+
+    for (column, value) in [
+        ("nope", Value::from(1)),
+        ("stock", 1.5.into()),
+        ("stock", u64::MAX.into()),
+        ("brand", 5.into()),
+        ("terms", SparseVector::new([1], [1.0, 2.0]).into()),
+    ] {
+        let bad = Document::new("bad", [1.0, 0.0]).column(column, value);
+        assert_eq!(status(shop.upsert(&bad).send()), 400, "{column}");
+    }
+    let nan = Document::new("bad", [1.0, 0.0]).column("price", f64::NAN);
+    assert!(matches!(shop.upsert(&nan).send(), Err(Error::Invalid(_))));
+    shop.delete_collection().send()
+}
+
+#[test]
+fn matches_and_refines() -> Result<()> {
+    let Ok(url) = std::env::var("ASTER_URL") else {
+        eprintln!("ASTER_URL not set; skipped");
+        return Ok(());
+    };
+    let client = Client::new(&url)?;
+    let shop = make_shop(&client, "rust-refine")?;
+    let near = shop.search([1.0, 0.0]);
+    for flushed in [false, true] {
+        if flushed {
+            shop.flush().send()?;
+        }
+        let words = |text| Match::text("title", text);
+        assert_eq!(ids(shop.matching(words("the lamp")).send()?), ["b", "a"]);
+        assert_eq!(ids(shop.matching(words("desk lamp").all()).send()?), ["a"]);
+        assert!(shop.matching(words("\"\\ü")).send()?.is_empty());
+        let terms = Match::sparse("terms", [(3, 1.0)]);
+        assert_eq!(ids(shop.matching(terms.clone()).send()?), ["d", "a"]);
+        let two = shop.matching(terms.clone()).matching(words("chair").weight(3.0));
+        assert_eq!(ids(two.send()?)[0], "c");
+        let both = near.clone().matching(words("chair").weight(3.0)).vector_weight(0.5).send()?;
+        assert_eq!(both[0].id, "c");
+        assert_eq!(both[0].scores.keys().collect::<Vec<_>>(), ["title", "vector"]);
+        assert_eq!(ids(shop.like("a").matching(words("chair").weight(9.0)).send()?)[0], "c");
+
+        let filter = |f: Filter| near.clone().filter(f).send().map(ids);
+        let new = Filter::new;
+        assert_eq!(filter(new().lt("price", 16))?, ["a", "c"]);
+        assert_eq!(filter(new().gt("price", 9.5).lte("price", 20).eq("brand", "acme"))?, ["b"]);
+        assert_eq!(filter(new().gte("price", 20.0))?, ["b"]);
+        assert_eq!(filter(new().one_of("brand", ["other"]).eq("price", 15))?, ["c"]);
+        assert!(filter(new().one_of("brand", Vec::<String>::new()))?.is_empty());
+        assert_eq!(filter(new().none_of("brand", ["other"]))?, ["a", "b"]);
+        assert_eq!(filter(new().ne("title", "Lamp").ne("title", "chair"))?, ["a"]);
+        assert_eq!(filter(new().is_null("brand"))?, ["d"]);
+        assert_eq!(filter(new().not_null("brand"))?, ["a", "b", "c"]);
+        assert_eq!(filter(new().is_null("extra"))?, ["b", "c", "d"]);
+        assert_eq!(filter(new().prefix("title", "Lam"))?, ["b"]);
+        assert_eq!(filter(new().contains("notes", "\"quoted\" \\ ünï 😀"))?, ["a"]);
+        assert_eq!(filter(new().eq("stock", (1i64 << 53) + 1))?, ["b"]);
+        assert!(filter(new().eq("stock", 1i64 << 53))?.is_empty());
+        assert_eq!(filter(new().gt("debt", "123456789012345678901234567890.04"))?, ["a"]);
+        assert_eq!(filter(new())?.len(), 4);
+        let any = near.clone().filter_any([new().eq("brand", "other"), new().is_null("brand")]);
+        assert_eq!(ids(any.clone().send()?), ["c", "d"]);
+        assert_eq!(ids(any.filter(new().not_null("price")).send()?), ["c"]);
+
+        assert_eq!(ids(near.clone().sort("-price").send()?), ["b", "c", "a", "d"]);
+        assert_eq!(ids(near.clone().sort("brand").sort("-price").send()?), ["b", "a", "c", "d"]);
+        assert_eq!(ids(near.clone().candidates(2).sort("-price").send()?), ["b", "a"]);
+
+        let groups = near
+            .clone()
+            .group_by("brand")
+            .aggregate("n", Aggregate::count())
+            .aggregate("titles", Aggregate::count_of("title"))
+            .aggregate("cheapest", Aggregate::min("price"))
+            .aggregate("dearest", Aggregate::max("price"))
+            .aggregate("mean", Aggregate::avg("price"))
+            .aggregate("sum \"ü\"", Aggregate::sum("debt"));
+        let found = groups.clone().select(["brand"]).send()?;
+        assert_eq!(found.len(), 3);
+        assert_eq!((&found[0].value, found[0].count), (&"acme".into(), 2));
+        assert_eq!((found[1].value.as_str(), found[2].value.is_null()), (Some("other"), true));
+        let first: Vec<_> = found.iter().map(|g| g.hits[0].id.as_str()).collect();
+        assert_eq!(first, ["a", "c", "d"]);
+        assert_eq!(found[1].hits[0].columns["brand"].as_str(), Some("other"));
+        let numbers = &found[0].aggregates;
+        assert_eq!((numbers["n"].as_i64(), numbers["titles"].as_i64()), (Some(2), Some(2)));
+        assert_eq!((numbers["cheapest"].as_f64(), numbers["dearest"].as_f64()), (Some(9.5), Some(20.0)));
+        assert_eq!(numbers["mean"].as_f64(), Some(14.75));
+        assert_eq!(numbers["sum \"ü\""].as_str(), Some("123456789012345678901234567890.05"));
+        assert!(found[2].aggregates["cheapest"].is_null());
+
+        let two = block_on(async { groups.clone().group_size(2).await })?;
+        assert_eq!(two.iter().map(|g| g.hits.len()).collect::<Vec<_>>(), [2, 1, 1]);
+        assert_eq!(ids(two[0].hits.clone()), ["a", "b"]);
+        assert_eq!(groups.top_k(1).offset(1).send()?[0].hits[0].id, "c");
+        let all = near.clone().aggregate("n", Aggregate::count()).send()?;
+        assert_eq!((all.len(), all[0].hits.len(), all[0].value.is_null()), (1, 4, true));
+        let none = near.clone().filter(new().lt("price", 0)).group_by("brand").send()?;
+        assert!(none.is_empty());
+    }
+    assert_eq!(status(near.clone().filter(Filter::new().eq("nope", 1)).send()), 400);
+    assert_eq!(status(near.clone().select(["nope"]).send()), 400);
+    assert_eq!(status(near.group_size(2).send()), 400);
+    shop.delete_collection().send()
+}
+
+#[test]
+fn collections_without_vectors() -> Result<()> {
+    let Ok(url) = std::env::var("ASTER_URL") else {
+        eprintln!("ASTER_URL not set; skipped");
+        return Ok(());
+    };
+    let client = Client::new(&url)?;
+    let body = Column::new(ColumnType::Text)
+        .tokenizer(Tokenizer::Prefix)
+        .stopwords(["inc"])
+        .lowercase(true)
+        .fold_accents(false)
+        .turkish(true)
+        .min_length(2)
+        .max_length(20)
+        .min_prefix(3)
+        .max_prefix(9)
+        .k1(1.5)
+        .b(0.5);
+    let texts = client.create_collection_with_columns("rust-texts").column("body", body).send()?;
+    let info = texts.info().send()?;
+    assert_eq!((info.dimension, info.metric, info.index), (0, Metric::Unknown, Index::Unknown));
+    let search = info.columns["body"].search.as_ref().expect("searched");
+    assert_eq!((search.tokenizer, search.stemmer), (Tokenizer::Prefix, Stemmer::None));
+    assert_eq!((search.lowercase, search.fold_accents, search.turkish), (true, false, true));
+    assert_eq!((search.min_length, search.max_length), (2, 20));
+    assert_eq!((search.min_prefix, search.max_prefix), (3, 9));
+    assert_eq!((search.k1, search.b), (1.5, 0.5));
+    assert_eq!(search.stopwords, ["inc"]);
+
+    let doc = Document::with_columns("1").column("body", "Hello world inc").tag("x");
+    texts.upsert(&doc).send()?;
+    texts.upsert(&Document::with_columns("empty")).send()?;
+    let stored = texts.get("1").send()?.expect("stored");
+    assert_eq!(Document { timestamp: None, ..stored }, doc);
+    assert_eq!(ids(texts.matching(Match::text("body", "wor")).tag("x").send()?), ["1"]);
+    assert!(texts.matching(Match::text("body", "inc")).send()?.is_empty());
+    assert_eq!(status(texts.search([1.0]).send()), 400);
+    texts.delete_collection().send()
+}
+
+#[test]
+fn documents_expire() -> Result<()> {
+    let Ok(url) = std::env::var("ASTER_URL") else {
+        eprintln!("ASTER_URL not set; skipped");
+        return Ok(());
+    };
+    let client = Client::new(&url)?;
+    let settings = Settings::new().ttl(Duration::from_secs(3600));
+    let col = client.create_collection("rust-ttl", 1).settings(settings).send()?;
+    assert_eq!(col.info().send()?.ttl, Duration::from_secs(3600));
+    col.upsert_all(&[
+        Document::new("hour", [1.0]),
+        Document::new("short", [1.0]).ttl(Duration::from_millis(1)), // one second
+        Document::new("stays", [1.0]).ttl(Duration::ZERO),
+    ])
+    .send()?;
+    assert!(col.get("short").send()?.is_some());
+    assert_eq!(col.get("stays").send()?.unwrap().expires_at, None);
+    let hour = col.get("hour").send()?.unwrap();
+    assert_eq!(hour.expires_at.unwrap() - hour.timestamp.unwrap(), 3_600_000_000);
+    assert_eq!(col.configure(Settings::new().ttl(Duration::ZERO)).send()?.ttl, Duration::ZERO);
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(col.get("short").send()?.is_none());
+    let left: BTreeSet<_> = ids(col.search([1.0]).send()?).into_iter().collect();
+    assert_eq!(left.iter().collect::<Vec<_>>(), ["hour", "stays"]);
     col.delete_collection().send()
+}
+
+#[test]
+fn running_searches_can_be_stopped() -> Result<()> {
+    let Ok(url) = std::env::var("ASTER_URL") else {
+        eprintln!("ASTER_URL not set; skipped");
+        return Ok(());
+    };
+    const NAME: &str = "rust tests & ü";
+    let client = Client::builder(&url).name(NAME).build()?;
+    assert!(client.queries_of("rust nobody").send()?.is_empty());
+    assert_eq!(client.stop_queries("rust nobody").send()?, 0);
+    assert!(client.stop_query("nothing/there").send().unwrap_err().is_not_found());
+
+    // Slow to look through, as all of it is in memory.
+    let body = Column::new(ColumnType::Text).search();
+    let slow = client.create_collection_with_columns("rust-slow").column("body", body).send()?;
+    let docs: Vec<_> = (0..10_000)
+        .map(|i| Document::with_columns(i.to_string()).column("body", "one two three four five six"))
+        .collect();
+    slow.upsert_all(&docs).send()?;
+    let search = slow.matching(Match::text("body", "one two three")).top_k(1000);
+    let end = Instant::now() + Duration::from_secs(20);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let (mut listed, mut by_id, mut by_name) = (false, false, false);
+    let stopped = std::thread::scope(|scope| {
+        let run = || {
+            let mut stopped = 0;
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                stopped += u32::from(status(search.clone().send()) == 499);
+            }
+            stopped
+        };
+        let threads: Vec<_> = (0..3).map(|_| scope.spawn(run)).collect();
+        let mut watch = || -> Result<()> {
+            while !(listed && by_id && by_name) && Instant::now() < end {
+                for query in client.queries_of(NAME).send()? {
+                    assert_eq!((query.client.as_str(), query.collection.as_str()), (NAME, "rust-slow"));
+                    assert_eq!(query.operation, "search");
+                    listed = listed || client.queries().send()?.iter().any(|q| q.client == NAME);
+                    by_id = by_id || client.stop_query(&query.id).send().is_ok();
+                }
+                by_name = by_name || client.stop_queries(NAME).send()? > 0;
+            }
+            Ok(())
+        };
+        let watched = watch();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        let stopped: u32 = threads.into_iter().map(|t| t.join().unwrap()).sum();
+        watched.map(|()| stopped)
+    })?;
+    assert!(listed && by_id && by_name && stopped > 0, "{listed} {by_id} {by_name} {stopped}");
+    slow.delete_collection().send()
 }

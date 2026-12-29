@@ -29,6 +29,60 @@ await Promise.all(documents.map(products.upsert));
 
 Uses the built-in `fetch`: Node 18 or newer, Deno, Bun and browsers.
 
+## Columns and full-text search
+
+```ts
+import {
+  aggregate, columns, document, groupBy, match, select, sort, sparse, ttlSeconds, values, weight, where,
+} from "@asterdb/client";
+
+const shop = await aster.createCollection("shop", 384, "cosine",
+  columns({
+    title: { type: "string", search: true, stemmer: "english", stopwords: "english" },
+    brand: "string",
+    price: "float",
+    terms: "sparse",
+  }),
+  ttlSeconds(30 * 86_400));  // vanish after that, unless a document says otherwise
+
+await shop.upsert(document("sku-1", vector,
+  values({ title: "Brass desk lamp", brand: "acme", price: 49.5, terms: sparse({ 17: 0.8, 4211: 0.3 }) }),
+  ttlSeconds(3600)));
+
+await shop.search(match("title", "desk lamp"));                     // words
+await shop.search(match("terms", sparse({ 17: 1.2 })));             // a sparse vector
+await shop.search(vector, weight(0.5), match("title", "lamp", { all: true })); // both in one
+
+const offers = await shop.search(vector,
+  where({ price: { lt: 60 }, brand: ["acme", "other"] }),
+  sort("price"),
+  groupBy("brand"),                                                 // the best of each
+  aggregate({ offers: "count", cheapest: { min: "price" } }),
+  select("title", "price"));
+for (const { value, aggregates, hits } of offers.groups) {
+  console.log(value, aggregates, hits[0]?.columns);
+}
+```
+
+The result is a list of hits as always, and has `groups` as well. A collection with columns
+needs no vectors: `createCollection("texts", columns({ body: { type: "text", search: true } }))`,
+and `document("1", values({ body: "Hello" }))`.
+
+A `number` is exact up to 2^53. Write larger integers as `bigint`, such as `values({ stock: 2n ** 60n })`.
+They are read as `bigint` too, in `json` and `float` columns as well, and smaller ones as `number`.
+A `bignumber` is read as a string.
+
+See what is running, and stop it:
+
+```ts
+const aster = connect(url, { name: "shop-backend" });
+await aster.queries("shop-backend");      // [{ id, client: "shop-backend", collection, operation, runningMs: 812 }]
+await aster.stopQueries("shop-backend");  // how many
+```
+
+What the types and settings mean: [columns](https://github.com/cenkcorapci/Aster/blob/main/docs/columns.md)
+(server 1.9.0 or newer).
+
 ## More ways to search
 
 ```ts
@@ -94,13 +148,14 @@ Changing a collection needs server 1.6.0 or newer; indexes, encodings, several v
 ## Clusters
 
 In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
-newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
-changed while it is in use:
+newer), replication and consistency (`one`, `quorum`, `all`) are set when a collection is created,
+and fixed after that. `virtualNodes` splits a large one into parts that each find their own nodes
+(1.9.0 or newer):
 
 ```ts
 const products = await aster.createCollection(
-  "products", 384, "cosine", replicationFactor(3), readConsistency("one"));
-await products.configure(replicationFactor(2), writeConsistency("all"));
+  "products", 384, "cosine",
+  replicationFactor(3), writeConsistency("quorum"), readConsistency("one"), virtualNodes(16));
 await products.withConsistency("quorum").get("sku-1"); // for one request
 const { nodes } = await aster.cluster(); // and their state
 ```

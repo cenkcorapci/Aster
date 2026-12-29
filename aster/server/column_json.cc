@@ -156,6 +156,12 @@ void AppendDouble(double value, std::string* out) {
   char buffer[32];
   const auto end = std::to_chars(buffer, buffer + sizeof(buffer), value).ptr;
   out->append(buffer, end);
+  // So that clients with a type for whole numbers can tell a float.
+  if (std::abs(value) >= 1e15 &&
+      std::find_if(buffer, end, [](char c) { return c == 'e' || c == '.'; }) ==
+          end) {
+    *out += ".0";
+  }
 }
 
 Status ParseSparse(std::string_view text, const std::string& where,

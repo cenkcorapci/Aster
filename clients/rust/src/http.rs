@@ -61,7 +61,12 @@ fn bad_answer(what: &str) -> io::Error {
 }
 
 impl Http {
-    pub fn new(url: &str, api_key: Option<String>, timeout: Duration) -> Result<Self> {
+    pub fn new(
+        url: &str,
+        api_key: Option<String>,
+        client_name: Option<String>,
+        timeout: Duration,
+    ) -> Result<Self> {
         let (https, rest) = match url.split_once("://") {
             Some(("http", rest)) => (false, rest),
             Some(("https", rest)) => (true, rest),
@@ -86,6 +91,12 @@ impl Http {
             head.push_str(&format!("X-API-Key: {key}\r\n"));
             if key.contains(|c: char| c.is_control()) {
                 return Err(invalid("the API key contains control characters"));
+            }
+        }
+        if let Some(name) = client_name {
+            head.push_str(&format!("X-Aster-Client: {name}\r\n"));
+            if name.contains(|c: char| c.is_control()) {
+                return Err(invalid("the name of the client contains control characters"));
             }
         }
         if url.contains(|c: char| c.is_control() || c == ' ') {
@@ -304,14 +315,16 @@ mod tests {
 
     #[test]
     fn checks_the_url() {
-        let new = |url| Http::new(url, None, Duration::ZERO);
+        let new = |url| Http::new(url, None, None, Duration::ZERO);
         let http = new("http://[::1]:8080/base/").ok().unwrap();
         assert_eq!((http.host.as_str(), http.port, http.prefix.as_str()), ("::1", 8080, "/base"));
         assert_eq!(new("http://example.com").ok().unwrap().port, 80);
         for bad in ["localhost:8080", "ftp://x", "http://", "http://x:y", "http://a@b", "http://a\r\nb"] {
             assert!(new(bad).is_err(), "{bad}");
         }
-        assert!(Http::new("http://x", Some("a\r\nb".into()), Duration::ZERO).is_err());
+        let bad = Some("a\r\nb".to_string());
+        assert!(Http::new("http://x", bad.clone(), None, Duration::ZERO).is_err());
+        assert!(Http::new("http://x", None, bad, Duration::ZERO).is_err());
         assert_eq!(new("https://x").is_ok(), cfg!(feature = "tls"));
     }
 }

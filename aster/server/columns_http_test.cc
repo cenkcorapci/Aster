@@ -479,6 +479,8 @@ TEST_F(ColumnsHttp, VirtualNodesGiveTheSameAnswers) {
          "columns":{"n":"int","g":"string","s":"sparse"}})";
   Ok("PUT", "whole", "{" + config);
   Ok("PUT", "split", R"({"virtual_nodes":7,)" + config);
+  Ok("PATCH", "split", R"({"ttl_seconds":3600})");
+  Ok("PATCH", "split", R"({"ttl_seconds":0})");
   EXPECT_NE(Call("GET", "split").body.find("\"virtual_nodes\":7"),
             std::string::npos);
   std::mt19937 rng(7);

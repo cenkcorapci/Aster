@@ -67,6 +67,67 @@ shop.search_in("title", title).send()?; // only one of them
 shop.like("sku-1").field("image").send()?;
 ```
 
+## Columns and full-text search
+
+```rust
+use aster_client::{Aggregate, Column, ColumnType, Filter, Match, SparseVector, Stemmer};
+use std::time::Duration;
+
+let title = Column::new(ColumnType::String).stemmer(Stemmer::English).stopwords(["_english_"]);
+let shop = aster
+    .create_collection("shop", 384)
+    .column("title", title) // Column::new(...).search() for the usual settings
+    .column("brand", ColumnType::String)
+    .column("price", ColumnType::Float)
+    .column("terms", ColumnType::Sparse)
+    .settings(Settings::new().ttl(Duration::from_secs(30 * 86400))) // vanish after that
+    .send()?;
+
+let lamp = Document::new("sku-1", vector.clone())
+    .column("title", "Brass desk lamp")
+    .column("brand", "acme")
+    .column("price", 49.5)
+    .column("terms", SparseVector::from([(17, 0.8), (4211, 0.3)]))
+    .ttl(Duration::from_secs(3600)); // unless a document says otherwise
+shop.upsert(&lamp).send()?;
+
+shop.matching(Match::text("title", "desk lamp").all()).send()?; // words
+shop.matching(Match::sparse("terms", [(17, 1.2)])).send()?; // a sparse vector
+let words = Match::text("title", "lamp").weight(2.0);
+shop.search(vector.clone()).matching(words).send()?; // both in one
+
+let offers = shop
+    .search(vector)
+    .filter(Filter::new().lt("price", 60).one_of("brand", ["acme", "other"]))
+    .sort("price")
+    .select(["title", "price"])
+    .group_by("brand") // the best of each
+    .aggregate("offers", Aggregate::count())
+    .aggregate("cheapest", Aggregate::min("price"))
+    .send()?;
+for group in offers {
+    println!("{:?} {:?} {:?}", group.value, group.aggregates, group.hits[0].columns);
+}
+```
+
+With `group_by` or `aggregate` a search returns groups, otherwise hits as always. Columns are read
+as `Value`, with `as_str()`, `as_i64()`, `as_f64()`, `as_sparse()` and more. Bignumbers are strings,
+so that they stay exact. `Value::from_json` and `to_json` convert any other JSON. For a collection
+without vectors there are `create_collection_with_columns` and `Document::with_columns`.
+
+What the types and settings mean: [columns](https://github.com/cenkcorapci/Aster/blob/main/docs/columns.md)
+(server 1.9.0 or newer).
+
+See what is running, and stop it:
+
+```rust
+let aster = Client::builder(url).name("shop-backend").build()?;
+for query in aster.queries().send()? {
+    println!("{} {} {} ms", query.id, query.client, query.running_ms);
+}
+aster.stop_queries("shop-backend").send()?; // or stop_query(&id)
+```
+
 ## Configure and manage
 
 ```rust
@@ -101,13 +162,16 @@ Changing a collection needs server 1.6.0 or newer; indexes, encodings, several v
 ## Clusters
 
 In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
-newer), replication and consistency (`one`, `quorum`, `all`) are set per collection, and can be
-changed while it is in use:
+newer), replication and consistency (`one`, `quorum`, `all`) are set when a collection is created:
 
 ```rust
-let settings = Settings::new().replication_factor(3).read_consistency(Consistency::One);
+use aster_client::{Consistency, Settings};
+
+let settings = Settings::new()
+    .replication_factor(3)
+    .read_consistency(Consistency::One)
+    .virtual_nodes(16);
 let products = aster.create_collection("products", 384).settings(settings).send()?;
-products.configure(Settings::new().replication_factor(2)).send()?;
 products.with_consistency(Consistency::Quorum).get("sku-1").send()?; // for one request
 let nodes = aster.cluster().send()?.nodes; // and their state
 ```

@@ -73,7 +73,7 @@ class Result {
   T& value() & { return std::get<T>(value_); }
   // Lets `std::move(result).value()` and `Make().value()` move the value out.
   T&& value() && { return std::get<T>(std::move(value_)); }
-  const Status& status() const { return std::get<Status>(value_); }
+  Status status() const { return ok() ? Status::Ok() : std::get<Status>(value_); }
 
  private:
   std::variant<T, Status> value_;

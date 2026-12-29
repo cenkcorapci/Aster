@@ -24,9 +24,38 @@
 //! `https://` URLs need the crate feature `tls`, because the standard library
 //! has no TLS.
 
+/// The names that the server has for the variants of an enum.
+macro_rules! names {
+    ($type:ident { $($variant:ident = $name:literal),* }) => {
+        impl $type {
+            fn name(self) -> &'static str {
+                match self {
+                    $($type::$variant => $name,)*
+                    $type::Unknown => "unknown",
+                }
+            }
+
+            fn read(json: Option<&Json>) -> Self {
+                match json.and_then(Json::str) {
+                    $(Some($name) => $type::$variant,)*
+                    _ => $type::Unknown,
+                }
+            }
+        }
+    };
+}
+
+mod columns;
 mod http;
 mod json;
 mod task;
+mod value;
+
+pub use columns::{
+    Aggregate, Column, ColumnInfo, ColumnType, Filter, Match, RunningQuery, Stemmer, TextInfo,
+    Tokenizer,
+};
+pub use value::{SparseVector, Value};
 
 use json::Json;
 use std::collections::BTreeMap;
@@ -156,27 +185,6 @@ pub enum Fusion {
     Score,
 }
 
-/// The names that the server has for the variants of an enum.
-macro_rules! names {
-    ($type:ident { $($variant:ident = $name:literal),* }) => {
-        impl $type {
-            fn name(self) -> &'static str {
-                match self {
-                    $($type::$variant => $name,)*
-                    $type::Unknown => "unknown",
-                }
-            }
-
-            fn read(json: Option<&Json>) -> Self {
-                match json.and_then(Json::str) {
-                    $(Some($name) => $type::$variant,)*
-                    _ => $type::Unknown,
-                }
-            }
-        }
-    };
-}
-
 names!(Metric {
     Cosine = "cosine",
     L2 = "l2",
@@ -195,17 +203,25 @@ names!(Encoding {
     Bits = "bits"
 });
 
-/// A stored vector, or several named ones in `vectors`.
+/// A stored vector, or several named ones in `vectors`, with the values of its
+/// columns.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Document {
     pub id: String,
-    /// Empty if the document has named vectors.
+    /// Empty if the document has named vectors, or none.
     pub vector: Vec<f32>,
     pub tags: Vec<String>,
     pub metadata: String,
     /// Microseconds; the newest write wins. `None` means now.
     pub timestamp: Option<i64>,
     pub vectors: BTreeMap<String, Vec<f32>>,
+    /// The values by the name of the column. A stored document has only those with
+    /// a value.
+    pub columns: BTreeMap<String, Value>,
+    /// How long to keep the document, see [`Document::ttl`]. Not reported.
+    pub ttl: Option<Duration>,
+    /// Only reported: when the document vanishes, in microseconds, if it does.
+    pub expires_at: Option<i64>,
 }
 
 impl Document {
@@ -216,6 +232,12 @@ impl Document {
     /// For a collection with named vectors:
     /// `Document::with_vectors("sku-1").vector("title", title).vector("image", image)`
     pub fn with_vectors(id: impl Into<String>) -> Self {
+        Self { id: id.into(), ..Default::default() }
+    }
+
+    /// For a collection that has only columns:
+    /// `Document::with_columns("1").column("body", "Hello")`
+    pub fn with_columns(id: impl Into<String>) -> Self {
         Self { id: id.into(), ..Default::default() }
     }
 
@@ -242,17 +264,38 @@ impl Document {
         self
     }
 
+    /// Sets the value of a column (server 1.9.0 or newer):
+    /// `.column("title", "Lamp").column("price", 49.5)`
+    pub fn column(mut self, name: impl Into<String>, value: impl Into<Value>) -> Self {
+        self.columns.insert(name.into(), value.into());
+        self
+    }
+
+    /// The document vanishes after this time, rounded up to whole seconds (server
+    /// 1.9.0 or newer). Zero means never. Default what the collection says, see
+    /// [`Settings::ttl`].
+    pub fn ttl(mut self, ttl: Duration) -> Self {
+        self.ttl = Some(ttl);
+        self
+    }
+
     fn write(&self, out: &mut String) -> Result<()> {
         out.push_str("{\"id\":");
         json::string(out, &self.id);
-        // The server refuses a document with both.
-        if !self.vector.is_empty() || self.vectors.is_empty() {
+        if !self.vector.is_empty() {
             out.push_str(",\"vector\":");
             json::floats(out, &self.vector)?;
         }
         if !self.vectors.is_empty() {
             out.push_str(",\"vectors\":");
             json::object(out, &self.vectors, |out, v| json::floats(out, v))?;
+        }
+        if !self.columns.is_empty() {
+            out.push_str(",\"columns\":");
+            json::object(out, &self.columns, |out, value| value.write(out))?;
+        }
+        if let Some(ttl) = self.ttl {
+            out.push_str(&format!(",\"ttl_seconds\":{}", whole_seconds(ttl)));
         }
         out.push_str(",\"tags\":");
         json::strings(out, &self.tags);
@@ -278,8 +321,16 @@ impl Document {
             metadata: json.get("metadata").and_then(Json::str).unwrap_or_default().to_string(),
             timestamp: json.get("timestamp").and_then(Json::number),
             vectors: json.map("vectors", Json::numbers)?,
+            columns: json.map("columns", |v| Some(Value::read(v)))?,
+            ttl: None,
+            expires_at: json.get("expires_at").and_then(Json::number),
         })
     }
+}
+
+/// Rounded up, because 0 would mean forever.
+fn whole_seconds(ttl: Duration) -> u64 {
+    ttl.as_secs().saturating_add((ttl.subsec_nanos() > 0).into())
 }
 
 /// A search result. A higher score is better for every metric.
@@ -287,12 +338,65 @@ impl Document {
 pub struct Hit {
     pub id: String,
     pub score: f64,
-    /// The score in each searched named vector that the document has.
+    /// The score in each searched named vector that the document has, and in each
+    /// column of a [`Match`]. That of an unnamed vector is under `vector`.
     pub scores: BTreeMap<String, f64>,
+    /// The values asked for with [`Search::select`].
+    pub columns: BTreeMap<String, Value>,
+}
+
+impl Hit {
+    fn read(json: &Json) -> Option<Self> {
+        Some(Self {
+            id: json.get("id")?.str()?.to_string(),
+            score: json.get("score")?.number()?,
+            scores: json.map("scores", Json::number)?,
+            columns: json.map("columns", |v| Some(Value::read(v)))?,
+        })
+    }
+
+    fn read_all(json: &Json) -> Option<Vec<Self>> {
+        json.get("hits")?.items()?.iter().map(Self::read).collect()
+    }
+}
+
+/// Hits with the same value in a column, from [`Search::group_by`].
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Group {
+    /// [`Value::Null`] for documents without one, and without
+    /// [`Search::group_by`].
+    pub value: Value,
+    /// How many candidates are in the group. Not all of them are in `hits`, see
+    /// [`Search::group_size`].
+    pub count: u64,
+    /// The numbers asked for with [`Search::aggregate`].
+    pub aggregates: BTreeMap<String, Value>,
+    /// The best of the group.
+    pub hits: Vec<Hit>,
+}
+
+impl Group {
+    fn read_all(json: &Json) -> Option<Vec<Self>> {
+        // The hits are listed one group after the other.
+        let mut hits = Hit::read_all(json)?.into_iter();
+        let read = |group: &Json| {
+            let size = group.get("hits")?.number()?;
+            let group = Self {
+                value: group.get("value").map_or(Value::Null, Value::read),
+                count: group.get("count")?.number()?,
+                aggregates: group.map("aggregates", |v| Some(Value::read(v)))?,
+                hits: hits.by_ref().take(size).collect(),
+            };
+            (group.hits.len() == size).then_some(group)
+        };
+        json.get("groups")?.items()?.iter().map(read).collect()
+    }
 }
 
 /// Settings of a collection, for [`CreateCollection::settings`] and
 /// [`Collection::configure`]. Those not set keep their default or current value.
+/// The server refuses to change those that are fixed once the collection exists.
 ///
 /// Limits default to 0, which means unlimited. Requests over a limit fail with
 /// status 429.
@@ -364,20 +468,36 @@ impl Settings {
         self.set("storage_quota_bytes", bytes)
     }
 
+    /// Documents vanish after this time, rounded up to whole seconds, unless they
+    /// have a [`Document::ttl`] of their own (server 1.9.0 or newer). A change
+    /// counts for new documents. Default zero: they stay.
+    pub fn ttl(self, ttl: Duration) -> Self {
+        self.set("ttl_seconds", whole_seconds(ttl))
+    }
+
+    /// Divides the documents into this many parts, which each find their own nodes
+    /// in a cluster (server 1.9.0 or newer). Default 1, at most 64. Fixed once the
+    /// collection exists.
+    pub fn virtual_nodes(self, parts: u32) -> Self {
+        self.set("virtual_nodes", parts.into())
+    }
+
     /// In a cluster, how many nodes have a copy (server 1.8.0 or newer). Default
-    /// that of the server, normally 3. A change moves the data in the background.
+    /// that of the server, normally 3. Fixed once the collection exists.
     pub fn replication_factor(self, copies: u32) -> Self {
         self.set("replication_factor", copies.into())
     }
 
     /// In a cluster, how many copies a write waits for. Default
-    /// [`Consistency::Quorum`].
+    /// [`Consistency::Quorum`]. Fixed once the collection exists; for single
+    /// requests there is [`Collection::with_consistency`].
     pub fn write_consistency(self, level: Consistency) -> Self {
         self.set_json("write_consistency", format!("\"{}\"", level.name()))
     }
 
     /// In a cluster, how many copies a read or a search asks. Default
-    /// [`Consistency::Quorum`].
+    /// [`Consistency::Quorum`]. Fixed once the collection exists, as
+    /// [`Settings::write_consistency`].
     pub fn read_consistency(self, level: Consistency) -> Self {
         self.set_json("read_consistency", format!("\"{}\"", level.name()))
     }
@@ -519,9 +639,9 @@ impl VectorInfo {
 #[non_exhaustive]
 pub struct CollectionInfo {
     pub name: String,
-    /// The sum of all if the collection has named vectors.
+    /// The sum of all if the collection has named vectors, 0 if it has none.
     pub dimension: u32,
-    /// [`Metric::Unknown`] if the collection has named vectors. The index and the
+    /// [`Metric::Unknown`] if the collection has named vectors or none. The index and the
     /// encoding are unknown then too, and their settings 0: see `vectors`.
     pub metric: Metric,
     pub index: Index,
@@ -539,6 +659,11 @@ pub struct CollectionInfo {
     pub ivf_probes: u32,
     /// The named vectors, if the collection has them.
     pub vectors: BTreeMap<String, VectorInfo>,
+    pub columns: BTreeMap<String, ColumnInfo>,
+    /// When documents without a [`Document::ttl`] vanish. Zero: they stay.
+    pub ttl: Duration,
+    /// See [`Settings::virtual_nodes`]. 0 if the server is older than 1.9.0.
+    pub virtual_nodes: u32,
     /// Only in a cluster, as the rest: how many nodes have a copy.
     pub replication_factor: u32,
     pub write_consistency: Consistency,
@@ -553,7 +678,8 @@ impl CollectionInfo {
     fn read(json: &Json) -> Option<Self> {
         let vectors = json.map("vectors", |v| Some(VectorInfo::read(v)))?;
         // Servers before 1.7.0 have one index and one encoding, and do not tell.
-        let old = vectors.is_empty() && json.get("index").is_none();
+        let columns = json.map("columns", |c| Some(ColumnInfo::read(c)))?;
+        let old = vectors.is_empty() && columns.is_empty() && json.get("index").is_none();
         Some(Self {
             name: json.get("name")?.str()?.to_string(),
             dimension: number(json, "dimension"),
@@ -570,6 +696,9 @@ impl CollectionInfo {
             ivf_lists: number(json, "ivf_lists"),
             ivf_probes: number(json, "ivf_probes"),
             vectors,
+            columns,
+            ttl: Duration::from_secs(number(json, "ttl_seconds")),
+            virtual_nodes: number(json, "virtual_nodes"),
             replication_factor: number(json, "replication_factor"),
             write_consistency: Consistency::read(json.get("write_consistency")),
             read_consistency: Consistency::read(json.get("read_consistency")),
@@ -683,12 +812,20 @@ impl std::fmt::Debug for Client {
 pub struct ClientBuilder {
     url: String,
     api_key: Option<String>,
+    name: Option<String>,
     timeout: Duration,
 }
 
 impl ClientBuilder {
     pub fn api_key(mut self, key: impl Into<String>) -> Self {
         self.api_key = Some(key.into());
+        self
+    }
+
+    /// A name for this program, by which [`Client::queries_of`] and
+    /// [`Client::stop_queries`] know its searches.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
         self
     }
 
@@ -700,7 +837,7 @@ impl ClientBuilder {
 
     /// Fails if the URL cannot be used. Performs no I/O.
     pub fn build(self) -> Result<Client> {
-        let http = http::Http::new(&self.url, self.api_key, self.timeout)?;
+        let http = http::Http::new(&self.url, self.api_key, self.name, self.timeout)?;
         Ok(Client { http: Arc::new(http) })
     }
 }
@@ -712,7 +849,8 @@ impl Client {
     }
 
     pub fn builder(url: impl Into<String>) -> ClientBuilder {
-        ClientBuilder { url: url.into(), api_key: None, timeout: Duration::from_secs(30) }
+        let timeout = Duration::from_secs(30);
+        ClientBuilder { url: url.into(), api_key: None, name: None, timeout }
     }
 
     /// Succeeds when the server answers.
@@ -726,6 +864,7 @@ impl Client {
             collection: self.collection(name),
             config: VectorConfig::new(dimension).metric(Metric::Cosine),
             vectors: BTreeMap::new(),
+            columns: BTreeMap::new(),
         }
     }
 
@@ -749,7 +888,26 @@ impl Client {
             collection: self.collection(name),
             config: VectorConfig { dimension: None, ..VectorConfig::new(0) },
             vectors: BTreeMap::new(),
+            columns: BTreeMap::new(),
         }
+    }
+
+    /// Creates a collection whose documents have only columns and no vectors
+    /// (server 1.9.0 or newer), or returns the existing one of that name unchanged.
+    /// It is searched with [`Collection::matching`].
+    ///
+    /// ```no_run
+    /// # use aster_client::{Client, Column, ColumnType};
+    /// # fn f(aster: Client) -> aster_client::Result<()> {
+    /// let notes = aster
+    ///     .create_collection_with_columns("notes")
+    ///     .column("body", Column::new(ColumnType::Text).search())
+    ///     .send()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn create_collection_with_columns(&self, name: &str) -> CreateCollection {
+        self.create_collection_with_vectors(name)
     }
 
     /// Describes every collection.
@@ -776,6 +934,37 @@ impl Client {
     /// The nodes of the cluster and their state (server 1.8.0 or newer).
     pub fn cluster(&self) -> Request<Cluster> {
         Request::new(self, "GET", "/v1/cluster".into(), Ok(String::new()), Cluster::read)
+    }
+
+    /// The searches that are running now, the longest first (server 1.9.0 or
+    /// newer).
+    pub fn queries(&self) -> Request<Vec<RunningQuery>> {
+        self.list_queries("/v1/queries".into())
+    }
+
+    /// Those of the clients with this [name](ClientBuilder::name).
+    pub fn queries_of(&self, client_name: &str) -> Request<Vec<RunningQuery>> {
+        self.list_queries(format!("/v1/queries?client={}", escape(client_name)))
+    }
+
+    fn list_queries(&self, path: String) -> Request<Vec<RunningQuery>> {
+        Request::new(self, "GET", path, Ok(String::new()), |json| {
+            json.get("queries")?.items()?.iter().map(RunningQuery::read).collect()
+        })
+    }
+
+    /// Stops one search, which then fails with status 499. Fails with status 404
+    /// if it is not running.
+    pub fn stop_query(&self, id: &str) -> Request<()> {
+        let path = format!("/v1/queries/{}", escape(id));
+        Request::new(self, "DELETE", path, Ok(String::new()), |_| Some(()))
+    }
+
+    /// Stops all searches of the clients with this [name](ClientBuilder::name).
+    /// Returns how many.
+    pub fn stop_queries(&self, client_name: &str) -> Request<u64> {
+        let path = format!("/v1/queries?client={}", escape(client_name));
+        Request::new(self, "DELETE", path, Ok(String::new()), |json| json.get("stopped")?.number())
     }
 
     /// Flushes every collection, for example before a shutdown. Returns how many.
@@ -846,14 +1035,16 @@ impl<T: Send + 'static> IntoFuture for Request<T> {
     }
 }
 
-/// From [`Client::create_collection`] or
-/// [`Client::create_collection_with_vectors`].
+/// From [`Client::create_collection`],
+/// [`Client::create_collection_with_vectors`] or
+/// [`Client::create_collection_with_columns`].
 #[must_use = "a request does nothing until it is sent or awaited"]
 pub struct CreateCollection {
     collection: Collection,
-    /// Without a dimension if there are named vectors.
+    /// Without a dimension if there are named vectors or none.
     config: VectorConfig,
     vectors: BTreeMap<String, VectorConfig>,
+    columns: BTreeMap<String, Column>,
 }
 
 impl CreateCollection {
@@ -882,6 +1073,14 @@ impl CreateCollection {
         self
     }
 
+    /// Adds a column (server 1.9.0 or newer):
+    /// `.column("price", ColumnType::Float)`. See [`Column`] for full-text search.
+    /// Columns are fixed once the collection exists.
+    pub fn column(mut self, name: impl Into<String>, column: impl Into<Column>) -> Self {
+        self.columns.insert(name.into(), column.into());
+        self
+    }
+
     /// `.settings(Settings::new().hnsw_m(32).max_vectors(1_000_000))`
     pub fn settings(mut self, settings: Settings) -> Self {
         self.config.settings = settings;
@@ -889,21 +1088,25 @@ impl CreateCollection {
     }
 
     fn body(&self) -> Result<String> {
-        let mut body = String::from("{");
+        let mut parts = Vec::new();
         if !self.vectors.is_empty() {
-            body.push_str("\"vectors\":");
-            json::object(&mut body, &self.vectors, |out, vector| {
+            let mut vectors = String::from("\"vectors\":");
+            json::object(&mut vectors, &self.vectors, |out, vector| {
                 out.push_str(&format!("{{{}}}", vector.fields()));
                 Ok(())
             })?;
+            parts.push(vectors);
         }
         let fields = self.config.fields();
-        if !self.vectors.is_empty() && !fields.is_empty() {
-            body.push(',');
+        if !fields.is_empty() {
+            parts.push(fields);
         }
-        body.push_str(&fields);
-        body.push('}');
-        Ok(body)
+        if !self.columns.is_empty() {
+            let mut columns = String::from("\"columns\":");
+            json::object(&mut columns, &self.columns, |out, column| column.write(out))?;
+            parts.push(columns);
+        }
+        Ok(format!("{{{}}}", parts.join(",")))
     }
 
     pub fn send(self) -> Result<Collection> {
@@ -996,39 +1199,32 @@ impl Collection {
 
     /// Starts a search for the nearest documents.
     pub fn search(&self, vector: impl Into<Vec<f32>>) -> Search {
-        Search { vector: Some(vector.into()), ..self.new_search() }
+        self.start(Query { vector: Some(vector.into()), ..Default::default() })
     }
 
     /// Starts a search in a named vector (server 1.7.0 or newer). Add others with
     /// [`Search::vector`] to find what is near in all of them:
     /// `shop.search_in("title", title).vector("image", image)`
     pub fn search_in(&self, name: impl Into<String>, vector: impl Into<Vec<f32>>) -> Search {
-        self.new_search().vector(name, vector)
+        self.start(Query::default()).vector(name, vector)
     }
 
     /// Starts a search for documents near a stored one, which is not among the
     /// hits (server 1.7.0 or newer). It fails with status 404 if there is no such
     /// document.
     pub fn like(&self, id: impl Into<String>) -> Search {
-        Search { like: Some(id.into()), ..self.new_search() }
+        self.start(Query { like: Some(id.into()), ..Default::default() })
     }
 
-    fn new_search(&self) -> Search {
-        Search {
-            collection: self.clone(),
-            vector: None,
-            vectors: BTreeMap::new(),
-            like: None,
-            fields: Vec::new(),
-            top_k: 10,
-            offset: None,
-            min_score: None,
-            ef_search: None,
-            probes: None,
-            tags: Vec::new(),
-            weights: BTreeMap::new(),
-            fusion: None,
-        }
+    /// Starts a search for words or a sparse vector in a column, without vectors
+    /// (server 1.9.0 or newer):
+    /// `shop.matching(Match::text("title", "desk lamp"))`
+    pub fn matching(&self, what: Match) -> Search {
+        self.start(Query::default()).matching(what)
+    }
+
+    fn start(&self, query: Query) -> Search {
+        Search { collection: self.clone(), query, read: Hit::read_all }
     }
 
     /// The configuration.
@@ -1037,7 +1233,9 @@ impl Collection {
     }
 
     /// Changes settings of the running collection and returns the new
-    /// configuration (server 1.6.0 or newer).
+    /// configuration (server 1.6.0 or newer). These can change: the limits,
+    /// [`Settings::hnsw_ef_search`], [`Settings::ivf_probes`] and [`Settings::ttl`].
+    /// Others fail with status 400.
     ///
     /// ```no_run
     /// # use aster_client::{Collection, Settings};
@@ -1083,92 +1281,50 @@ impl Collection {
     }
 }
 
-/// A search that has not been sent yet, from [`Collection::search`],
-/// [`Collection::search_in`] or [`Collection::like`]. Clone it to send it more
-/// than once.
-#[derive(Debug, Clone)]
-#[must_use = "a search does nothing until it is sent or awaited"]
-pub struct Search {
-    collection: Collection,
+/// What a [`Search`] asks for.
+#[derive(Debug, Clone, Default)]
+struct Query {
     vector: Option<Vec<f32>>,
     vectors: BTreeMap<String, Vec<f32>>,
     like: Option<String>,
+    matches: Vec<Match>,
     fields: Vec<String>,
-    top_k: u32,
+    top_k: Option<u32>,
     offset: Option<u32>,
     min_score: Option<f64>,
     ef_search: Option<u32>,
     probes: Option<u32>,
     tags: Vec<String>,
+    vector_weight: Option<f64>,
     weights: BTreeMap<String, f64>,
     fusion: Option<Fusion>,
+    select: Vec<String>,
+    candidates: Option<u32>,
+    /// One of them must hold.
+    filters: Option<Vec<Filter>>,
+    sort: Vec<String>,
+    group_by: Option<String>,
+    group_size: Option<u32>,
+    aggregates: BTreeMap<String, Aggregate>,
 }
 
-impl Search {
-    /// How many documents to return. Default 10.
-    pub fn top_k(mut self, count: u32) -> Self {
-        self.top_k = count;
-        self
-    }
+/// A search that has not been sent yet, from [`Collection::search`],
+/// [`Collection::search_in`], [`Collection::like`] or [`Collection::matching`].
+/// Clone it to send it more than once.
+///
+/// It finds a list of [`Hit`]s, or after [`Search::group_by`] or
+/// [`Search::aggregate`] a list of [`Group`]s.
+#[derive(Debug, Clone)]
+#[must_use = "a search does nothing until it is sent or awaited"]
+pub struct Search<T = Vec<Hit>> {
+    collection: Collection,
+    query: Query,
+    read: fn(&Json) -> Option<T>,
+}
 
-    /// Leaves out this many of the best, to get the next page.
-    pub fn offset(mut self, count: u32) -> Self {
-        self.offset = Some(count);
-        self
-    }
-
-    /// Only documents that score at least this much.
-    pub fn min_score(mut self, score: f64) -> Self {
-        self.min_score = Some(score);
-        self
-    }
-
-    /// Higher finds more of the true neighbours and takes longer.
-    pub fn ef_search(mut self, ef: u32) -> Self {
-        self.ef_search = Some(ef);
-        self
-    }
-
-    /// Only documents with this tag, and all others given.
-    pub fn tag(mut self, tag: impl Into<String>) -> Self {
-        self.tags.push(tag.into());
-        self
-    }
-
-    /// Same as [`Search::ef_search`] for an [`Index::Ivf`]: how many lists to read.
-    pub fn probes(mut self, lists: u32) -> Self {
-        self.probes = Some(lists);
-        self
-    }
-
-    /// Adds a named vector to search for, see [`Collection::search_in`].
-    pub fn vector(mut self, name: impl Into<String>, values: impl Into<Vec<f32>>) -> Self {
-        self.vectors.insert(name.into(), values.into());
-        self
-    }
-
-    /// With [`Collection::like`]: compares only this named vector, and all others
-    /// given. Default all that the document has.
-    pub fn field(mut self, name: impl Into<String>) -> Self {
-        self.fields.push(name.into());
-        self
-    }
-
-    /// How much a named vector counts. Default 1.
-    pub fn weight(mut self, name: impl Into<String>, weight: f64) -> Self {
-        self.weights.insert(name.into(), weight);
-        self
-    }
-
-    /// How the scores in several named vectors become one. Default
-    /// [`Fusion::Rank`].
-    pub fn fusion(mut self, fusion: Fusion) -> Self {
-        self.fusion = Some(fusion);
-        self
-    }
-
+impl Query {
     fn body(&self) -> Result<String> {
-        let mut body = format!("{{\"top_k\":{}", self.top_k);
+        let mut body = format!("{{\"top_k\":{}", self.top_k.unwrap_or(10));
         if let Some(vector) = &self.vector {
             body.push_str(",\"vector\":");
             json::floats(&mut body, vector)?;
@@ -1181,6 +1337,10 @@ impl Search {
             body.push_str(",\"like\":");
             json::string(&mut body, id);
         }
+        if !self.matches.is_empty() {
+            body.push_str(",\"match\":");
+            json::array(&mut body, &self.matches, |out, m| m.write(out))?;
+        }
         let counts =
             [("offset", self.offset), ("ef_search", self.ef_search), ("probes", self.probes)];
         for (key, count) in counts {
@@ -1188,11 +1348,14 @@ impl Search {
                 body.push_str(&format!(",\"{key}\":{count}"));
             }
         }
-        if let Some(score) = self.min_score {
-            body.push_str(",\"min_score\":");
-            json::float(&mut body, score)?;
+        for (key, value) in [("min_score", self.min_score), ("weight", self.vector_weight)] {
+            if let Some(value) = value {
+                body.push_str(&format!(",\"{key}\":"));
+                json::float(&mut body, value)?;
+            }
         }
-        for (key, names) in [("tags", &self.tags), ("fields", &self.fields)] {
+        let lists = [("tags", &self.tags), ("fields", &self.fields), ("columns", &self.select)];
+        for (key, names) in lists {
             if !names.is_empty() {
                 body.push_str(&format!(",\"{key}\":"));
                 json::strings(&mut body, names);
@@ -1209,32 +1372,221 @@ impl Search {
             };
             body.push_str(&format!(",\"fusion\":\"{name}\""));
         }
+        let refine = self.refine()?;
+        if !refine.is_empty() {
+            body.push_str(&format!(",\"refine\":{{{}}}", refine.join(",")));
+        }
         body.push('}');
         Ok(body)
     }
 
-    /// The nearest documents, best first.
-    pub fn send(self) -> Result<Vec<Hit>> {
-        let path = format!("/search{}", self.collection.query);
-        let request = self.collection.request("POST", &path, self.body(), |json| {
-            let hit = |h: &Json| {
-                Some(Hit {
-                    id: h.get("id")?.str()?.to_string(),
-                    score: h.get("score")?.number()?,
-                    scores: h.map("scores", Json::number)?,
-                })
-            };
-            json.get("hits")?.items()?.iter().map(hit).collect::<Option<Vec<_>>>()
-        });
-        request.send()
+    /// The members of `refine`.
+    fn refine(&self) -> Result<Vec<String>> {
+        let mut parts = Vec::new();
+        let counts = [("candidates", self.candidates), ("group_size", self.group_size)];
+        for (key, count) in counts {
+            if let Some(count) = count {
+                parts.push(format!("\"{key}\":{count}"));
+            }
+        }
+        if let Some(filters) = &self.filters {
+            // The server would take it for no condition at all.
+            if filters.is_empty() {
+                return Err(Error::Invalid("filter_any needs at least one filter".into()));
+            }
+            // One that is always true makes the others pointless.
+            if !filters.iter().any(Filter::is_empty) {
+                let mut part = String::from("\"where\":");
+                json::array(&mut part, filters, |out, filter| filter.write(out))?;
+                parts.push(part);
+            }
+        }
+        if !self.sort.is_empty() {
+            let mut part = String::from("\"sort\":");
+            json::strings(&mut part, &self.sort);
+            parts.push(part);
+        }
+        if let Some(column) = &self.group_by {
+            let mut part = String::from("\"group_by\":");
+            json::string(&mut part, column);
+            parts.push(part);
+        }
+        if !self.aggregates.is_empty() {
+            let mut part = String::from("\"aggregate\":");
+            json::object(&mut part, &self.aggregates, |out, a| a.write(out))?;
+            parts.push(part);
+        }
+        Ok(parts)
     }
 }
 
-impl IntoFuture for Search {
-    type Output = Result<Vec<Hit>>;
-    type IntoFuture = BoxFuture<Vec<Hit>>;
+impl<T> Search<T> {
+    /// How many documents to return. Default 10.
+    pub fn top_k(mut self, count: u32) -> Self {
+        self.query.top_k = Some(count);
+        self
+    }
 
-    fn into_future(self) -> BoxFuture<Vec<Hit>> {
+    /// Leaves out this many of the best, to get the next page.
+    pub fn offset(mut self, count: u32) -> Self {
+        self.query.offset = Some(count);
+        self
+    }
+
+    /// Only documents that score at least this much.
+    pub fn min_score(mut self, score: f64) -> Self {
+        self.query.min_score = Some(score);
+        self
+    }
+
+    /// Higher finds more of the true neighbours and takes longer.
+    pub fn ef_search(mut self, ef: u32) -> Self {
+        self.query.ef_search = Some(ef);
+        self
+    }
+
+    /// Only documents with this tag, and all others given.
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.query.tags.push(tag.into());
+        self
+    }
+
+    /// Same as [`Search::ef_search`] for an [`Index::Ivf`]: how many lists to read.
+    pub fn probes(mut self, lists: u32) -> Self {
+        self.query.probes = Some(lists);
+        self
+    }
+
+    /// Adds a named vector to search for, see [`Collection::search_in`].
+    pub fn vector(mut self, name: impl Into<String>, values: impl Into<Vec<f32>>) -> Self {
+        self.query.vectors.insert(name.into(), values.into());
+        self
+    }
+
+    /// With [`Collection::like`]: compares only this named vector, and all others
+    /// given. Default all that the document has.
+    pub fn field(mut self, name: impl Into<String>) -> Self {
+        self.query.fields.push(name.into());
+        self
+    }
+
+    /// Adds a search for words or a sparse vector in a column, see
+    /// [`Collection::matching`]. With a vector this finds both what means the same
+    /// and what has the same words:
+    /// `shop.search(vector).matching(Match::text("title", "lamp").weight(2.0))`
+    pub fn matching(mut self, what: Match) -> Self {
+        self.query.matches.push(what);
+        self
+    }
+
+    /// How much an unnamed vector counts next to a [`Match`]. Default 1.
+    pub fn vector_weight(mut self, weight: f64) -> Self {
+        self.query.vector_weight = Some(weight);
+        self
+    }
+
+    /// How much a named vector counts. Default 1. A [`Match`] has its own
+    /// [`Match::weight`].
+    pub fn weight(mut self, name: impl Into<String>, weight: f64) -> Self {
+        self.query.weights.insert(name.into(), weight);
+        self
+    }
+
+    /// How the scores in several vectors and columns become one. Default
+    /// [`Fusion::Rank`].
+    pub fn fusion(mut self, fusion: Fusion) -> Self {
+        self.query.fusion = Some(fusion);
+        self
+    }
+
+    /// Returns the values of these columns with the hits, `"*"` for all:
+    /// `.select(["title", "price"])`
+    pub fn select<S: Into<String>>(mut self, columns: impl IntoIterator<Item = S>) -> Self {
+        self.query.select.extend(columns.into_iter().map(Into::into));
+        self
+    }
+
+    /// Only documents with these values, and all other filters given. For
+    /// conditions that most searches have, [tags](Search::tag) are faster.
+    ///
+    /// Filters, sorting, groups and aggregates work on the best candidates of a
+    /// search, not on the whole collection. See [`Search::candidates`].
+    pub fn filter(self, filter: Filter) -> Self {
+        self.filter_any([filter])
+    }
+
+    /// Only documents for which one of these filters holds, and all other filters
+    /// given.
+    pub fn filter_any(mut self, filters: impl IntoIterator<Item = Filter>) -> Self {
+        let any: Vec<Filter> = filters.into_iter().collect();
+        self.query.filters = Some(match self.query.filters {
+            Some(before) => before.iter().flat_map(|a| any.iter().map(|b| a.join(b))).collect(),
+            None => any,
+        });
+        self
+    }
+
+    /// Orders by a column instead of the score, and those that are equal by the
+    /// next one given. `"-price"` begins with the highest, `"score"` is the score.
+    pub fn sort(mut self, column: impl Into<String>) -> Self {
+        self.query.sort.push(column.into());
+        self
+    }
+
+    /// How many of the best documents to filter, sort and group, up to 10,000. By
+    /// default the server looks further until enough remain.
+    pub fn candidates(mut self, count: u32) -> Self {
+        self.query.candidates = Some(count);
+        self
+    }
+
+    /// Finds the best document of each value in this column, as a list of
+    /// [`Group`]s. [`Search::top_k`] and [`Search::offset`] then count groups.
+    ///
+    /// ```no_run
+    /// # use aster_client::{Aggregate, Collection};
+    /// # fn f(shop: Collection, vector: Vec<f32>) -> aster_client::Result<()> {
+    /// let cheapest = Aggregate::min("price");
+    /// for group in shop.search(vector).group_by("brand").aggregate("cheapest", cheapest).send()? {
+    ///     println!("{:?} {:?} {}", group.value, group.aggregates["cheapest"], group.hits[0].id);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn group_by(mut self, column: impl Into<String>) -> Search<Vec<Group>> {
+        self.query.group_by = Some(column.into());
+        self.grouped()
+    }
+
+    /// How many documents of each group to return. Default 1.
+    pub fn group_size(mut self, count: u32) -> Self {
+        self.query.group_size = Some(count);
+        self
+    }
+
+    /// Adds a number about each group under this name. Without
+    /// [`Search::group_by`] there is one [`Group`] with all hits.
+    pub fn aggregate(mut self, name: impl Into<String>, what: Aggregate) -> Search<Vec<Group>> {
+        self.query.aggregates.insert(name.into(), what);
+        self.grouped()
+    }
+
+    fn grouped(self) -> Search<Vec<Group>> {
+        Search { collection: self.collection, query: self.query, read: Group::read_all }
+    }
+
+    /// Sends the search and blocks until it is answered. Returns the best first.
+    pub fn send(self) -> Result<T> {
+        let path = format!("/search{}", self.collection.query);
+        self.collection.request("POST", &path, self.query.body(), self.read).send()
+    }
+}
+
+impl<T: Send + 'static> IntoFuture for Search<T> {
+    type Output = Result<T>;
+    type IntoFuture = BoxFuture<T>;
+
+    fn into_future(self) -> BoxFuture<T> {
         Box::pin(task::Task::new(move || self.send()))
     }
 }
@@ -1273,7 +1625,7 @@ mod tests {
     fn sends_only_what_is_set() {
         let client = Client::new("http://x").unwrap();
         let col = client.collection("c");
-        assert_eq!(col.search([1.0]).body().unwrap(), r#"{"top_k":10,"vector":[1]}"#);
+        assert_eq!(col.search([1.0]).query.body().unwrap(), r#"{"top_k":10,"vector":[1]}"#);
         assert_eq!(
             client.create_collection("c", 2).body().unwrap(),
             r#"{"dimension":2,"metric":"cosine"}"#
@@ -1283,6 +1635,47 @@ mod tests {
             named.vector("t", VectorConfig::new(2).hnsw_m(8)).body().unwrap(),
             r#"{"vectors":{"t":{"dimension":2,"hnsw_m":8}}}"#
         );
+    }
+
+    #[test]
+    fn writes_columns_and_refines() {
+        let client = Client::new("http://x").unwrap();
+        let title = Column::new(ColumnType::String).k1(1.5).stopwords(["_english_", "a\"b"]);
+        let texts = client.create_collection_with_columns("c").column("title", title);
+        assert_eq!(
+            texts.column("n", ColumnType::Int).body().unwrap(),
+            r#"{"columns":{"n":{"type":"int"},"title":{"type":"string","k1":1.5,"search":true,"stopwords":["_english_","a\"b"]}}}"#
+        );
+        let mut out = String::new();
+        let doc = Document::with_columns("a").column("n", None::<i64>);
+        doc.ttl(Duration::from_millis(1001)).write(&mut out).unwrap();
+        assert_eq!(out, r#"{"id":"a","columns":{"n":null},"ttl_seconds":2,"tags":[],"metadata":""}"#);
+
+        let col = client.collection("c");
+        let refine = |search: Search| search.query.refine().map(|parts| parts.join(","));
+        let (a, b) = (Filter::new().gt("n", 1), Filter::new().is_null("m"));
+        let both = col.search([1.0]).filter(a.clone().lt("n", 5)).filter_any([a, b]);
+        assert_eq!(
+            refine(both.clone()).unwrap(),
+            r#""where":[{"n":{"gt":1,"lt":5,"gt":1}},{"m":null,"n":{"gt":1,"lt":5}}]"#
+        );
+        assert_eq!(refine(col.search([1.0]).filter(Filter::new())).unwrap(), "");
+        assert!(refine(both.filter_any([])).is_err());
+        assert!(refine(col.search([1.0]).filter(Filter::new().eq("n", f64::NAN))).is_err());
+    }
+
+    #[test]
+    fn reads_groups() {
+        let read = |text| Group::read_all(&json::parse(text).unwrap());
+        let groups = read(
+            r#"{"hits":[{"id":"a","score":1},{"id":"b","score":1},{"id":"c","score":0}],
+                "groups":[{"value":"x","hits":2,"count":5},{"value":null,"hits":1,"count":1}]}"#,
+        )
+        .unwrap();
+        assert_eq!((groups[0].hits.len(), groups[0].count), (2, 5));
+        assert_eq!((groups[1].hits[0].id.as_str(), &groups[1].value), ("c", &Value::Null));
+        assert_eq!(read(r#"{"hits":[],"groups":[{"hits":1,"count":1}]}"#), None);
+        assert_eq!(read(r#"{"hits":[],"groups":[]}"#), Some(Vec::new()));
     }
 
     #[test]

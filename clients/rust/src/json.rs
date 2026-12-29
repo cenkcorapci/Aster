@@ -96,6 +96,22 @@ pub fn strings(out: &mut String, items: &[String]) {
     out.push(']');
 }
 
+pub fn array<T>(
+    out: &mut String,
+    items: &[T],
+    write: impl Fn(&mut String, &T) -> Result<()>,
+) -> Result<()> {
+    out.push('[');
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        write(out, item)?;
+    }
+    out.push(']');
+    Ok(())
+}
+
 pub fn floats(out: &mut String, items: &[f32]) -> Result<()> {
     out.push('[');
     for (i, item) in items.iter().enumerate() {
@@ -138,6 +154,9 @@ pub fn object<T>(
     Ok(())
 }
 
+/// A value in a json column has up to 64 levels, and an answer some around it.
+const MAX_DEPTH: usize = 72;
+
 pub fn parse(text: &str) -> Option<Json<'_>> {
     let mut p = Parser { text, at: 0 };
     let value = p.value(0)?;
@@ -170,7 +189,7 @@ impl<'a> Parser<'a> {
     }
 
     fn value(&mut self, depth: usize) -> Option<Json<'a>> {
-        if depth > 64 {
+        if depth > MAX_DEPTH {
             return None;
         }
         self.space();
