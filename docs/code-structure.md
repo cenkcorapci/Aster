@@ -47,9 +47,10 @@ cli / bench / embedded
 ```
 
 In `distributed`, the ring and gossip do not depend on storage; replication sits
-above `db`. Neither server uses this package: `cluster` replicates whole collections, on top of
-`server`, whose `CollectionStore` interface it implements next to the `Catalog` of a single
-node. See [cluster](cluster.md).
+above `db`. Neither server uses this package. `cluster` replicates collections, on top of `server`, whose
+`CollectionStore` interface it implements next to the `Catalog` of a single node. Above both,
+`server/partitioned_store` splits a collection into virtual nodes, which are collections of
+their own to the layers below, and merges the answers. See [cluster](cluster.md).
 
 ## Profiles (`aster/core/features.h`)
 

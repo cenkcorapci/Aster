@@ -484,8 +484,10 @@ enhancements.
 
 This section describes the target, in which a collection is split over nodes. Its ring, gossip
 and rebalancing exist as library code in `aster/distributed`. The servers replicate since
-1.8.0, but keep a collection whole on each of its nodes, so that a search needs no
-scatter-gather over ranges: see [cluster](cluster.md).
+1.8.0 and, since 1.9.0, can split a collection into a fixed number of
+[virtual nodes](cluster.md#virtual-nodes) by the hash of the id. They do not use the ring.
+Without virtual nodes a collection is whole on each of its nodes, and a search needs no
+scatter-gather.
 
 Everything above is per node — in fact per **vnode**: each vnode's data is
 an independent LSM tree with independent segments and graphs. This is what

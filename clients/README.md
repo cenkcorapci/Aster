@@ -15,7 +15,7 @@ third-party dependencies. Examples:
 | `go/` | `github.com/cenkcorapci/Aster/clients/go` | Git tag `clients/go/vX.Y.Z` |
 | `cpp/` | `aster_client.h` | none; one header, or CMake or Bazel |
 
-All share the version of the server. A `vX.Y.Z` tag publishes them; see
+All share the version of the server. How they are released is in
 [publishing](../docs/publishing.md).
 
 ## Integration tests

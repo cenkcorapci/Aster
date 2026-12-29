@@ -174,6 +174,47 @@ A row needs at least one of the vectors. `Db::Options::vectors` replaces `dimens
 `metric`, `index` and `vector_encoding`, and is fixed for the life of the `data_dir`. How
 ranks and scores are combined: [indexing reference](../indexing.md#44-several-vectors-per-row).
 
+## Columns, words and expiry
+
+[Columns](../columns.md) are typed values next to the vector. Searches return them, and find
+rows by the words in those with `search`:
+
+```cpp
+aster::Db::Options opt;
+opt.data_dir = "/var/lib/aster/products";
+opt.dimension = 384;                  // leave out for rows without a vector
+opt.columns = {
+    {.name = "title", .type = aster::ColumnType::kString, .search = true},
+    {.name = "price", .type = aster::ColumnType::kFloat}};
+auto db = std::move(aster::Db::Open(opt).value());
+
+aster::Row row;
+row.id = "sku-1";
+row.timestamp = 1;
+row.vector = embedding;
+aster::AppendField(0, "Red desk lamp", &row.fields);          // in the order of the columns
+aster::AppendField(1, aster::FloatValue(29.9), &row.fields);  // leave out what has no value
+row.expires_at = 1893456000000000;    // microseconds since the epoch; 0 = never
+if (auto st = db->Upsert(std::move(row)); !st.ok()) { /* wrong type, too long … */ }
+
+aster::SearchRequest req;
+req.vector = embedding;               // leave out to search by words alone
+req.match = {{.column = "title", .text = "desk lamp"}};
+req.columns = {"price"};
+for (const auto& hit : db->Search(req)) {
+  if (auto price = aster::FindField(hit.fields, 1)) {
+    std::cout << hit.id << " " << aster::FloatOf(*price) << "\n";
+  }
+}
+```
+
+Columns are fixed for the life of the `data_dir`. From `expires_at` on, a row is as good as
+deleted; merges remove it from the files. Filtering, sorting and grouping hits is a step after
+the search: `aster::Refine` in [`aster/query/refine.h`](../../aster/query/refine.h).
+
+Set `req.cancel` to a `std::atomic<bool>` to end a search from another thread. `TrySearch`
+then returns `kCancelled`.
+
 ## Flush and compact
 
 ```cpp
@@ -238,7 +279,7 @@ Details: [deploy/sim-arduino/README.md](../../deploy/sim-arduino/README.md).
 
 ## Ops checklist
 
-1. Pick the vectors, metric, index and encoding once; they are fixed for that DB directory.
+1. Pick the vectors, columns, metric, index and encoding once; they are fixed for that DB directory.
    Without a `dimension`, a durable database takes that of its first row.
 2. Use durable mode. `kAlways` syncs before every acknowledgement; `kEveryMs` groups
    syncs and can lose the last few milliseconds on power loss.

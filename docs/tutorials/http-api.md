@@ -120,7 +120,7 @@ slightly from what was sent. Details: [vector encoding](../vector-encoding.md).
 
 `PATCH /v1/collections/{name}` changes `hnsw_ef_search`, `ivf_probes`, `ttl_seconds` and the four
 limits while the collection is in use. Fields left out keep their value. The change is stored, and the
-answer is the new configuration, as from `GET`:
+answer is the new configuration, as from `GET`. `BASE` and `KEY` are set as in the [example](#example):
 
 ```bash
 curl -s "${KEY[@]}" -X PATCH "$BASE/v1/collections/products" \

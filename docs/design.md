@@ -3,9 +3,10 @@
 Target architecture: Cassandra-style peer-to-peer vector database with LSM
 storage and **per-segment HNSW** indexes. C++20, Bazel, CPU-only search.
 
-This page describes the target, not only what ships. What a cluster of servers does today, with
-whole collections as the unit of placement, is in [cluster.md](cluster.md). The ring, gossip and
-rebalancing described here are library code for splitting collections later. The README has a
+This page describes the target, not only what ships. What a cluster of servers does today is in
+[cluster.md](cluster.md): it places whole collections, or the
+[virtual nodes](cluster.md#virtual-nodes) that a collection is split into. The ring, gossip and
+rebalancing described here are library code that the servers do not use. The README has a
 [feature status table](../README.md#feature-status), and the
 [development plan](development-plan.md) has the milestones.
 
@@ -153,7 +154,7 @@ columns are checked among the best candidates of a search instead ([indexing](in
 
 ### CPU
 
-SIMD distance kernels (AVX2/512, NEON, scalar). Metrics: L2, dot, cosine.
+SIMD distance kernels (AVX2/512, NEON, scalar). Metrics: cosine, dot, L2, L1, Hamming, Jaccard.
 Aligned contiguous vectors, one or several per row; compact encodings (`float16` /
 `int8_sq` / `binary_rabitq`) via `VectorEncoding` — see [`vector-encoding.md`](vector-encoding.md).
 

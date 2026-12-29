@@ -104,7 +104,8 @@ These are short runs on a laptop that was doing other work, so the
 | Recall 0.99 on GloVe with `ef` up to 512 | Not reached by any engine |
 
 Not measured yet: more than 100,000 vectors in this suite, data larger than RAM,
-many collections, sustained load, and Milvus at equal recall. The Cassandra rows were
+many collections, sustained load, and Milvus at equal recall. Aster alone, with columns and
+up to 1,000,000 rows, is under [columns](docs/columns.md#how-it-works). The Cassandra rows were
 measured on a rented x86 server, the others on an Apple M4 laptop.
 
 [All results](docs/benchmarks/results.md) ·
@@ -163,8 +164,9 @@ flowchart LR
 - **Vector search inside a C++ application**, without a separate service.
 - **Edge devices**, with the edge and tiny build profiles.
 
-Choose something else if you need GPU search, or to find documents by their fields
-alone. Aster filters by tags during a search, and by
+Choose something else if you need GPU search, or to list every document whose fields
+meet a condition. Aster finds documents by vectors and by
+[words](docs/columns.md#full-text-search), filters by tags during a search, and by
 [columns](docs/columns.md#refining) among its best candidates.
 
 ## Feature status
@@ -188,7 +190,7 @@ alone. Aster filters by tags during a search, and by
 | TLS on HTTP | Not available; terminate it in a proxy |
 | Object storage tiers | Engine code only, not reachable from `aster serve` |
 | [Cluster](docs/cluster.md): replication and failover, set per collection | Available since 1.8.0 |
-| [Virtual nodes](docs/cluster.md#virtual-nodes): one collection over several nodes | Available |
+| [Virtual nodes](docs/cluster.md#virtual-nodes): one collection over several nodes | Available since 1.9.0 |
 
 Milestones are in the [development plan](docs/development-plan.md).
 
@@ -333,7 +335,8 @@ building a real release.
 | `clients/` | Client libraries and the Thrift conformance corpus |
 | `benchmarks/` | Performance lab harness |
 | `deploy/` | kind, MinIO, comparison, scale, and simulation harnesses |
-| `docs/` | Tutorials, operational guides, architecture, and roadmap |
+| `docs/` | Guides, operation, architecture, and roadmap |
+| `tutorials/` | Complete example programs, tested against a server |
 | `tla/` | TLA+ specifications |
 | `scripts/` | Build, coverage, image, release, and installer tooling |
 
@@ -352,6 +355,9 @@ building a real release.
 | Encodings, memory, indexing | [Vector encodings](docs/vector-encoding.md) · [RAM efficiency](docs/ram-efficiency.md) · [Indexing](docs/indexing.md) |
 | Benchmarks | [Performance lab](docs/benchmarks/README.md) |
 | Releases | [Versioning](docs/versioning.md) · [Publishing clients](docs/publishing.md) · [Changelog](CHANGELOG.md) |
+
+Programs to start from, such as document search with a language model, are in
+[tutorials](tutorials/README.md).
 
 ## Contributing and license
 

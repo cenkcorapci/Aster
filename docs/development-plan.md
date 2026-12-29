@@ -40,7 +40,7 @@ not establish that the gate was met.
 | M9 — 1.0 hardening | Not started | Published targets, security review, and operations-doc gate |
 
 Open areas include remaining durable-engine evidence, the Thrift client
-transport, a server that uses the distribution code, tenancy, and hardening. M2 and M3 are
+transport, encryption between nodes, tenancy, and hardening. M2 and M3 are
 not unstarted: their recorded implementation work is complete, while their
 milestone gates still need evidence.
 
@@ -97,17 +97,18 @@ in CI. Remaining: Thrift transport, retries/failover, conformance suite. Depends
 
 ### M6 — Release engineering (done)
 
-Done. A `vX.Y.Z` tag publishes to PyPI, crates.io, npm and Maven Central, tags the
-Go module, and pushes the image to GHCR. See [publishing.md](publishing.md) and
+Done. A release goes to PyPI, crates.io, npm, Maven Central, the Go module proxy and
+GHCR, by a workflow or by hand. See [publishing.md](publishing.md) and
 [versioning.md](versioning.md).
 
 ### M7 — Distribution (~10 weeks)
 
 Since 1.8.0 both servers can form a [cluster](cluster.md): replication per collection
 (ONE/QUORUM/ALL), read repair, comparing copies, and moving them while they are in use, as
-modeled in `tla/AsterCluster.tla` and `tla/AsterTombstones.tla`. Remaining: splitting one
-collection over several nodes, for which the ring, gossip and rebalancing exist as library code
-in `aster/distributed`, and encryption between nodes.
+modeled in `tla/AsterCluster.tla` and `tla/AsterTombstones.tla`. Since 1.9.0 a collection can be
+split over several nodes with [virtual nodes](cluster.md#virtual-nodes). Remaining: changing
+their number later, and encryption between nodes. The ring, gossip and rebalancing in
+`aster/distributed` are library code that the servers do not use.
 Depends on the M2 gate and the M4 server interface.
 
 ### M8 — Cloud & SaaS (~8 weeks)
