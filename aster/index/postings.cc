@@ -261,13 +261,14 @@ class PostingIndex::Cursor {
       return false;
     }
     // The lists end with kPackPadding, so reading ahead stays inside.
-    uint32_t row = block_ == 0 ? 0 : LastRow(block_ - 1) + 1;
+    // Must ascend, however damaged the list is: searches count on it.
+    uint64_t row = block_ == 0 ? 0 : uint64_t{LastRow(block_ - 1)} + 1;
     const uint8_t* packed = p + at;
     const uint64_t mask = (uint64_t{1} << bits) - 1;
     for (uint32_t i = 0, bit = 0; i < n; ++i, bit += bits) {
-      row += static_cast<uint32_t>(LoadLe<uint64_t>(packed + bit / 8) >>
-                                       (bit % 8) & mask);
-      rows_[i] = row++;
+      row += LoadLe<uint64_t>(packed + bit / 8) >> (bit % 8) & mask;
+      if (row >= kNone) return false;
+      rows_[i] = static_cast<uint32_t>(row++);
     }
     const uint8_t* w = packed + gaps;
     for (uint32_t i = 0; i < n; ++i) {
@@ -371,7 +372,7 @@ std::vector<RowHit> PostingIndex::Search(const Request& request) const {
   constexpr uint32_t kWindow = 4096;
   std::array<float, kWindow> sums{};
   std::array<uint64_t, kWindow / 64> touched{};
-  std::array<uint8_t, kWindow> matched{};
+  std::array<uint16_t, kWindow> matched{};  // up to 4096 terms
   const bool all = request.all && terms.size() > 1;
   const auto needed = static_cast<uint32_t>(terms.size());
   TopKHeap heap(request.top_k);
@@ -663,7 +664,7 @@ void PostingBuilder::AddText(uint32_t row, const std::vector<TermCount>& terms,
 
 void PostingBuilder::AddSparse(uint32_t row, std::string_view value) {
   uint64_t count = 0;
-  if (!ReadVarint(&value, &count) || count == 0 || value.size() < 2 * count) {
+  if (!ReadVarint(&value, &count) || count == 0 || count > value.size() / 2) {
     return;
   }
   writer_.AddRow(row, 0);
@@ -749,7 +750,7 @@ float SparseScore(const std::vector<QueryTerm>& terms, std::string_view value,
                   uint32_t* matched) {
   *matched = 0;
   uint64_t count = 0;
-  if (!ReadVarint(&value, &count) || value.size() < 2 * count) return 0;
+  if (!ReadVarint(&value, &count) || count > value.size() / 2) return 0;
   const std::string_view weights = value.substr(value.size() - 2 * count);
   float sum = 0;
   uint64_t index = 0;

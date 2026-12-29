@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <filesystem>
 #include <map>
 #include <random>
 #include <set>
@@ -452,6 +453,165 @@ TEST(Columns, SearchSeesOneState) {
   }
   stop = true;
   writer.join();
+}
+
+TEST(Columns, ExpiredRowsMakeRoomInQuotas) {
+  std::atomic<Timestamp> now{1000};
+  Db::Options options;
+  options.dimension = 1;
+  options.columns = TestColumns();
+  options.clock = [&] { return now.load(); };
+  Db db(options);
+  ResourceLimits limits;
+  limits.max_vectors = 10;
+  ASSERT_TRUE(db.SetResourceLimits(limits).ok());
+  const auto write = [&](const std::string& id) {
+    Row row;
+    row.id = id;
+    row.timestamp = now;
+    row.vector = {1};
+    row.expires_at = now + 100;
+    return db.Upsert(row);
+  };
+  // As many as fit, over and over, wherever the old ones are. A full
+  // collection is counted again at most once a second.
+  const auto eventually = [&](const std::string& id) {
+    for (int i = 0; i < 300; ++i) {
+      if (write(id).ok()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+  };
+  for (int round = 0; round < 3; ++round) {
+    for (int i = 0; i < 10; ++i) {
+      ASSERT_TRUE(eventually(std::to_string(round) + "_" + std::to_string(i)))
+          << round << ' ' << i;
+    }
+    EXPECT_EQ(write("one more").code(), StatusCode::kResourceExhausted);
+    now += 1000;
+    if (round == 0) { ASSERT_TRUE(db.Flush().ok()); }
+  }
+  for (int i = 0; i < 30; ++i) {
+    ASSERT_TRUE(eventually("same")) << i;
+    now += 1000;
+  }
+}
+
+TEST(Columns, ManyTermsAllHaveToMatch) {
+  Db::Options options;
+  options.columns = TestColumns();
+  Db db(options);
+  const auto indices = [](uint32_t n) {
+    std::vector<uint32_t> out(n);
+    for (uint32_t i = 0; i < n; ++i) out[i] = n * 10000 + i;
+    return out;
+  };
+  const std::vector<uint32_t> counts = {255, 256, 257, 4096};
+  for (const uint32_t n : counts) {
+    Row row;
+    row.id = std::to_string(n);
+    row.timestamp = 1;
+    AppendField(kSplade,
+                SparseValue({indices(n), std::vector<float>(n, 1.0f)}).value(),
+                &row.fields);
+    ASSERT_TRUE(db.Upsert(row).ok());
+  }
+  for (const bool flushed : {false, true}) {
+    if (flushed) { ASSERT_TRUE(db.Flush().ok()); }
+    for (const uint32_t n : counts) {
+      const auto hits = db.TrySearch(
+          {.match = {{.column = "splade",
+                      .indices = indices(n),
+                      .values = std::vector<float>(n, 1.0f),
+                      .all = true}}});
+      ASSERT_TRUE(hits.ok());
+      EXPECT_EQ(hits.value().size(), 1u) << n << ' ' << flushed;
+    }
+  }
+}
+
+TEST(Columns, TombstonesHaveNoValues) {
+  Db::Options options;
+  options.columns = TestColumns();
+  Db db(options);
+  ASSERT_TRUE(db.Upsert(TextRow("b", "x", 1)).ok());
+  std::string damaged;
+  AppendVarint(uint64_t{1} << 63, &damaged);
+  damaged += std::string(40, '\1');
+  for (const std::string& value : {SparseValue({{5}, {1}}).value(), damaged}) {
+    Row row;
+    row.id = "a";
+    row.timestamp = 1;
+    row.tombstone = true;
+    row.expires_at = 5;
+    AppendField(kSplade, value, &row.fields);
+    ASSERT_TRUE(db.Upsert(row).ok());
+    ASSERT_TRUE(db.Flush().ok());
+    const auto hits = db.TrySearch(
+        {.match = {{.column = "splade", .indices = {5}, .values = {1}}}});
+    ASSERT_TRUE(hits.ok());
+    EXPECT_TRUE(hits.value().empty());
+  }
+}
+
+// Merges have to split their output where the bytes are, not evenly.
+TEST(Columns, MergesKeepToTheLargestSegment) {
+  ScopedDir dir;
+  Db::Options options;
+  options.data_dir = dir.path();
+  options.wal_sync = SyncPolicy::kNever;
+  options.columns = {{"raw", ColumnType::kJson}};
+  options.max_segment_bytes = 1 << 20;
+  options.compaction_tier_threshold = 0;
+  options.max_segments_before_compact = 0;
+  auto db = Db::Open(options).value();
+  std::mt19937 rng(1);
+  for (int round = 0; round < 4; ++round) {
+    for (int i = 0; i < 2000; ++i) {
+      Row row;
+      row.id = (i < 30 ? "a" : "b") + std::to_string(i) + "_" + std::to_string(round);
+      row.timestamp = 1;
+      std::string text = "\"";
+      for (int k = i < 30 ? 30000 : 10; k > 0; --k) {
+        text += static_cast<char>('a' + rng() % 26);
+      }
+      AppendField(0, text + '"', &row.fields);
+      ASSERT_TRUE(db->Upsert(row).ok());
+    }
+    ASSERT_TRUE(db->Flush().ok());
+  }
+  ASSERT_TRUE(db->Compact().ok());
+  EXPECT_EQ(db->approximate_row_count(), 8000u);
+  size_t files = 0;
+  for (const auto& entry : std::filesystem::directory_iterator(dir.path())) {
+    if (entry.path().extension() != ".ast") continue;
+    ++files;
+    EXPECT_LT(entry.file_size(), 1.3 * (1 << 20)) << entry.path();
+  }
+  EXPECT_GT(files, 2u);
+}
+
+// The statistics must hold on to the segments that they read.
+TEST(Columns, StatisticsWhileWriting) {
+  Db::Options options;
+  options.columns = TestColumns();
+  options.compaction_tier_threshold = 0;
+  options.max_segments_before_compact = 0;
+  Db db(options);
+  std::atomic<bool> stop{false};
+  std::vector<std::thread> readers;
+  for (int i = 0; i < 2; ++i) {
+    readers.emplace_back([&] {
+      while (!stop) (void)db.column_bytes();
+    });
+  }
+  for (int i = 0; i < 1500; ++i) {
+    ASSERT_TRUE(db.Upsert(TextRow(std::to_string(i), "words", i + 1)).ok());
+    ASSERT_TRUE(db.Flush().ok());
+    if (i % 300 == 299) { ASSERT_TRUE(db.Compact().ok()); }
+  }
+  stop = true;
+  for (std::thread& reader : readers) reader.join();
 }
 
 // Releases before 1.9 read the size of the vector there. This one cannot be, so

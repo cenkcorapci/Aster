@@ -280,7 +280,10 @@ Status Db::Impl::RecoverWal() {
     if (!row.value().tombstone && !AdoptDimension(row.value().vector.size())) {
       return Status::Corruption("logged row has another vector size");
     }
-    if (!row.value().tombstone) {
+    if (row.value().tombstone) {
+      row.value().fields.clear();
+      row.value().expires_at = 0;
+    } else {
       row.value().terms = search_terms_->Of(row.value().fields);
     }
     active_->rows.Apply(std::move(row).value());

@@ -132,7 +132,8 @@ std::vector<SegmentMerge::Range> SegmentMerge::Split(
     uint64_t size = kRowOverhead + table.id(row).size();
     if (!IsTombstone(i)) {
       size += table.metadata(row).size() + vector_bytes +
-              table.columns().payload().size() / table.size();
+              table.columns().BytesBefore(row + 1) -
+              table.columns().BytesBefore(row);
     }
     if (i > begin && bytes + size > max_bytes) {
       ranges.push_back({begin, i});

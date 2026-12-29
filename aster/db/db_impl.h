@@ -129,6 +129,7 @@ class Db::Impl {
   // One row under a memory budget or quota.
   Status WriteWithLimits(PendingWrite& write);
   Status CheckQuotaLocked(const Row& row, int* live_change);
+  Status CheckCountLocked(const Row& row, int* live_change) const;
   Status AppendLocked(std::span<PendingWrite* const> group);
   void ApplyLocked(PendingWrite& write);
   // Returns once the active memtable may grow; releases the lock to wait.
@@ -139,7 +140,7 @@ class Db::Impl {
   // Freezes the active memtable when it reached its size limit.
   void RotateIfFullLocked();
   size_t memtable_limit() const;
-  size_t CountLiveRowsLocked() const;
+  size_t CountLiveRowsLocked();
   void SyncLoop();
 
   // --- Reading (db_read.cc) ---
@@ -343,6 +344,8 @@ class Db::Impl {
   ResourceLimits limits_;
   // Live rows, maintained only while a quota needs it.
   std::optional<size_t> live_rows_;
+  Timestamp live_rows_at_ = 0;  // counts what had not expired by then
+  std::chrono::steady_clock::time_point recount_after_;
   std::atomic<bool> limits_writes_{false};
 
   // Group commit under SyncPolicy::kAlways.

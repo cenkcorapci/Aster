@@ -896,8 +896,9 @@ std::vector<SearchHit> Db::Impl::SearchTarget(
 size_t Db::Impl::segment_count() const { return CurrentView()->segments.size(); }
 
 size_t Db::Impl::column_bytes() const {
+  const auto view = CurrentView();  // must outlive the loop
   size_t bytes = 0;
-  for (const auto& entry : CurrentView()->segments) {
+  for (const auto& entry : view->segments) {
     bytes += entry.segment->rows().columns().payload().size();
   }
   return bytes;

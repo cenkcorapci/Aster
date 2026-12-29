@@ -106,7 +106,11 @@ Status Db::Impl::FlushStage(const std::shared_ptr<Stage>& stage) {
       continue;
     }
     builder.Add(row.id, StampOf(row), row.tombstone, row.metadata);
-    columns.Add(row.fields, row.terms, row.expires_at);
+    if (row.tombstone) {
+      columns.Add({}, {}, 0);
+    } else {
+      columns.Add(row.fields, row.terms, row.expires_at);
+    }
     for (const std::string& tag : row.tags) builder.AddTag(tag);
     if (!uniform) {
       const VectorView v = memtable.vector(entry);

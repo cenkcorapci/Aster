@@ -66,7 +66,7 @@ fit a 32-bit float; `float16` ends at ±65,504.
 | `max_vectors` | 0 | Most documents |
 | `memory_budget_bytes` | 0 | Most memory for writes that are not on disk yet |
 | `max_qps` | 0 | Most searches per second |
-| `storage_quota_bytes` | 0 | Largest size of the vectors: count × dimension × 4 bytes |
+| `storage_quota_bytes` | 0 | Largest size of the vectors (count × dimension × 4 bytes) and the stored columns |
 | `replication_factor` | the server's, normally 3 | In a cluster: how many nodes have a copy |
 | `write_consistency` | `quorum` | In a cluster: copies a write waits for, `one`, `quorum` or `all` |
 | `read_consistency` | `quorum` | In a cluster: copies a read or a search asks |

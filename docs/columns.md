@@ -148,6 +148,9 @@ The answer has the hits one group after the other, and in `groups` how many belo
 fast. For numbers that must be complete, set `candidates` above the number of documents that can
 match, or count somewhere else.
 
+A search returns up to 64 MiB of values. Beyond that it is refused with 400: ask for fewer hits or
+columns.
+
 Looking further takes another search, which counts towards `max_qps`. Give `candidates` for searches
 whose filter leaves little, and they need only one.
 

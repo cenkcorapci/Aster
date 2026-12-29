@@ -69,6 +69,8 @@ class ColumnStore {
   // The inverted index of a column (postings.h), or empty.
   std::string_view Postings(size_t column) const;
 
+  // About how many bytes of the payload the rows before `row` take.
+  uint64_t BytesBefore(uint32_t row) const;
   // Bytes of a column's values; for statistics.
   size_t ColumnBytes(size_t column) const;
 

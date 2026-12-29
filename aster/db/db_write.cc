@@ -66,8 +66,11 @@ bool Db::Impl::AdoptDimension(size_t size) {
 
 Status Db::Impl::Write(std::span<Row> rows, bool limited) {
   if (!setup_.ok()) return setup_;
-  for (const Row& row : rows) {
-    if (!row.tombstone) {
+  for (Row& row : rows) {
+    if (row.tombstone) {  // has nothing else
+      row.fields.clear();
+      row.expires_at = 0;
+    } else {
       if (auto st = schema_.Check(row.vector); !st.ok()) return st;
       if (!AdoptDimension(row.vector.size())) {
         return Status::InvalidArgument("vector dimension mismatch");
@@ -331,8 +334,18 @@ Status Db::Impl::CheckQuotaLocked(const Row& row, int* live_change) {
     return Status::Ok();
   }
   if (!live_rows_.has_value()) live_rows_ = CountLiveRowsLocked();
+  Status st = CheckCountLocked(row, live_change);
+  if (!st.ok() && std::chrono::steady_clock::now() >= recount_after_) {
+    // Rows that have expired since the last count make room.
+    live_rows_ = CountLiveRowsLocked();
+    st = CheckCountLocked(row, live_change);
+  }
+  return st;
+}
 
-  const Reading reading = Read();  // owns `existing`
+Status Db::Impl::CheckCountLocked(const Row& row, int* live_change) const {
+  Reading reading = Read();  // owns `existing`
+  reading.now = live_rows_at_;  // to agree with the count
   const Located existing = FindNewest(reading, row.id);
   const bool was_live = existing.live();
   const bool wins =
@@ -346,21 +359,33 @@ Status Db::Impl::CheckQuotaLocked(const Row& row, int* live_change) {
     return Status::ResourceExhausted("max vectors exceeded");
   }
   if (limits_.storage_quota_bytes > 0) {
-    const uint64_t row_bytes = uint64_t{row.vector.size()} * sizeof(float);
-    const uint64_t used =
-        uint64_t{*live_rows_} * row_bytes;
-    if (used + row_bytes > limits_.storage_quota_bytes) {
+    const uint64_t vector_bytes = uint64_t{row.vector.size()} * sizeof(float);
+    const uint64_t used = uint64_t{*live_rows_} * vector_bytes + column_bytes();
+    if (used + vector_bytes + row.fields.size() > limits_.storage_quota_bytes) {
       return Status::ResourceExhausted("storage quota exceeded");
     }
   }
   return Status::Ok();
 }
 
-size_t Db::Impl::CountLiveRowsLocked() const {
+size_t Db::Impl::CountLiveRowsLocked() {
+  const auto start = std::chrono::steady_clock::now();
   const Reading reading = Read();
+  live_rows_at_ = reading.now;
   const View& view = *reading.view;
   size_t live = 0;
-  for (const LiveSegment& s : view.segments) live += s.live_rows;
+  for (const LiveSegment& s : view.segments) {
+    live += s.live_rows;
+    const RowTable& rows = s.segment->rows();
+    if (!rows.has_expiry()) continue;
+    for (uint32_t i = 0; i < rows.size(); ++i) {
+      const Timestamp at = rows.expires_at(i);
+      if (at != 0 && at <= reading.now && !rows.tombstone(i) &&
+          (s.hidden == nullptr || !s.hidden->Contains(i))) {
+        --live;
+      }
+    }
+  }
 
   // A row in a memtable changes the count if it differs from the segments'.
   std::vector<const Stage*> stages;
@@ -372,11 +397,17 @@ size_t Db::Impl::CountLiveRowsLocked() const {
       const Located newest = FindNewest(reading, row.id);
       // Count each row once, where its newest version is.
       if (newest.memtable != &stage->rows || newest.position != entry) continue;
-      // live_rows counts expired rows until a merge drops them.
-      if (FindInSegments(view, row.id, Hash64(row.id), 0).live()) --live;
+      if (FindInSegments(view, row.id, Hash64(row.id), reading.now).live()) {
+        --live;
+      }
       if (!row.dead(reading.now)) ++live;
     }
   }
+  // At the limit, writers must not spend their time on counting.
+  const auto end = std::chrono::steady_clock::now();
+  recount_after_ =
+      end + std::max<std::chrono::steady_clock::duration>(
+                std::chrono::seconds(1), 20 * (end - start));
   return live;
 }
 

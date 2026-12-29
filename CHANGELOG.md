@@ -32,6 +32,10 @@ cluster, and running searches can be seen and stopped.
 ### Changed
 - `replication_factor`, `write_consistency` and `read_consistency` are fixed when a collection is
   created. `PATCH` refuses them, and the clients no longer offer them in `configure`. In Go, `Configure` takes a `LiveSetting`.
+- A query vector of the wrong size is refused with 400. Before, the search found nothing.
+- `storage_quota_bytes` includes the stored columns.
+- Clusters: upgrade every node before you use columns, expiry or virtual nodes. Older releases
+  refuse such collections and documents, and cannot open a data directory that has them.
 - Rust: `Document` and `Hit` have new public fields. Scala: recompile against the new version.
 
 ### Fixed

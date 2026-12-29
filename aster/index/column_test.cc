@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include "aster/core/hash.h"
+#include "aster/index/bit_pack.h"
 #include "aster/index/column.h"
 #include "aster/index/column_store.h"
 #include "aster/index/postings.h"
@@ -498,6 +499,34 @@ TEST(Postings, SurvivesDamage) {
       }
     }
   }
+}
+
+// Distances that add up to more than 32 bits must not send a search backwards.
+TEST(Postings, DamagedListsStayInBounds) {
+  constexpr uint32_t kRows = 20000;
+  std::string list;
+  AppendLe<uint32_t>(2, &list);
+  list += std::string("\x20\x02", 2);  // 32 bits, weights as they are
+  AppendLe<uint16_t>(0x3c00, &list);
+  AppendLe<uint16_t>(0, &list);
+  AppendLe<uint32_t>(9000, &list);
+  AppendLe<uint32_t>(uint32_t{0} - 9001 + 100, &list);  // back to row 100
+  AppendLe<uint32_t>(0x3c003c00, &list);
+  while (list.size() % 4 != 0) list += '\0';
+  const auto words = static_cast<uint32_t>(list.size() / 4);
+  list.append(8, '\0');
+  while (list.size() % 8 != 0) list += '\0';
+  std::string payload;
+  for (const uint32_t v : {0u, kRows, 2u, 1u}) AppendLe(v, &payload);
+  AppendLe<uint64_t>(0, &payload);
+  AppendLe<uint64_t>(list.size(), &payload);
+  for (const uint32_t v : {7u, 0u, 0u, words}) AppendLe(v, &payload);
+  payload += list;
+  const auto index = PostingIndex::Parse(payload, kRows);
+  ASSERT_TRUE(index.ok()) << index.status().message();
+  PostingIndex::Request request;
+  request.terms = {{7, 1.0f}};
+  EXPECT_TRUE(index.value().Search(request).empty());
 }
 
 }  // namespace

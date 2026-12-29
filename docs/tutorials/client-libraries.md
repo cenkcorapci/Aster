@@ -1129,7 +1129,7 @@ each language's style.
 | `max_vectors` | 0 | Most documents | yes |
 | `memory_budget_bytes` | 0 | Most memory for writes that are not on disk yet | yes |
 | `max_qps` | 0 | Most searches per second | yes |
-| `storage_quota_bytes` | 0 | Largest size of the vectors: count × dimension × 4 bytes | yes |
+| `storage_quota_bytes` | 0 | Largest size of the vectors (count × dimension × 4 bytes) and the stored columns | yes |
 | `replication_factor` | the server's, normally 3 | [In a cluster](#clusters): how many nodes have a copy | no |
 | `write_consistency` | `quorum` | In a cluster: how many copies a write waits for | no |
 | `read_consistency` | `quorum` | In a cluster: how many copies a read or a search asks | no |

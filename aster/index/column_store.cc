@@ -267,6 +267,32 @@ std::string_view ColumnStore::Postings(size_t column) const {
   return {};
 }
 
+uint64_t ColumnStore::BytesBefore(uint32_t row) const {
+  uint64_t even = payload_.size();  // spread evenly over the rows
+  uint64_t bytes = 0;
+  for (const Stream& stream : streams_) {
+    if (stream.kind != Kind::kChunks) continue;
+    // Long values: rows can differ a lot.
+    even -= stream.bytes.size();
+    const uint8_t* const heads = Bytes(stream.bytes) + 4;
+    uint32_t low = 0;
+    uint32_t high = LoadLe<uint32_t>(heads - 4);  // the last chunk before `row`
+    if (high == 0) continue;
+    while (high - low > 1) {
+      const uint32_t middle = low + (high - low) / 2;
+      (LoadLe<uint32_t>(heads + 8 * size_t{middle}) <= row ? low : high) = middle;
+    }
+    const uint8_t* const head = heads + 8 * size_t{low};
+    const uint64_t first = LoadLe<uint32_t>(head);
+    const uint64_t from = LoadLe<uint32_t>(head + 4);
+    const uint64_t end = LoadLe<uint32_t>(head + 8);
+    const uint64_t to = LoadLe<uint32_t>(head + 12);
+    bytes += from;
+    if (end > first) bytes += (to - from) * (row - first) / (end - first);
+  }
+  return rows_ == 0 ? bytes : bytes + even * row / rows_;
+}
+
 size_t ColumnStore::ColumnBytes(size_t column) const {
   const Stream* stream = Find(column);
   return stream == nullptr ? 0 : stream->bytes.size();
