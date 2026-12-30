@@ -31,7 +31,7 @@ for n in 1 2 3; do
     --node-id "n$n" --cluster-nodes "$nodes" >"$work/n$n.log" 2>&1 &
   servers+=("$!")
 done
-trap 'kill "${servers[@]}" 2>/dev/null || true; rm -rf "$work"' EXIT
+trap 'kill "${servers[@]}" 2>/dev/null || true; wait "${servers[@]}" 2>/dev/null || true; rm -rf "$work"' EXIT
 for url in "$ASTER_URL" "$ASTER_AUTH_URL" "$ASTER_CLUSTER_URL"; do
   for _ in $(seq 100); do
     curl -fs "$url/ready" >/dev/null && continue 2

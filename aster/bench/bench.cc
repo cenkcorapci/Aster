@@ -201,6 +201,10 @@ Config ParseArgs(int argc, char** argv) {
   }
   if (c.duration_sec <= 0) c.duration_sec = 60;
   if (c.accuracy_probes == 0) c.accuracy_probes = 1;
+  if (c.flush_every < 1) {
+    std::fprintf(stderr, "error: --flush-every must be at least 1\n");
+    std::exit(2);
+  }
   return c;
 }
 
@@ -513,7 +517,7 @@ int main(int argc, char** argv) {
       "\"compact_count\":%llu,\"compact_avg_ms\":%.4f,"
       "\"index_build_sec\":%.4f,"
       "\"accuracy\":{\"probes\":%u,\"recall_at_1\":%.6f,\"recall_at_k\":%.6f,"
-      "\"top_k\":%u,\"avg_search_ms\":%.4f,\"engine\":\"exact\"},"
+      "\"top_k\":%u,\"avg_search_ms\":%.4f},"
       "\"search_hits\":%llu,\"segments\":%zu,\"memtable_rows\":%zu,"
       "\"approx_rows\":%zu,\"rss_mb\":%.2f,"
       "\"vectors_per_node\":%llu,\"dimension\":%u,\"durable\":%s}\n",

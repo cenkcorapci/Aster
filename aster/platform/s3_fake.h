@@ -22,6 +22,7 @@ class FakeS3Server {
     std::string host = "127.0.0.1";
     uint16_t port = 0;  // ephemeral
     std::string bucket = "aster-test";
+    size_t max_list_keys = 1000;  // in one answer to a listing
   };
 
   FakeS3Server() : FakeS3Server(Options{}) {}

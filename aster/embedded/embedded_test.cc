@@ -115,6 +115,53 @@ TEST(EmbeddedDb, CosineTagFilterAndCompactNoOp) {
   EXPECT_EQ(db.segment_count(), 0u);
 }
 
+TEST(EmbeddedDb, SearchRanksByTheNewestVersion) {
+  Db::Options opt;
+  opt.dimension = 1;
+  opt.metric = Metric::kL2;
+  opt.memtable_flush_rows = 1000;
+  Db db(opt);
+  // The old versions of 100 rows are nearer than any row is now.
+  for (int i = 0; i < 100; ++i) {
+    ASSERT_TRUE(db.Upsert(MakeRow("r" + std::to_string(i), {0.0f}, 1)).ok());
+  }
+  ASSERT_TRUE(db.Upsert(MakeRow("near", {1.0f}, 1)).ok());
+  ASSERT_TRUE(db.Flush().ok());
+  for (int i = 0; i < 100; ++i) {
+    ASSERT_TRUE(
+        db.Upsert(MakeRow("r" + std::to_string(i), {5.0f + i}, 2)).ok());
+  }
+  SearchRequest req;
+  req.vector = {0.0f};
+  req.top_k = 2;
+  const auto hits = db.Search(req);
+  ASSERT_EQ(hits.size(), 2u);
+  EXPECT_EQ(hits[0].id, "near");
+  EXPECT_EQ(hits[1].id, "r0");
+}
+
+TEST(EmbeddedDb, CompactKeepsTombstonesThatHideRowsInMemory) {
+  Db::Options opt;
+  opt.dimension = 1;
+  Db db(opt);
+  ASSERT_TRUE(db.Upsert(MakeRow("other", {1.0f}, 1)).ok());
+  ASSERT_TRUE(db.Flush().ok());
+  ASSERT_TRUE(db.Delete("x", 10).ok());
+  ASSERT_TRUE(db.Flush().ok());
+  ASSERT_TRUE(db.Upsert(MakeRow("x", {1.0f}, 5)).ok());
+  ASSERT_TRUE(db.Compact().ok());
+  EXPECT_FALSE(db.Get("x").has_value());
+}
+
+TEST(EmbeddedDb, RefusesWhatItCannotKeep) {
+  Db::Options opt;
+  opt.dimension = 1;
+  Db db(opt);
+  Row row = MakeRow("x", {1.0f}, 1);
+  row.expires_at = 5;
+  EXPECT_EQ(db.Upsert(row).code(), StatusCode::kInvalidArgument);
+}
+
 TEST(EmbeddedDb, RejectsZeroDimension) {
   Db::Options opt;
   opt.dimension = 0;

@@ -117,3 +117,6 @@ clients/javascript/package-lock.json
 
 # "*.mod" above means Fortran
 !clients/go/go.mod
+
+# Written by simulations/grafana/run.sh
+simulations/grafana/.kind-config.generated.yaml

@@ -102,7 +102,7 @@ For each node `i` in `0 .. node_count-1` (8 bytes each):
 
 | Offset | Type | Name | Notes |
 | --- | --- | --- | --- |
-| 0 | `u32` | `row_ordinal` | live-row slot in the sibling SSTable vector/ID index |
+| 0 | `u32` | `row_ordinal` | position of the row, tombstones counted, in the sibling SSTable vector/ID index |
 | 4 | `u8` | `level` | max layer for this node (inclusive); `≤ max_level` |
 | 5 | `u8[3]` | `pad` | MUST be zero |
 

@@ -2,13 +2,16 @@
 
 #include <array>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <random>
 #include <string>
 #include <vector>
 
+#include "aster/columns/column.h"
 #include "aster/db/db.h"
+#include "aster/db/row_codec.h"
 #include "aster/distributed/replication.h"
 
 namespace aster {
@@ -22,8 +25,9 @@ class ReplicationTest : public ::testing::Test {
     ASSERT_TRUE(std::filesystem::create_directories(root_));
   }
 
-  Db* AddDb(const NodeId& id) {
+  Db* AddDb(const NodeId& id, std::vector<ColumnInfo> columns = {}) {
     Db::Options options;
+    options.columns = std::move(columns);
     options.dimension = 2;
     options.metric = Metric::kL2;
     options.data_dir = root_ + "/" + id;
@@ -48,6 +52,13 @@ class ReplicationTest : public ::testing::Test {
       EXPECT_TRUE(coordinator->AddReplica(id, db.get()).ok());
     }
     return coordinator;
+  }
+
+  static std::vector<ColumnInfo> TextColumn() {
+    ColumnInfo column;
+    column.name = "title";
+    column.type = ColumnType::kText;
+    return {column};
   }
 
   static Row RowFor(const std::string& id, Timestamp timestamp,
@@ -115,6 +126,47 @@ TEST_F(ReplicationTest, DurableHintSurvivesCoordinatorRestart) {
   ASSERT_TRUE(coordinator->DrainHints("c").ok());
   EXPECT_EQ(coordinator->pending_hints("c"), 0u);
   EXPECT_EQ(dbs_["c"]->GetRaw("hinted").timestamp, 4u);
+}
+
+// What a hint does not keep, a replica would lose without anyone noticing: the
+// timestamps are the same.
+TEST_F(ReplicationTest, HintOnDiskKeepsColumnsAndExpiry) {
+  for (const char* id : {"a", "b", "c"}) AddDb(id, TextColumn());
+  Row row = RowFor("full", 4);
+  row.metadata = "m";
+  row.tags = {"t"};
+  AppendField(0, "words", &row.fields);
+  row.expires_at = 9'000'000'000'000'000;
+  {
+    auto coordinator = OpenCoordinator();
+    coordinator->SetReachable("c", false);
+    ASSERT_TRUE(coordinator->Write(row, ConsistencyLevel::kQuorum).ok());
+  }
+  auto coordinator = OpenCoordinator();
+  ASSERT_TRUE(coordinator->DrainHints("c").ok());
+  const Row got = dbs_["c"]->GetRaw("full");
+  EXPECT_EQ(got.fields, row.fields);
+  EXPECT_EQ(got.expires_at, row.expires_at);
+  EXPECT_EQ(got.tags, row.tags);
+  EXPECT_EQ(got.metadata, row.metadata);
+  EXPECT_EQ(got.vector, row.vector);
+}
+
+TEST_F(ReplicationTest, ReadsHintsOfOlderReleases) {
+  for (const char* id : {"a", "b", "c"}) AddDb(id);
+  // [magic][u32 1]["c"][row]: for a row like this one, the same bytes that
+  // EncodeRow makes.
+  std::string file = "ASTER_HINTS_V1";
+  file += std::string("\1\0\0\0\1\0\0\0c", 9);
+  std::string encoded;
+  EncodeRow(RowFor("old", 4), &encoded);
+  file += encoded;
+  std::filesystem::create_directories(root_ + "/hints");
+  std::ofstream(root_ + "/hints/HINTS", std::ios::binary) << file;
+  auto coordinator = OpenCoordinator();
+  EXPECT_EQ(coordinator->pending_hints("c"), 1u);
+  ASSERT_TRUE(coordinator->DrainHints("c").ok());
+  EXPECT_EQ(dbs_["c"]->GetRaw("old").vector, RowFor("old", 4).vector);
 }
 
 TEST_F(ReplicationTest, QuorumReadRepairsStaleValueAndTombstone) {

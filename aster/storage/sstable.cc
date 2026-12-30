@@ -349,7 +349,8 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
   // Every block but the vectors is small enough to assemble in memory.
   Block blocks[kNumBlocks];
   blocks[0].Set(BuildBloomPayload(bloom));
-  blocks[1].Set(BuildSparsePayload(rows, options.sparse_stride));
+  const uint32_t sparse_stride = std::max(options.sparse_stride, 1u);
+  blocks[1].Set(BuildSparsePayload(rows, sparse_stride));
   blocks[2].View(rows.records());
   if (rows.size() > 0) blocks[4].View(rows.metadata_block());
   const bool has_tags = !rows.tag_index().empty();
@@ -481,7 +482,7 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
   AppendU64(prelude, live);
   AppendU64(prelude, rows.size() == 0 ? 0 : min_ts);
   AppendU64(prelude, rows.size() == 0 ? 0 : max_ts);
-  AppendU32(prelude, options.sparse_stride);
+  AppendU32(prelude, sparse_stride);
   AppendU32(prelude, bloom.num_bits());
   AppendU32(prelude, bloom.num_hashes());
   AppendU64(prelude, bloom.seed());

@@ -711,8 +711,8 @@ void Db::Impl::CompactionLoop() {
   const auto idle =
       std::chrono::milliseconds(std::min(options_.idle_compaction_ms, kDayMs));
   uint64_t seen = 0;
-  const auto expiry_check =
-      std::chrono::milliseconds(std::min(options_.expiry_check_ms, kDayMs));
+  const auto expiry_check = std::chrono::milliseconds(
+      std::clamp<uint64_t>(options_.expiry_check_ms, 1, kDayMs));
   bool watch = false;  // something to merge once writes have paused
   std::unique_lock lock(background_mu_);
   for (;;) {

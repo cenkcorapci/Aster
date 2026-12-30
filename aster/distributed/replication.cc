@@ -1,6 +1,8 @@
 // The coordinator asks one replica after the other. Hints are kept in memory
 // and, with a directory, in a file HINTS that is rewritten at every change:
-// [magic][u32 count] count x [node][row], numbers little-endian.
+// [magic][u32 count] count x [node][row], numbers little-endian. A row is a
+// string as EncodeRow writes it. Files of releases before 1.10 have the fields
+// of ReadRowV1 in its place.
 
 #include "aster/distributed/replication.h"
 
@@ -14,17 +16,17 @@
 #include <fstream>
 #include <utility>
 
+#include "aster/db/row_codec.h"
+
 namespace aster {
 namespace {
 
-constexpr char kHintMagic[] = "ASTER_HINTS_V1";
+constexpr char kHintMagic[] = "ASTER_HINTS_V2";
+constexpr char kHintMagicV1[] = "ASTER_HINTS_V1";
+static_assert(sizeof(kHintMagic) == sizeof(kHintMagicV1));
 
 void PutU32(std::ostream& out, uint32_t value) {
   for (int i = 0; i < 4; ++i) out.put(static_cast<char>(value >> (i * 8)));
-}
-
-void PutU64(std::ostream& out, uint64_t value) {
-  for (int i = 0; i < 8; ++i) out.put(static_cast<char>(value >> (i * 8)));
 }
 
 bool GetU32(std::istream& in, uint32_t* value) {
@@ -62,30 +64,8 @@ bool GetString(std::istream& in, std::string* value) {
   return in.good();
 }
 
-// Stores neither Row::fields nor Row::expires_at.
-bool WriteRow(std::ostream& out, const Row& row) {
-  if (!PutString(out, row.id)) return false;
-  PutU64(out, row.timestamp);
-  PutU64(out, row.version);
-  out.put(row.tombstone ? 1 : 0);
-  if (row.vector.size() > UINT32_MAX) return false;
-  PutU32(out, static_cast<uint32_t>(row.vector.size()));
-  for (float value : row.vector) {
-    uint32_t bits = 0;
-    static_assert(sizeof(bits) == sizeof(value));
-    std::memcpy(&bits, &value, sizeof(bits));
-    PutU32(out, bits);
-  }
-  if (!PutString(out, row.metadata)) return false;
-  if (row.tags.size() > UINT32_MAX) return false;
-  PutU32(out, static_cast<uint32_t>(row.tags.size()));
-  for (const std::string& tag : row.tags) {
-    if (!PutString(out, tag)) return false;
-  }
-  return out.good();
-}
-
-bool ReadRow(std::istream& in, Row* row) {
+// A row without columns and expiry, which this format did not keep.
+bool ReadRowV1(std::istream& in, Row* row) {
   if (!GetString(in, &row->id) || !GetU64(in, &row->timestamp) ||
       !GetU64(in, &row->version)) {
     return false;
@@ -150,7 +130,8 @@ struct Coordinator::HintJournal {
     if (!in) return Status::Ok();
     std::string magic(sizeof(kHintMagic) - 1, '\0');
     in.read(magic.data(), static_cast<std::streamsize>(magic.size()));
-    if (!in || magic != kHintMagic) {
+    const bool v1 = magic == kHintMagicV1;
+    if (!in || (magic != kHintMagic && !v1)) {
       return Status::Corruption("invalid hint journal header");
     }
 
@@ -160,8 +141,15 @@ struct Coordinator::HintJournal {
     for (uint32_t i = 0; i < count; ++i) {
       NodeId node;
       Row row;
-      if (!GetString(in, &node) || !ReadRow(in, &row)) {
+      std::string encoded;
+      if (!GetString(in, &node) ||
+          !(v1 ? ReadRowV1(in, &row) : GetString(in, &encoded))) {
         return Status::Corruption("truncated hint journal record");
+      }
+      if (!v1) {
+        auto decoded = DecodeRow(encoded);
+        if (!decoded.ok()) return decoded.status();
+        row = std::move(decoded).value();
       }
       Put(std::move(node), std::move(row));
     }
@@ -203,9 +191,12 @@ struct Coordinator::HintJournal {
     for (const auto& [_, rows] : hints_) count += rows.size();
     if (count > UINT32_MAX) return Status::ResourceExhausted("too many hints");
     PutU32(out, static_cast<uint32_t>(count));
+    std::string encoded;
     for (const auto& [node, rows] : hints_) {
       for (const auto& [_, row] : rows) {
-        if (!PutString(out, node) || !WriteRow(out, row)) {
+        encoded.clear();
+        EncodeRow(row, &encoded);
+        if (!PutString(out, node) || !PutString(out, encoded)) {
           return Status::IoError("write hint journal failed");
         }
       }

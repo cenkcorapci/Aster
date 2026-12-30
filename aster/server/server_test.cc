@@ -5,6 +5,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 
+#include <sys/stat.h>
 #include <unistd.h>
 #include <atomic>
 #include <bit>
@@ -13,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <random>
 #include <sstream>
 #include <string>
@@ -284,6 +286,39 @@ TEST(Catalog, DropCollectionDeletesDataDirectory) {
   ASSERT_TRUE(cat.value()->DropCollection("ephemeral").ok());
   EXPECT_NE(access(col_dir.c_str(), F_OK), 0);
   EXPECT_FALSE(cat.value()->GetCollection("ephemeral").has_value());
+}
+
+TEST(Catalog, DropThatACrashInterruptedStaysDone) {
+  const std::string dir = TempDir("aster_catalog_drop_crash");
+  Catalog::Options opt;
+  opt.data_dir = dir;
+  opt.wal_sync = SyncPolicy::kNever;
+  CollectionInfo info;
+  info.dimension = 2;
+  {
+    auto cat = Catalog::Open(opt);
+    ASSERT_TRUE(cat.ok());
+    for (const char* name : {"gone", "kept"}) {
+      info.name = name;
+      ASSERT_TRUE(cat.value()->CreateCollection(info).ok());
+    }
+  }
+  // The crash came after the marker and before the catalog was written.
+  std::ofstream(dir + "/gone/DROPPED").close();
+  for (int start = 0; start < 3; ++start) {
+    auto cat = Catalog::Open(opt);
+    ASSERT_TRUE(cat.ok());
+    EXPECT_FALSE(cat.value()->GetCollection("gone").has_value()) << start;
+    EXPECT_TRUE(cat.value()->GetCollection("kept").has_value());
+    EXPECT_NE(access((dir + "/gone").c_str(), F_OK), 0);
+  }
+  // Without any catalog, the marked directory still goes: a new collection of
+  // that name must not inherit the marker.
+  ASSERT_EQ(::mkdir((dir + "/gone").c_str(), 0755), 0);
+  std::ofstream(dir + "/gone/DROPPED").close();
+  ASSERT_EQ(::remove((dir + "/CATALOG").c_str()), 0);
+  ASSERT_TRUE(Catalog::Open(opt).ok());
+  EXPECT_NE(access((dir + "/gone").c_str(), F_OK), 0);
 }
 
 TEST(HttpApi, EndToEndLocalhost) {

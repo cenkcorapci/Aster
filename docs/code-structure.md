@@ -61,9 +61,9 @@ own to the layers below, and merges the answers. See [cluster](cluster.md).
 
 | To follow | Read, in this order |
 | --- | --- |
-| A write | `server/http_api.cc` → `server/catalog.cc` → `db/db_write.cc` → `storage/wal.cc`, `storage/memtable.cc` |
+| A write | `server/http_api.cc` → `server/catalog.cc` → `db/db_write.cc` → `storage/wal.cc`, `storage/concurrent_memtable.cc` |
 | A flush or merge | `db/db_maintenance.cc` → `storage/segment.cc` → `storage/sstable.cc`, `index/hnsw_build.cc` |
-| A search | `server/api_json.cc` → `db/db_read.cc` → `storage/segment.cc` → `index/hnsw_search.cc` → `query/topk.cc` |
+| A search | `server/api_json.cc` → `db/db_read.cc` → `storage/segment.cc` → `index/hnsw_search.cc`, `columns/postings.cc` → `query/refine.cc` |
 | A request in a cluster | `cluster/coordinator.cc` → `cluster/transport.cc` → `cluster/replica.cc` |
 | A repair | `cluster/repair.cc`, with `tla/AsterTombstones.tla` |
 

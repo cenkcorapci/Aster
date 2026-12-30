@@ -150,9 +150,8 @@ void RemoveTree(const std::string& path) {
   ::rmdir(path.c_str());
 }
 
-// Removes what is left of collections whose drop a crash interrupted.
-// Returns their names.
-std::unordered_set<std::string> FinishDrops(const std::string& data_dir) {
+// Collections whose drop a crash interrupted.
+std::unordered_set<std::string> FindDropped(const std::string& data_dir) {
   std::unordered_set<std::string> dropped;
   if (DIR* dir = ::opendir(data_dir.c_str())) {
     while (dirent* ent = ::readdir(dir)) {
@@ -163,7 +162,6 @@ std::unordered_set<std::string> FinishDrops(const std::string& data_dir) {
     }
     ::closedir(dir);
   }
-  for (const std::string& name : dropped) RemoveTree(data_dir + "/" + name);
   return dropped;
 }
 
@@ -741,10 +739,10 @@ void Catalog::ApplySearchDefaults(const CollectionInfo& info, Db& db) {
 }
 
 Status Catalog::Load() {
-  const auto dropped = FinishDrops(options_.data_dir);
+  const auto dropped = FindDropped(options_.data_dir);
   const std::string path = options_.data_dir + "/CATALOG";
   std::ifstream in(path);
-  if (!in) return Status::Ok();
+  if (!in && dropped.empty()) return Status::Ok();
 
   std::string line;
   while (std::getline(in, line)) {
@@ -771,6 +769,11 @@ Status Catalog::Load() {
     infos_[info.name] = info;
   }
   if (in.bad()) return Status::IoError("cannot read CATALOG");
+  if (dropped.empty()) return Status::Ok();
+  // Finish the drops. The markers go last: without one, a line that is still in
+  // the catalog would bring its collection back, empty.
+  if (auto st = PersistCatalog(); !st.ok()) return st;
+  for (const std::string& name : dropped) RemoveTree(CollectionDir(name));
   return Status::Ok();
 }
 

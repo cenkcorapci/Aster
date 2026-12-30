@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <queue>
 
 #include "aster/index/tags.h"
@@ -97,6 +98,9 @@ Status Db::Upsert(Row row) {
   if (!row.tombstone && row.vector.size() != options_.dimension) {
     return Status::InvalidArgument("vector dimension mismatch");
   }
+  if (!row.fields.empty() || row.expires_at != 0) {
+    return Status::InvalidArgument("columns and expiry are not supported");
+  }
   if (!HasStorableNames(row)) {
     return Status::InvalidArgument("id or tag too long");
   }
@@ -148,36 +152,51 @@ std::optional<Row> Db::Get(const RowId& id) const {
 std::vector<SearchHit> Db::Search(const SearchRequest& request) const {
   const double sigma =
       EstimateFilterSelectivity(memtable_, segments_, request.tags);
-  const uint32_t fetch_k =
+  uint32_t fetch_k =
       request.tags.empty()
           ? BaseFetchK(request.top_k)
           : AdaptiveFetchK(request.top_k, request.ef_search, sigma);
-  // More than top_k, because replaced and deleted rows drop out below.
-  std::vector<std::vector<SearchHit>> candidates;
-  candidates.reserve(1 + segments_.size());
-  candidates.push_back(MemtableTopK(memtable_, options_.metric, request.vector,
-                                    fetch_k, request.tags));
-  for (const auto& segment : segments_) {
-    candidates.push_back(segment->Search(request.vector, fetch_k,
-                                         request.ef_search, request.tags));
+  size_t rows = memtable_.row_count();
+  for (const auto& segment : segments_) rows += segment->row_count();
+  for (;;) {
+    std::vector<std::vector<SearchHit>> candidates;
+    candidates.reserve(1 + segments_.size());
+    candidates.push_back(MemtableTopK(memtable_, options_.metric,
+                                      request.vector, fetch_k, request.tags));
+    for (const auto& segment : segments_) {
+      candidates.push_back(segment->Search(request.vector, fetch_k,
+                                           request.ef_search, request.tags));
+    }
+    // A hit may be an old version, whose score says nothing about the row: look
+    // up the newest version of all of them and score that.
+    std::vector<SearchHit> results;
+    for (const SearchHit& hit : MergeTopK(candidates, UINT32_MAX)) {
+      const Row row = Reconcile(hit.id);
+      if (row.tombstone || row.vector.empty()) continue;
+      if (!request.tags.empty() && !HasAllTags(row, request.tags)) continue;
+      results.push_back(
+          {hit.id, Score(options_.metric, request.vector, row.vector)});
+    }
+    std::sort(results.begin(), results.end(),
+              [](const SearchHit& a, const SearchHit& b) {
+                return a.score > b.score;
+              });
+    // Old versions may have filled the candidates of a source. A row that it
+    // left out is at most as good as its last candidate, so the result stands
+    // if it is as good. Otherwise ask for more.
+    float left_out = -std::numeric_limits<float>::infinity();
+    for (const auto& hits : candidates) {
+      if (hits.size() >= fetch_k) {
+        left_out = std::max(left_out, hits.back().score);
+      }
+    }
+    const bool enough =
+        results.size() >= request.top_k &&
+        (request.top_k == 0 || results[request.top_k - 1].score >= left_out);
+    if (results.size() > request.top_k) results.resize(request.top_k);
+    if (enough || fetch_k >= rows || std::isinf(left_out)) return results;
+    fetch_k = fetch_k > UINT32_MAX / 2 ? UINT32_MAX : fetch_k * 2;
   }
-
-  std::vector<SearchHit> merged = MergeTopK(candidates, fetch_k);
-  std::vector<SearchHit> results;
-  results.reserve(request.top_k);
-  for (const SearchHit& hit : merged) {
-    if (results.size() >= request.top_k) break;
-    // The hit may be an old version: check and score the newest one.
-    const Row row = Reconcile(hit.id);
-    if (row.tombstone) continue;
-    if (!request.tags.empty() && !HasAllTags(row, request.tags)) continue;
-    results.push_back(
-        {hit.id, Score(options_.metric, request.vector, row.vector)});
-  }
-  std::sort(
-      results.begin(), results.end(),
-      [](const SearchHit& a, const SearchHit& b) { return a.score > b.score; });
-  return results;
 }
 
 Status Db::Flush() {
@@ -202,7 +221,7 @@ Status Db::Compact() {
   if (segments_.size() < 2) return Status::Ok();
   const uint64_t id = next_segment_id_++;
   auto compacted = CompactSegments(id, options_.metric, segments_,
-                                   /*drop_tombstones=*/true);
+                                   /*drop_tombstones=*/memtable_.empty());
   if (compacted == nullptr) return Status::Internal("compaction failed");
   segments_.clear();
   segments_.push_back(std::move(compacted));

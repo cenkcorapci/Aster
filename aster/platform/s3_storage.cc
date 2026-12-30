@@ -14,6 +14,8 @@
 #include <charconv>
 #include <cstring>
 #include <sstream>
+#include <string_view>
+#include <utility>
 
 namespace aster {
 namespace {
@@ -74,6 +76,28 @@ std::string UrlEncode(const std::string& s, bool encode_slash) {
 }
 
 // Extract text between <Key>...</Key> tags (ListObjectsV2).
+std::string XmlUnescape(const std::string& in) {
+  static constexpr std::pair<std::string_view, char> kEntities[] = {
+      {"&amp;", '&'},  {"&lt;", '<'},    {"&gt;", '>'},
+      {"&quot;", '"'}, {"&apos;", '\''}, {"&#39;", '\''}};
+  std::string out;
+  out.reserve(in.size());
+  for (size_t i = 0; i < in.size();) {
+    size_t used = 1;
+    char c = in[i];
+    for (const auto& [entity, value] : kEntities) {
+      if (in.compare(i, entity.size(), entity) == 0) {
+        c = value;
+        used = entity.size();
+        break;
+      }
+    }
+    out += c;
+    i += used;
+  }
+  return out;
+}
+
 std::vector<std::string> ParseListKeys(const std::string& xml) {
   std::vector<std::string> keys;
   const std::string open = "<Key>";
@@ -85,7 +109,7 @@ std::vector<std::string> ParseListKeys(const std::string& xml) {
     const size_t start = a + open.size();
     const size_t b = xml.find(close, start);
     if (b == std::string::npos) break;
-    keys.push_back(xml.substr(start, b - start));
+    keys.push_back(XmlUnescape(xml.substr(start, b - start)));
     i = b + close.size();
   }
   return keys;
@@ -542,6 +566,12 @@ Result<std::string> S3Storage::RangeGet(const std::string& path, size_t start,
     std::lock_guard<std::mutex> lock(cache_mu_);
     ++range_gets_;
   }
+  if (resp.value().status == 200) {
+    // The server ignored the range and sent the whole object.
+    const std::string& body = resp.value().body;
+    if (start >= body.size()) return std::string();
+    return body.substr(start, end_inclusive - start + 1);
+  }
   return resp.value().body;
 }
 
@@ -637,7 +667,9 @@ Status S3Storage::Remove(const std::string& path) {
   if (path.empty()) return Status::InvalidArgument("empty object key");
   // S3 DeleteObject is idempotent (always 204). Match Posix/Memory by
   // returning NotFound when the key is absent.
-  if (!Exists(path)) return Status::NotFound(path);
+  auto head = Request("HEAD", ObjectPath(path), "", "");
+  if (!head.ok()) return head.status();
+  if (head.value().status == 404) return Status::NotFound(path);
   auto resp = Request("DELETE", ObjectPath(path), "", "");
   if (!resp.ok()) return resp.status();
   if (resp.value().status == 200 || resp.value().status == 204) {
@@ -655,13 +687,29 @@ Result<std::vector<std::string>> S3Storage::List(const std::string& prefix) {
   }
   const std::string list_path =
       config_.path_style ? ("/" + config_.bucket) : "/";
-  auto resp = Request("GET", list_path, query, "");
-  if (!resp.ok()) return resp.status();
-  if (resp.value().status != 200) {
-    return Status::IoError("s3 ListObjectsV2 HTTP " +
-                           std::to_string(resp.value().status));
+  // One answer has at most 1,000 keys and a token to ask for the next ones.
+  std::vector<std::string> keys;
+  std::string token;
+  for (;;) {
+    auto resp =
+        Request("GET", list_path,
+                token.empty() ? query
+                              : query + "&continuation-token=" +
+                                    UrlEncode(token, /*encode_slash=*/true),
+                "");
+    if (!resp.ok()) return resp.status();
+    const std::string& body = resp.value().body;
+    if (resp.value().status != 200) {
+      return Status::IoError("s3 ListObjectsV2 HTTP " +
+                             std::to_string(resp.value().status));
+    }
+    for (std::string& key : ParseListKeys(body)) keys.push_back(std::move(key));
+    if (XmlTagValue(body, "IsTruncated") != "true") return keys;
+    token = XmlUnescape(XmlTagValue(body, "NextContinuationToken"));
+    if (token.empty()) {
+      return Status::IoError("s3 ListObjectsV2: more keys, but no token");
+    }
   }
-  return ParseListKeys(resp.value().body);
 }
 
 bool S3Storage::Exists(const std::string& path) {

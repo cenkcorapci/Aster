@@ -33,12 +33,33 @@ carry can use the index.
 - **The limits of a container count.** Aster starts as many threads as its CPU quota allows,
   not as many as the machine has cores.
 
+### Fixed
+- A collection could come back empty when the server crashed while dropping it and then started
+  twice.
+- S3 storage lists more than 1,000 objects and names with `&` or `<`, reads correctly from servers
+  that ignore byte ranges, and reports a failed connection instead of a missing object when it
+  removes one.
+- The embedded database for microcontrollers ranks rows by their newest version only, no longer
+  brings back a deleted row when it merges, and refuses columns and expiry instead of losing them.
+- `expiry_check_ms = 0` in the C++ library no longer keeps a core busy.
+- The replication library for C++ programs (`aster/distributed`, which the server does not use)
+  lost the columns and the expiry of a row that waited for an unreachable replica while the
+  program restarted.
+
 ### Changed
 - Releases before 1.10.0 cannot open collections with `int10`. In a cluster, upgrade every node
   before using `int10` or `fast_tags`.
+- For those who build from source: distance kernels and encodings moved from `aster/index` to
+  `aster/vector`, and columns, words and inverted lists to `aster/columns`. `aster/db/db.h` and the
+  Bazel targets of the [embedded library](docs/code-structure.md#depending-on-the-embedded-library)
+  stay as they are. Benchmark harnesses moved from `deploy` to `benchmarks`, simulations to
+  `simulations`.
+- `deploy/docker/docker-compose.yml` starts a server. Before, it ran a demo that ended at once.
 
 ### Documentation
 - Benchmark tables mark results whose recall is below the target they stand for.
+- [Code structure](docs/code-structure.md) shows where to start reading, and what the layers and
+  the rules for changes are. Each source file says what it is for.
 
 ## [1.9.1] - 2026-12-29
 

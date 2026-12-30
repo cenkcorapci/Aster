@@ -21,8 +21,8 @@ namespace aster {
 namespace embedded {
 
 // Not thread-safe. Nothing survives the object. Rows are merged by last write
-// wins, as in aster::Db, but columns and expiry (Row::fields, Row::expires_at)
-// are lost when a row leaves the memtable.
+// wins, as in aster::Db. Rows with columns or an expiry (Row::fields,
+// Row::expires_at) are refused: those take the durable engine.
 class Db {
  public:
   struct Options {
@@ -49,7 +49,8 @@ class Db {
 
   // Moves the memtable into a segment, then merges if there are too many.
   Status Flush();
-  // Merges all segments into one and drops tombstones.
+  // Merges all segments into one. Drops tombstones, unless the memtable has
+  // rows that one of them may hide.
   Status Compact();
 
   size_t segment_count() const { return segments_.size(); }

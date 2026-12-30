@@ -102,6 +102,26 @@ TEST(PosixStorage, RejectsPathTraversal) {
   EXPECT_EQ(store.Read("safe/nested.dat").value(), "ok");
 }
 
+TEST(S3Storage, ListsAllPagesAndSpecialNames) {
+  FakeS3Server::Options opt;
+  opt.max_list_keys = 2;
+  FakeS3Server fake(opt);
+  ASSERT_TRUE(fake.Start().ok());
+  S3Config cfg;
+  cfg.endpoint = fake.endpoint();
+  cfg.bucket = fake.bucket();
+  cfg.path_style = true;
+  S3Storage store(cfg);
+  const std::vector<std::string> keys = {"p/1", "p/2 & <b>", "p/3", "p/4",
+                                         "p/5"};
+  for (const std::string& key : keys) ASSERT_TRUE(store.Put(key, "x").ok());
+  const auto listed = store.List("p/");
+  ASSERT_TRUE(listed.ok()) << listed.status().message();
+  EXPECT_EQ(listed.value(), keys);
+  fake.Stop();
+  EXPECT_EQ(store.Remove("p/1").code(), StatusCode::kIoError);
+}
+
 // Integration-style test: S3Storage ↔ in-process FakeS3 (no AWS / LocalStack).
 TEST(S3Storage, PutGetListRemoveAgainstFakeS3) {
   FakeS3Server::Options opt;

@@ -368,9 +368,11 @@ are scored directly.
    a sparse vector are its indices.
 2. **Blocks.** Rows are in blocks of 128, as bit-packed distances to the one before. Next to each
    block is its last row and the highest score that any row in it can get.
-3. **Search.** The lists of the query's terms are walked together. Where the highest scores of
-   the current blocks add up to less than the worst of the best hits so far, the search jumps
-   behind the shortest of them without unpacking anything. This is Block-Max WAND.
+3. **Search.** Rows are looked at in windows of 4,096. In each window, the terms are ordered by the
+   highest score that their blocks there can give. Terms that together cannot lift a row above the
+   worst of the best hits so far do not bring up candidates; they only add to the scores of rows
+   that other terms found. Blocks that are not needed are never unpacked. This is MaxScore with
+   bounds per block.
 
 The result is exact: only blocks that cannot matter are skipped. How well that works depends on
 the data. Few rare words skip nearly everything; a sparse vector of 60 similar weights skips little.

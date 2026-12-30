@@ -45,6 +45,26 @@ std::string XmlEscape(const std::string& s) {
   return out;
 }
 
+std::string Decode(const std::string& in, bool plus_is_space) {
+  const auto hex = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  };
+  std::string out;
+  for (size_t i = 0; i < in.size(); ++i) {
+    if (in[i] == '%' && i + 2 < in.size() && hex(in[i + 1]) >= 0 &&
+        hex(in[i + 2]) >= 0) {
+      out += static_cast<char>((hex(in[i + 1]) << 4) | hex(in[i + 2]));
+      i += 2;
+    } else {
+      out += plus_is_space && in[i] == '+' ? ' ' : in[i];
+    }
+  }
+  return out;
+}
+
 std::string QueryParam(const std::string& query, const char* key) {
   const std::string prefix = std::string(key) + "=";
   size_t i = 0;
@@ -55,31 +75,7 @@ std::string QueryParam(const std::string& query, const char* key) {
     if (part == key || part.rfind(prefix, 0) == 0) {
       if (part == key) return "";
       std::string val = part.substr(prefix.size());
-      // Minimal percent-decode for tests.
-      std::string decoded;
-      for (size_t j = 0; j < val.size(); ++j) {
-        if (val[j] == '%' && j + 2 < val.size()) {
-          auto hex = [](char c) -> int {
-            if (c >= '0' && c <= '9') return c - '0';
-            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-            return -1;
-          };
-          const int hi = hex(val[j + 1]);
-          const int lo = hex(val[j + 2]);
-          if (hi >= 0 && lo >= 0) {
-            decoded.push_back(static_cast<char>((hi << 4) | lo));
-            j += 2;
-            continue;
-          }
-        }
-        if (val[j] == '+') {
-          decoded.push_back(' ');
-        } else {
-          decoded.push_back(val[j]);
-        }
-      }
-      return decoded;
+      return Decode(val, /*plus_is_space=*/true);
     }
     i = amp + 1;
   }
@@ -359,7 +355,7 @@ void FakeS3Server::HandleClient(int fd) {
       bucket = path.substr(1);
     } else {
       bucket = path.substr(1, slash - 1);
-      key = path.substr(slash + 1);
+      key = Decode(path.substr(slash + 1), /*plus_is_space=*/false);
     }
   }
 
@@ -379,17 +375,32 @@ void FakeS3Server::HandleClient(int fd) {
         << "<ListBucketResult "
            "xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
         << "<Name>" << XmlEscape(options_.bucket) << "</Name>"
-        << "<Prefix>" << XmlEscape(prefix) << "</Prefix>"
-        << "<IsTruncated>false</IsTruncated>";
+        << "<Prefix>" << XmlEscape(prefix) << "</Prefix>";
+    // The token is the last key of the answer before.
+    const std::string after = QueryParam(query, "continuation-token");
+    std::string last;
+    bool truncated = false;
     size_t count = 0;
     {
       std::lock_guard<std::mutex> lock(mu_);
       for (const auto& kv : objects_) {
         if (kv.first.compare(0, prefix.size(), prefix) != 0) continue;
+        if (!after.empty() && kv.first <= after) continue;
+        if (count == options_.max_list_keys) {
+          truncated = true;
+          break;
+        }
+        last = kv.first;
         xml << "<Contents><Key>" << XmlEscape(kv.first) << "</Key><Size>"
             << kv.second.size() << "</Size></Contents>";
         ++count;
       }
+    }
+    xml << "<IsTruncated>" << (truncated ? "true" : "false")
+        << "</IsTruncated>";
+    if (truncated) {
+      xml << "<NextContinuationToken>" << XmlEscape(last)
+          << "</NextContinuationToken>";
     }
     xml << "<KeyCount>" << count << "</KeyCount></ListBucketResult>";
     SendResponse(fd, 200, "application/xml", xml.str());
