@@ -258,6 +258,63 @@ TEST(Membership, RefusesTopologyChangesThatBreakTheRules) {
   EXPECT_FALSE(CheckTopologyChange(first, next).ok());
 }
 
+TEST(Membership, AllowsOneLegalTopologyStepAtATime) {
+  Record topology =
+      FirstTopology({.id = "a", .datacenter = "dc1", .rack = "rack1"}, 1);
+  Record joined = topology;
+  PutMember(&joined, {.id = "b",
+                      .datacenter = "dc1",
+                      .rack = "rack2",
+                      .state = MemberState::kNormal,
+                      .voter = false});
+  EXPECT_TRUE(CheckTopologyChange(topology, joined).ok());
+
+  Record leaving = joined;
+  leaving.topology[1].state = MemberState::kLeaving;
+  EXPECT_TRUE(CheckTopologyChange(joined, leaving).ok());
+
+  Record moved = joined;
+  moved.topology[1].rack = "rack3";
+  EXPECT_TRUE(CheckTopologyChange(joined, moved).ok());
+
+  Record dropped = joined;
+  DropMember(&dropped, "b");
+  EXPECT_TRUE(CheckTopologyChange(joined, dropped).ok());
+
+  Record voter = ApplyVoterStep(joined, {.add = true, .node = "b"});
+  EXPECT_TRUE(CheckTopologyChange(joined, voter).ok());
+  Record settled = voter;
+  settled.settled = true;
+  EXPECT_TRUE(CheckTopologyChange(voter, settled).ok());
+
+  Record demoted = ApplyVoterStep(settled, {.add = false, .node = "b"});
+  EXPECT_TRUE(CheckTopologyChange(settled, demoted).ok());
+  Record forced = ApplyVoterStep(settled, {.add = false, .node = "b"});
+  DropMember(&forced, "b");
+  EXPECT_TRUE(CheckTopologyChange(settled, forced).ok());
+
+  Record as_voter = joined;
+  as_voter.topology[1].voter = true;
+  EXPECT_FALSE(CheckTopologyChange(topology, as_voter).ok());
+
+  Record other_dc = joined;
+  other_dc.topology[1].datacenter = "dc2";
+  EXPECT_FALSE(CheckTopologyChange(joined, other_dc).ok());
+
+  Record gone_voter = settled;
+  DropMember(&gone_voter, "b");
+  EXPECT_FALSE(CheckTopologyChange(settled, gone_voter).ok());
+
+  Record two = joined;
+  PutMember(&two, {.id = "c",
+                   .datacenter = "dc1",
+                   .rack = "rack1",
+                   .state = MemberState::kNormal,
+                   .voter = false});
+  two.topology[1].rack = "rack9";
+  EXPECT_FALSE(CheckTopologyChange(joined, two).ok());
+}
+
 TEST(Membership, ChoosesTheNextVoterAndTheLeader) {
   Record topology =
       FirstTopology({.id = "a", .datacenter = "dc1", .rack = "rack1"}, 1);

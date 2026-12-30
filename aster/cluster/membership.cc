@@ -133,12 +133,112 @@ Status CheckTopologyChange(const Record& current, const Record& next) {
         next.previous_voters != before) {
       return refuse("a change of the voters begins an epoch");
     }
+    const std::string& who = changed.front();
+    const Member* const was = FindMember(current, who);
+    const Member* const now = FindMember(next, who);
+    const bool added = Contains(after, who);
+    if (was == nullptr || was->voter == added) {
+      return refuse("a change of the voters names a member");
+    }
+    if (added) {
+      if (now == nullptr || now->voter != true ||
+          now->datacenter != was->datacenter || now->rack != was->rack ||
+          now->state != was->state) {
+        return refuse("a new voter keeps its place");
+      }
+    } else if (now != nullptr &&
+               (now->voter || now->datacenter != was->datacenter ||
+                now->rack != was->rack || now->state != was->state)) {
+      return refuse("a former voter keeps its place");
+    }
+    for (const Member& old : current.topology) {
+      if (old.id == who) continue;
+      const Member* const kept = FindMember(next, old.id);
+      if (kept == nullptr || *kept != old) {
+        return refuse("a change of the voters leaves the others as they are");
+      }
+    }
+    for (const Member& member : next.topology) {
+      if (FindMember(current, member.id) == nullptr) {
+        return refuse("a change of the voters leaves the others as they are");
+      }
+    }
     return Status::Ok();
   }
   if (next.epoch() != current.epoch() || (current.settled && !next.settled) ||
       next.previous_voters != current.previous_voters) {
     return refuse("the epoch changes only with the voters");
   }
+  const auto same_except = [&](const Member& member, const Member& other) {
+    return member.id == other.id && member.datacenter == other.datacenter &&
+           member.voter == other.voter;
+  };
+  if (next.topology == current.topology) {
+    if (next.settled == current.settled) {
+      return refuse("nothing would change");
+    }
+    if (current.settled || !next.settled) {
+      return refuse("the settle pass only marks the topology settled");
+    }
+    return Status::Ok();
+  }
+  if (next.settled != current.settled) {
+    return refuse("the settle pass changes nobody");
+  }
+  if (next.topology.size() == current.topology.size() + 1) {
+    const Member* added = nullptr;
+    for (const Member& member : next.topology) {
+      if (FindMember(current, member.id) == nullptr) added = &member;
+    }
+    if (added == nullptr || added->voter ||
+        added->state != MemberState::kNormal) {
+      return refuse("a new node joins as a normal node that does not vote");
+    }
+    for (const Member& old : current.topology) {
+      const Member* const kept = FindMember(next, old.id);
+      if (kept == nullptr || *kept != old) {
+        return refuse("joining leaves the others as they are");
+      }
+    }
+    return Status::Ok();
+  }
+  if (next.topology.size() + 1 == current.topology.size()) {
+    const Member* gone = nullptr;
+    for (const Member& old : current.topology) {
+      if (FindMember(next, old.id) == nullptr) gone = &old;
+    }
+    if (gone == nullptr || gone->voter) {
+      return refuse("only a node that does not vote can leave the topology");
+    }
+    for (const Member& kept : next.topology) {
+      const Member* const old = FindMember(current, kept.id);
+      if (old == nullptr || *old != kept) {
+        return refuse("removing a node leaves the others as they are");
+      }
+    }
+    return Status::Ok();
+  }
+  if (next.topology.size() != current.topology.size()) {
+    return refuse("one node joins or leaves at a time");
+  }
+  const Member* changed_member = nullptr;
+  for (const Member& old : current.topology) {
+    const Member* const now = FindMember(next, old.id);
+    if (now == nullptr) return refuse("one node joins or leaves at a time");
+    if (*now == old) continue;
+    if (changed_member != nullptr) {
+      return refuse("one node changes at a time");
+    }
+    changed_member = now;
+    const bool leaving = old.state == MemberState::kNormal &&
+                         now->state == MemberState::kLeaving &&
+                         now->rack == old.rack;
+    const bool moved = now->state == old.state && now->rack != old.rack;
+    if (!same_except(old, *now) || (!leaving && !moved)) {
+      return refuse("a node may start to leave, or change its rack");
+    }
+  }
+  if (changed_member == nullptr) return refuse("nothing would change");
   return Status::Ok();
 }
 
