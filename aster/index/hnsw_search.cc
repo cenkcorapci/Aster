@@ -118,8 +118,8 @@ class HnswIndex final : public VectorIndex {
   const HnswGraph* graph() const override { return &graph_; }
 
   std::vector<RowHit> SearchRows(VectorView query, uint32_t top_k,
-                                 uint32_t ef_search,
-                                 const RowMask* hidden) const override {
+                                 uint32_t ef_search, const RowMask* hidden,
+                                 const JointScan* /*joint*/) const override {
     top_k = std::min(top_k, graph_.node_count());
     if (top_k == 0) return {};
     const PackedQuery prepared(metric_, *vectors_, query);
@@ -164,7 +164,8 @@ class HnswIndex final : public VectorIndex {
   std::vector<SearchHit> Search(VectorView query, uint32_t top_k,
                                 uint32_t ef_search) const override {
     std::vector<SearchHit> hits;
-    for (const RowHit& hit : SearchRows(query, top_k, ef_search, nullptr)) {
+    for (const RowHit& hit :
+         SearchRows(query, top_k, ef_search, nullptr, nullptr)) {
       hits.push_back({RowId(rows_->id(hit.ordinal)), hit.score});
     }
     return hits;

@@ -5,8 +5,10 @@
 // IVF (ivf.h). Segment::SearchRows chooses between them. Kinds and their costs:
 // docs/indexing.md section 1.2.
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -26,6 +28,35 @@ namespace aster {
 
 class HnswGraph;
 
+// The score that a row needs to be among the best of a search: enough rows are
+// known that are as good. It only rises, so whoever reads an old value does
+// more work than needed but misses nothing. Rows with the same score are still
+// wanted, as ties are decided when lists are merged.
+class SharedCut {
+ public:
+  float value() const { return value_.load(std::memory_order_relaxed); }
+  void Raise(float score) {
+    float now = value();
+    while (score > now && !value_.compare_exchange_weak(
+                              now, score, std::memory_order_relaxed)) {
+    }
+  }
+
+ private:
+  std::atomic<float> value_{-std::numeric_limits<float>::infinity()};
+};
+
+// For the scan of one of several sources (segments and memtables) whose results
+// are merged. The scan then returns the best `top_k` rows that `counts` accepts
+// and that are not below the cut, instead of as many as it is asked for.
+struct JointScan {
+  uint32_t top_k = 0;
+  // Whether the merged result may contain the row: it is the newest version and
+  // has not expired. Called from several threads. Not set = all may.
+  std::function<bool(uint32_t row)> counts;
+  SharedCut* cut = nullptr;
+};
+
 // Immutable per-segment vector index. Built once when a memtable is flushed
 // or when segments are compacted, then never mutated (see docs/indexing.md,
 // "Segmented HNSW"). Implementations must be safe for concurrent Search().
@@ -44,10 +75,11 @@ class VectorIndex {
 
   // Same search and order, but names rows by ordinal so the caller can reach
   // the row without copying or looking up its id. Rows in `hidden` are not
-  // returned and do not count towards top_k.
+  // returned and do not count towards top_k. Only exact indexes use `joint`.
   virtual std::vector<RowHit> SearchRows(
       VectorView query, uint32_t top_k, uint32_t ef_search,
-      const RowMask* hidden = nullptr) const = 0;
+      const RowMask* hidden = nullptr,
+      const JointScan* joint = nullptr) const = 0;
 
   // Best top_k of the rows that `admit` accepts, found by exploring the
   // `beam` closest rows of any kind. Nothing when fewer than `enough` of those
@@ -98,7 +130,8 @@ std::vector<RowHit> ExactSearchOrdinals(Metric metric, const RowTable& rows,
                                         const std::vector<uint32_t>* live_slots,
                                         std::span<const uint32_t> ordinals,
                                         VectorView query, uint32_t top_k,
-                                        const RowMask* hidden = nullptr);
+                                        const RowMask* hidden = nullptr,
+                                        const JointScan* joint = nullptr);
 
 #if ASTER_ENABLE_HNSW
 // Builds a graph over the entries and an index that holds a copy of them. For

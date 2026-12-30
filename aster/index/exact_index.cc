@@ -3,8 +3,8 @@
 // not depend on that, as TopKHeap orders hits totally.
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
-#include <limits>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -23,7 +23,6 @@
 
 #if defined(ASTER_PROFILE_SERVER) && !defined(ASTER_BAREMETAL)
 #define ASTER_PARALLEL_SCAN 1
-#include <atomic>
 #include <mutex>
 #endif
 
@@ -45,12 +44,49 @@ float ScoreRow(Metric metric, VectorView query, float query_norm,
   return Score(metric, query, vec);
 }
 
+bool LeftOut(uint32_t row, const RowMask* hidden, const JointScan* joint) {
+  if (hidden != nullptr && hidden->Contains(row)) return true;
+  return joint != nullptr && joint->counts && !joint->counts(row);
+}
+
+// Collects the best rows of a scan over float vectors.
+class FloatScan {
+ public:
+  FloatScan(uint32_t top_k, const RowMask* hidden, const JointScan* joint)
+      : heap_(top_k), hidden_(hidden), joint_(joint) {}
+
+  void Add(float score, uint32_t row) {
+    // The cheapest test first: few rows score high enough for the others.
+    if (heap_.full() && score < heap_.threshold()) return;
+    if (joint_ != nullptr && score < joint_->cut->value()) return;
+    if (LeftOut(row, hidden_, joint_)) return;
+    heap_.Push(score, row);
+    if (joint_ != nullptr && heap_.full()) {
+      joint_->cut->Raise(heap_.threshold());
+    }
+  }
+  std::vector<RowHit> Take() {
+    std::vector<RowHit> out;
+    for (const auto& e : heap_.TakeSorted()) {
+      out.push_back({e.ordinal, e.score});
+    }
+    return out;
+  }
+
+ private:
+  TopKHeap heap_;
+  const RowMask* hidden_;
+  const JointScan* joint_;
+};
+
 // Scores positions [begin, end) into `heap`. slot_of(i) is the store slot of
 // position i; positions for which skip(i) holds are left out. Anything scoring
-// below `cut` cannot reach the final top-k.
+// below `shared` cannot reach the final top-k; a full heap raises it.
 template <typename SlotOf, typename Skip>
 void ScanRange(const PackedQuery& query, size_t stride, SlotOf slot_of,
-               Skip skip, size_t begin, size_t end, float cut, TopKHeap& heap) {
+               Skip skip, size_t begin, size_t end, SharedCut& shared,
+               TopKHeap& heap) {
+  float cut = shared.value();
   query.Visit([&](const auto& scorer) {
     using Scorer = std::decay_t<decltype(scorer)>;
     const auto add = [&](size_t i, float score) {
@@ -66,6 +102,7 @@ void ScanRange(const PackedQuery& query, size_t stride, SlotOf slot_of,
     for (size_t next = begin; next < end;) {
       const size_t at = next;
       next = std::min(end, at + block);
+      cut = std::max(cut, shared.value());
       if constexpr (requires { scorer.ReadAhead(uint32_t{0}, size_t{1}); }) {
         if (reads.active()) {
           const uint32_t first = slot_of(at);
@@ -89,6 +126,7 @@ void ScanRange(const PackedQuery& query, size_t stride, SlotOf slot_of,
       } else {
         packed_internal::ScoreEach(scorer, slot_of, at, next, add);
       }
+      if (heap.full()) shared.Raise(heap.threshold());
       reads.Update((next - at) * stride / 4096 / 4 + 1);
     }
   });
@@ -102,12 +140,15 @@ constexpr unsigned kMaxScanWorkers = 8;
 #endif
 
 // Best top_k of positions [0, n), best first. `stride` is the bytes read per
-// position, by which the scan decides on the number of threads.
+// position, by which the scan decides on the number of threads. `joint_cut` is
+// null for a scan on its own.
 template <typename SlotOf, typename Skip>
 std::vector<TopKHeap::Entry> ScanPacked(const PackedQuery& query, size_t n,
                                         size_t stride, uint32_t top_k,
-                                        SlotOf slot_of, Skip skip) {
-  constexpr float kNone = -std::numeric_limits<float>::infinity();
+                                        SlotOf slot_of, Skip skip,
+                                        SharedCut* joint_cut) {
+  SharedCut own_cut;
+  SharedCut& cut = joint_cut != nullptr ? *joint_cut : own_cut;
 #if defined(ASTER_PARALLEL_SCAN)
   const size_t bytes = n * stride;
   if (bytes >= 2 * kBytesPerWorker) {
@@ -115,9 +156,6 @@ std::vector<TopKHeap::Entry> ScanPacked(const PackedQuery& query, size_t n,
         std::min<size_t>(kMaxScanWorkers, bytes / kBytesPerWorker));
     std::mutex mu;
     TopKHeap best(top_k);
-    // The worst score among the best top_k so far. It only rises, so a chunk
-    // that reads an old value scores more rows than needed but misses none.
-    std::atomic<float> cut{kNone};
     // Taken here: helper threads have no ScopedStop of their own.
     const std::atomic<bool>* const stop = ScopedStop::Current();
     ThreadPool::Shared().ParallelFor(
@@ -125,20 +163,17 @@ std::vector<TopKHeap::Entry> ScanPacked(const PackedQuery& query, size_t n,
         [&](size_t begin, size_t end) {
           if (stop != nullptr && stop->load(std::memory_order_relaxed)) return;
           TopKHeap heap(top_k);
-          ScanRange(query, stride, slot_of, skip, begin, end,
-                    cut.load(std::memory_order_relaxed), heap);
+          ScanRange(query, stride, slot_of, skip, begin, end, cut, heap);
           std::lock_guard lock(mu);
           best.Merge(heap);
-          if (best.full()) {
-            cut.store(best.threshold(), std::memory_order_relaxed);
-          }
+          if (best.full()) cut.Raise(best.threshold());
         },
         workers - 1);
     return best.TakeSorted();
   }
 #endif
   TopKHeap heap(top_k);
-  ScanRange(query, stride, slot_of, skip, 0, n, kNone, heap);
+  ScanRange(query, stride, slot_of, skip, 0, n, cut, heap);
   return heap.TakeSorted();
 }
 
@@ -170,28 +205,27 @@ class ExactIndex final : public VectorIndex {
   size_t size() const override { return live_.size(); }
 
   std::vector<RowHit> SearchRows(VectorView query, uint32_t top_k,
-                                 uint32_t /*ef_search*/,
-                                 const RowMask* hidden) const override {
+                                 uint32_t /*ef_search*/, const RowMask* hidden,
+                                 const JointScan* joint) const override {
+    if (joint != nullptr) top_k = joint->top_k;
     if (live_.empty() || top_k == 0 || query.empty()) return {};
     const float qnorm = QueryNorm(metric_, query);
-    TopKHeap heap(top_k);
+    FloatScan scan(top_k, hidden, joint);
     for (size_t j = 0; j < live_.size(); ++j) {
       const VectorView vec = rows_->vector(live_[j]);
       if (vec.size() != query.size()) continue;  // rows of mixed dimension
-      if (hidden != nullptr && hidden->Contains(live_[j])) continue;
-      heap.Push(ScoreRow(metric_, query, qnorm, vec,
-                         norms_.empty() ? 0.0f : norms_[j]),
-                live_[j]);
+      scan.Add(ScoreRow(metric_, query, qnorm, vec,
+                        norms_.empty() ? 0.0f : norms_[j]),
+               live_[j]);
     }
-    std::vector<RowHit> out;
-    for (const auto& e : heap.TakeSorted()) out.push_back({e.ordinal, e.score});
-    return out;
+    return scan.Take();
   }
 
   std::vector<SearchHit> Search(VectorView query, uint32_t top_k,
                                 uint32_t ef_search) const override {
     if (!rows_) return {};
-    return WithIds(*rows_, SearchRows(query, top_k, ef_search, nullptr));
+    return WithIds(*rows_,
+                   SearchRows(query, top_k, ef_search, nullptr, nullptr));
   }
 
  private:
@@ -235,23 +269,25 @@ class ExactIndexPacked final : public VectorIndex {
   size_t size() const override { return live_; }
 
   std::vector<RowHit> SearchRows(VectorView query, uint32_t top_k,
-                                 uint32_t /*ef_search*/,
-                                 const RowMask* hidden) const override {
+                                 uint32_t /*ef_search*/, const RowMask* hidden,
+                                 const JointScan* joint) const override {
+    if (joint != nullptr) top_k = joint->top_k;
     if (live_ == 0 || top_k == 0 || query.empty()) return {};
     const PackedQuery prepared(metric_, *packed_, query);
     if (!prepared.ok()) return {};
-    const auto skip = [this, hidden](size_t i) {
-      return hidden != nullptr && hidden->Contains(OrdinalAt(i));
+    const auto skip = [this, hidden, joint](size_t i) {
+      return LeftOut(OrdinalAt(i), hidden, joint);
     };
+    SharedCut* const cut = joint != nullptr ? joint->cut : nullptr;
     std::vector<TopKHeap::Entry> best;
     if (dense_slots_) {
       best = ScanPacked(
           prepared, live_, packed_->stride(), top_k,
-          [](size_t i) { return static_cast<uint32_t>(i); }, skip);
+          [](size_t i) { return static_cast<uint32_t>(i); }, skip, cut);
     } else {
       best = ScanPacked(
           prepared, live_, packed_->stride(), top_k,
-          [this](size_t i) { return (*live_slots_)[OrdinalAt(i)]; }, skip);
+          [this](size_t i) { return (*live_slots_)[OrdinalAt(i)]; }, skip, cut);
     }
     std::vector<RowHit> out;
     out.reserve(best.size());
@@ -262,7 +298,8 @@ class ExactIndexPacked final : public VectorIndex {
   std::vector<SearchHit> Search(VectorView query, uint32_t top_k,
                                 uint32_t ef_search) const override {
     if (!rows_) return {};
-    return WithIds(*rows_, SearchRows(query, top_k, ef_search, nullptr));
+    return WithIds(*rows_,
+                   SearchRows(query, top_k, ef_search, nullptr, nullptr));
   }
 
  private:
@@ -314,12 +351,10 @@ std::vector<RowHit> ExactSearchOrdinals(Metric metric, const RowTable& rows,
                                         const std::vector<uint32_t>* live_slots,
                                         std::span<const uint32_t> ordinals,
                                         VectorView query, uint32_t top_k,
-                                        const RowMask* hidden) {
+                                        const RowMask* hidden,
+                                        const JointScan* joint) {
+  if (joint != nullptr) top_k = joint->top_k;
   if (ordinals.empty() || top_k == 0 || query.empty()) return {};
-  const auto skip = [hidden](uint32_t ord) {
-    return hidden != nullptr && hidden->Contains(ord);
-  };
-  std::vector<RowHit> out;
 
   if (packed != nullptr && live_slots != nullptr) {
     const PackedQuery prepared(metric, *packed, query);
@@ -334,23 +369,24 @@ std::vector<RowHit> ExactSearchOrdinals(Metric metric, const RowTable& rows,
     const auto best = ScanPacked(
         prepared, live.size(), packed->stride(), top_k,
         [&](size_t i) { return (*live_slots)[live[i]]; },
-        [&](size_t i) { return skip(live[i]); });
+        [&](size_t i) { return LeftOut(live[i], hidden, joint); },
+        joint != nullptr ? joint->cut : nullptr);
+    std::vector<RowHit> out;
     out.reserve(best.size());
     for (const auto& e : best) out.push_back({live[e.ordinal], e.score});
     return out;
   }
 
   const float qnorm = QueryNorm(metric, query);
-  TopKHeap heap(top_k);
+  FloatScan scan(top_k, hidden, joint);
   for (uint32_t ord : ordinals) {
     if (ord >= rows.size()) continue;
     const VectorView v = rows.vector(ord);
-    if (rows.tombstone(ord) || v.size() != query.size() || skip(ord)) continue;
+    if (rows.tombstone(ord) || v.size() != query.size()) continue;
     const float norm = metric == Metric::kCosine ? std::sqrt(Dot(v, v)) : 0.0f;
-    heap.Push(ScoreRow(metric, query, qnorm, v, norm), ord);
+    scan.Add(ScoreRow(metric, query, qnorm, v, norm), ord);
   }
-  for (const auto& e : heap.TakeSorted()) out.push_back({e.ordinal, e.score});
-  return out;
+  return scan.Take();
 }
 
 }  // namespace aster

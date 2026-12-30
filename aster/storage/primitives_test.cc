@@ -89,6 +89,32 @@ TEST(ConcurrentMemtable, SearchHonorsTagsAndTombstones) {
   EXPECT_TRUE(mem.row(sorted[1]).tombstone);
 }
 
+TEST(ConcurrentMemtable, JointScansKeepRowsAtTheCut) {
+  ConcurrentMemtable mem(Metric::kL2);
+  for (int i = 0; i < 5; ++i) {  // scores 0, -1, -1, -4, -9
+    Row row;
+    row.id = std::to_string(i);
+    row.vector = {std::vector<float>{0, 1, 1, 2, 3}[i]};
+    row.timestamp = 1;
+    ASSERT_TRUE(mem.Apply(std::move(row)));
+  }
+  const std::vector<float> query = {0.0f};
+  const auto found = [&](const JointScan& joint) {
+    std::vector<uint32_t> out;
+    for (const RowHit& hit :
+         mem.Search(query, 100, {}, mem.snapshot(), 0, &joint)) {
+      out.push_back(hit.ordinal);
+    }
+    return out;
+  };
+  SharedCut cut;
+  cut.Raise(-4.0f);
+  EXPECT_EQ(found({10, {}, &cut}), (std::vector<uint32_t>{0, 1, 2, 3}));
+  EXPECT_EQ(found({2, [](uint32_t row) { return row != 1; }, &cut}),
+            (std::vector<uint32_t>{0, 2}));
+  EXPECT_EQ(cut.value(), -1.0f);
+}
+
 TEST(ConcurrentMemtable, ReadersSeeConsistentSnapshots) {
   ConcurrentMemtable mem(Metric::kL2);
   std::atomic<bool> writer_done{false};

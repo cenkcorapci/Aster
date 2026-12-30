@@ -304,7 +304,31 @@ Two subtleties, both bugs-in-waiting if skipped:
   `db_test.cc` (`DeleteHidesRowEvenIfIndexedInSegment`,
   `UpdateInMemtableShadowsSegmentVersion`) pins it.
 - **Over-fetch.** The merge can discard candidates, so each source is asked for
-  `2k + 16` hits, and for four times as many whenever they run out.
+  `2k + 16` hits, and for four times as many whenever they run out. Scans do without:
+  see below.
+
+**Scans work together.** A scan can check a row before it keeps it: whether it is replaced in a
+memtable or has expired. All that it keeps then counts, so `k` rows per source suffice, and a scan
+never has to be repeated. Once a scan has `k` rows, the worst of their scores is a cutoff for the
+scans of all other sources of the search: a row below it cannot be in the result. Rows with exactly
+that score stay, as ties are decided when the lists are merged. The hits, their scores and their
+order are the same as with separate scans. Graphs and lists (`hnsw`, `ivf`) neither set nor use the
+cutoff, and searches in several fields do not share one.
+
+What this saves is mostly the second, precise score that `int8` and `int10` rows need when their
+fast score is not clearly too low. CPU time per search, 32,768 rows with 768 dimensions in all,
+cosine, `flat` index, `top_k` 10, on an Apple M4 (`//aster/bench:segments_bench`):
+
+| Segments | `int8` separate | together | `int10` separate | together | `float32` separate | together |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.22 ms | 1.13 ms | 2.12 ms | 1.90 ms | 8.0 ms | 8.3 ms |
+| 8 | 1.29 ms | 1.04 ms | 1.97 ms | 1.71 ms | 8.9 ms | 8.7 ms |
+| 16 | 0.93 ms | 0.59 ms | 1.45 ms | 0.69 ms | 2.1 ms | 2.1 ms |
+| 32 | 1.21 ms | 0.63 ms | 1.98 ms | 0.76 ms | 2.2 ms | 2.1 ms |
+
+From 4,096 rows per segment on (here: up to 8 segments), several cores work on one search. That
+costs more CPU time and less waiting, and leaves less to gain, as the scans start together: runs
+with 8 segments saved between 3% and 29%.
 
 Cost model: with `S` segments the query does `S` graph searches of
 `O(ef · M · d)` each. Recall across the union of segments is at least the

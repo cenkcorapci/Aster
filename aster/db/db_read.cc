@@ -225,8 +225,9 @@ Result<std::vector<SearchHit>> Db::Impl::Search(
           (request.like.empty() ? 0 : 1) + (request.exclude.empty() ? 0 : 1),
       0x7FFFFFFFu));
   std::vector<SearchHit> hits =
-      targets.size() == 1 ? SearchTarget(reading, targets[0], want, request)
-                          : SearchTargets(reading, targets, want, request);
+      targets.size() == 1
+          ? SearchTarget(reading, targets[0], want, request, true)
+          : SearchTargets(reading, targets, want, request);
   if (request.cancel != nullptr && *request.cancel) {
     return Status::Cancelled("query stopped");
   }
@@ -586,7 +587,8 @@ std::vector<SearchHit> Db::Impl::SearchTargets(
   std::vector<SearchHit> rows;
   for (const Target& target : targets) {
     if (target.weight == 0.0f) continue;
-    for (SearchHit& hit : SearchTarget(reading, target, depth, request)) {
+    for (SearchHit& hit :
+         SearchTarget(reading, target, depth, request, false)) {
       const auto [it, added] = position.try_emplace(hit.id, rows.size());
       if (added) rows.push_back({std::move(hit.id), 0.0f});
     }
@@ -760,9 +762,11 @@ struct Source {
 
 }  // namespace
 
-std::vector<SearchHit> Db::Impl::SearchTarget(
-    const Reading& reading, const Target& target, uint32_t top_k,
-    const SearchRequest& request) const {
+std::vector<SearchHit> Db::Impl::SearchTarget(const Reading& reading,
+                                              const Target& target,
+                                              uint32_t top_k,
+                                              const SearchRequest& request,
+                                              bool alone) const {
   const View& view = *reading.view;
   const Match* const match = target.match.get();
   if (match != nullptr && match->request.terms.empty()) return {};
@@ -834,7 +838,14 @@ std::vector<SearchHit> Db::Impl::SearchTarget(
     return sealed.found() && !NewerThan(stamp, sealed.stamp);
   };
 
-  // Fills s.hits with the best s.want rows of a source.
+  // What the scans of the sources share. All that a scan keeps counts for the
+  // result, so `top_k` rows of any source rule out what is worse in the others.
+  // Such a source is never asked twice.
+  const bool joint_scans = options_.joint_scans && match == nullptr && alone;
+  SharedCut cut;
+
+  // Fills s.hits with the best s.want rows of a source, or with fewer if those
+  // are all that can matter.
   const auto fetch = [&](Source& s) {
     const ScopedStop stop(request.cancel);
     const auto want = static_cast<uint32_t>(s.want);
@@ -863,12 +874,24 @@ std::vector<SearchHit> Db::Impl::SearchTarget(
       s.hits = s.index->Search(in_segment);
       return;
     }
+    std::optional<JointScan> joint;
+    if (joint_scans) {
+      joint.emplace(JointScan{top_k, {}, &cut});
+      if (has_memtable || s.segment->rows().has_expiry()) {
+        joint->counts =
+            [&, from = static_cast<size_t>(&s - sources.data())](uint32_t row) {
+              const RowHit hit{row, 0.0f};
+              return !replaced(from, hit, s.IdOf(hit));
+            };
+      }
+    }
+    const JointScan* const shared = joint.has_value() ? &*joint : nullptr;
     s.hits = s.memtable != nullptr
                  ? s.memtable->Search(query, want, request.tags, s.snapshot,
-                                      target.field)
+                                      target.field, shared)
                  : s.segment->SearchRows(query, want, effort, request.tags,
                                          s.hidden.get(), target.field,
-                                         request.fast_tags);
+                                         request.fast_tags, shared);
   };
 
   // Extra hits stand in for ones replaced in a memtable, and keep the HNSW

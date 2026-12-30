@@ -162,6 +162,60 @@ TEST(ExactIndex, LargeScansFindWhatASortFinds) {
   }
 }
 
+TEST(ExactIndex, JointScansKeepRowsAtTheCut) {
+  std::vector<Row> rows(6);
+  std::vector<float> all;
+  for (int i = 0; i < 6; ++i) {
+    rows[i].id = std::to_string(i);
+    // Scores 0, -1, -1, -4, -4, -9.
+    rows[i].vector = {std::vector<float>{0, 1, 1, 2, 2, 3}[i], 0.0f};
+    all.insert(all.end(), rows[i].vector.begin(), rows[i].vector.end());
+  }
+  const std::shared_ptr<const RowTable> table =
+      RowTable::FromRows(std::move(rows)).value();
+  const auto store = std::make_shared<CompactVectorStore>(
+      CompactVectorStore::Encode(VectorEncoding::kFloat32, 2, all.data(), 6)
+          .value());
+  const auto slots = std::make_shared<std::vector<uint32_t>>(6);
+  std::iota(slots->begin(), slots->end(), 0u);
+  const std::vector<float> query = {0.0f, 0.0f};
+  const std::vector<uint32_t> ordinals = {0, 1, 2, 3, 4, 5};
+  const auto floats = BuildExactIndex(Metric::kL2, table);
+  const auto codes = BuildExactIndex(Metric::kL2, table, store, slots);
+  using Scan = std::function<std::vector<RowHit>(const JointScan&)>;
+  for (const Scan& scan : std::vector<Scan>{
+           [&](const JointScan& joint) {
+             return floats->SearchRows(query, 100, 0, nullptr, &joint);
+           },
+           [&](const JointScan& joint) {
+             return codes->SearchRows(query, 100, 0, nullptr, &joint);
+           },
+           [&](const JointScan& joint) {
+             return ExactSearchOrdinals(Metric::kL2, *table, nullptr, nullptr,
+                                        ordinals, query, 100, nullptr, &joint);
+           },
+           [&](const JointScan& joint) {
+             return ExactSearchOrdinals(Metric::kL2, *table, store.get(),
+                                        slots.get(), ordinals, query, 100,
+                                        nullptr, &joint);
+           }}) {
+    const auto found = [&](const JointScan& joint) {
+      std::vector<uint32_t> out;
+      for (const RowHit& hit : scan(joint)) out.push_back(hit.ordinal);
+      return out;
+    };
+    SharedCut cut;
+    cut.Raise(-4.0f);
+    cut.Raise(-5.0f);  // changes nothing
+    EXPECT_EQ(found({10, {}, &cut}), (std::vector<uint32_t>{0, 1, 2, 3, 4}));
+    EXPECT_EQ(cut.value(), -4.0f);  // there are no 10 rows
+    // A row that does not count does not raise the cut either.
+    EXPECT_EQ(found({2, [](uint32_t row) { return row != 1; }, &cut}),
+              (std::vector<uint32_t>{0, 2}));
+    EXPECT_EQ(cut.value(), -1.0f);
+  }
+}
+
 TEST(ExactIndex, TopKLargerThanIndex) {
   const std::vector<float> v = {1.0f};
   std::vector<IndexEntry> entries = {{"only", v}};

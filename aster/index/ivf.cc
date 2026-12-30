@@ -331,8 +331,8 @@ class IvfIndex final : public VectorIndex {
   size_t size() const override { return lists_.row_count(); }
 
   std::vector<RowHit> SearchRows(VectorView query, uint32_t top_k,
-                                 uint32_t probes,
-                                 const RowMask* hidden) const override {
+                                 uint32_t probes, const RowMask* hidden,
+                                 const JointScan* /*joint*/) const override {
     top_k = std::min(top_k, lists_.row_count());
     if (top_k == 0) return {};
     const PackedQuery prepared(metric_, *vectors_, query);
@@ -394,7 +394,8 @@ class IvfIndex final : public VectorIndex {
   std::vector<SearchHit> Search(VectorView query, uint32_t top_k,
                                 uint32_t probes) const override {
     std::vector<SearchHit> hits;
-    for (const RowHit& hit : SearchRows(query, top_k, probes, nullptr)) {
+    for (const RowHit& hit :
+         SearchRows(query, top_k, probes, nullptr, nullptr)) {
       hits.push_back({RowId(rows_->id(hit.ordinal)), hit.score});
     }
     return hits;

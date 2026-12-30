@@ -216,9 +216,11 @@ class Db::Impl {
                               const SearchRequest& request) const;
   // Score of a memtable's row, or NaN if it does not match.
   float MatchScore(const Match& match, const Row& row) const;
+  // `alone`: the request has no other target.
   std::vector<SearchHit> SearchTarget(const Reading& reading,
                                       const Target& target, uint32_t top_k,
-                                      const SearchRequest& request) const;
+                                      const SearchRequest& request,
+                                      bool alone) const;
   // Candidates of every target, ranked by request.fusion.
   std::vector<SearchHit> SearchTargets(const Reading& reading,
                                        const std::vector<Target>& targets,

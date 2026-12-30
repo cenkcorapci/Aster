@@ -233,7 +233,7 @@ template <typename ScoreFn>
 void ConcurrentMemtable::Scan(const ScoreFn& score, uint32_t dimension,
                               const std::set<std::string>& tags,
                               uint32_t snapshot, uint32_t begin, uint32_t end,
-                              TopKHeap& heap) const {
+                              const JointScan* joint, TopKHeap& heap) const {
   while (begin < end) {
     uint32_t offset;
     const int c = ChunkOf(begin, &offset);
@@ -247,10 +247,15 @@ void ConcurrentMemtable::Scan(const ScoreFn& score, uint32_t dimension,
       // The cheapest test first: few rows score high enough for the others.
       const float s = *scored;
       if (heap.full() && s < heap.threshold()) continue;
+      if (joint != nullptr && s < joint->cut->value()) continue;
       // A replacement outside the snapshot does not count.
       if (h.replaced_by.load(std::memory_order_relaxed) < snapshot) continue;
       if (!tags.empty() && !HasAllTags(chunk.rows[offset + i], tags)) continue;
+      if (joint != nullptr && joint->counts && !joint->counts(begin + i)) {
+        continue;
+      }
       heap.Push(s, begin + i);
+      if (joint != nullptr && heap.full()) joint->cut->Raise(heap.threshold());
     }
     begin += count;
   }
@@ -258,7 +263,8 @@ void ConcurrentMemtable::Scan(const ScoreFn& score, uint32_t dimension,
 
 std::vector<RowHit> ConcurrentMemtable::Search(
     VectorView query, uint32_t top_k, const std::set<std::string>& tags,
-    uint32_t snapshot, size_t part) const {
+    uint32_t snapshot, size_t part, const JointScan* joint) const {
+  if (joint != nullptr) top_k = joint->top_k;
   if (snapshot == 0 || top_k == 0 || query.empty()) return {};
   const Part searched = parts_[part];
   const Metric metric = searched.metric;
@@ -318,7 +324,7 @@ std::vector<RowHit> ConcurrentMemtable::Search(
         [&](size_t begin, size_t end) {
           TopKHeap heap(top_k);
           Scan(score, dimension, tags, snapshot, static_cast<uint32_t>(begin),
-               static_cast<uint32_t>(end), heap);
+               static_cast<uint32_t>(end), joint, heap);
           std::lock_guard lock(mu);
           best.Merge(heap);
         },
@@ -327,7 +333,7 @@ std::vector<RowHit> ConcurrentMemtable::Search(
   } else
 #endif
   {
-    Scan(score, dimension, tags, snapshot, 0, snapshot, best);
+    Scan(score, dimension, tags, snapshot, 0, snapshot, joint, best);
   }
   std::vector<RowHit> hits;
   for (const auto& e : best.TakeSorted()) hits.push_back({e.ordinal, e.score});

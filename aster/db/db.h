@@ -142,6 +142,10 @@ class Db {
     // quarter of a segment, for which segments are looked at this often.
     std::function<Timestamp()> clock;
     uint64_t expiry_check_ms = 30000;
+    // Scans of several segments and memtables for one search leave out rows
+    // that the others already have enough better ones for. The results are the
+    // same without it, which tests and benchmarks check.
+    bool joint_scans = true;
     // Hard cap on write-path memory: the memtable plus those being flushed.
     // 0 = unlimited. A write that would exceed it first waits for a flush to
     // reclaim memory; one that can never fit returns ResourceExhausted.

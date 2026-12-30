@@ -359,7 +359,8 @@ std::vector<RowHit> Segment::SearchRows(VectorView query, uint32_t top_k,
                                         uint32_t ef_search,
                                         const std::set<std::string>& tags,
                                         const RowMask* hidden, size_t field,
-                                        bool fast_tags) const {
+                                        bool fast_tags,
+                                        const JointScan* joint) const {
   if (field >= fields_.size()) return {};  // nothing but tombstones
   const Field& searched = fields_[field];
   if (!tags.empty()) {
@@ -392,7 +393,7 @@ std::vector<RowHit> Segment::SearchRows(VectorView query, uint32_t top_k,
     // consume fetch_k slots (docs/indexing.md §7).
     return ExactSearchOrdinals(
         searched.metric, *rows_, searched.vectors.get(), searched.slots.get(),
-        tag_index().Matching(tags).ordinals(), query, top_k, hidden);
+        tag_index().Matching(tags).ordinals(), query, top_k, hidden, joint);
   }
   // docs/indexing.md §4.2: READY → HNSW; otherwise exact scan.
   const VectorIndex* index = hnsw_index(field);
@@ -405,7 +406,7 @@ std::vector<RowHit> Segment::SearchRows(VectorView query, uint32_t top_k,
     // through all vectors in storage order is faster, and exact.
     index = searched.exact.get();
   }
-  return index->SearchRows(query, top_k, ef_search, hidden);
+  return index->SearchRows(query, top_k, ef_search, hidden, joint);
 }
 
 std::vector<SearchHit> Segment::Search(

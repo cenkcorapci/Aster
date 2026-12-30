@@ -69,10 +69,12 @@ class ConcurrentMemtable {
   // Exact top_k over the live rows of the snapshot that have all of `tags`.
   // RowHit::ordinal is the entry. Large scans use ThreadPool::Shared(). With
   // several parts, `query` is compared to that part of the rows that have it.
-  // Expired rows are found like others; the caller has to drop them.
+  // Expired rows are found like others; the caller has to drop them, or leave
+  // them out with `joint` (vector_index.h).
   std::vector<RowHit> Search(VectorView query, uint32_t top_k,
                              const std::set<std::string>& tags,
-                             uint32_t snapshot, size_t part = 0) const;
+                             uint32_t snapshot, size_t part = 0,
+                             const JointScan* joint = nullptr) const;
 
   // Newest entry of every row, sorted by id, tombstones included: what a flush
   // writes.
@@ -126,7 +128,8 @@ class ConcurrentMemtable {
   template <typename ScoreFn>
   void Scan(const ScoreFn& score, uint32_t dimension,
             const std::set<std::string>& tags, uint32_t snapshot,
-            uint32_t begin, uint32_t end, class TopKHeap& heap) const;
+            uint32_t begin, uint32_t end, const JointScan* joint,
+            class TopKHeap& heap) const;
   // What scoring needs to know of a stored vector besides itself: 1/|v| for
   // cosine, the number of set bits for Jaccard.
   static float NormFor(Metric metric, VectorView v);
