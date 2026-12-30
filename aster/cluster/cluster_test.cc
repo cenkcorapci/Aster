@@ -521,6 +521,41 @@ TEST_F(ClusterTest, ReplicationFactorCanChangeInUse) {
   EXPECT_EQ(wrong.load(), 0);
 }
 
+TEST_F(ClusterTest, GracefulRemovalMovesCopiesAndStopsServing) {
+  StartAll(4);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c", 2)).ok());
+  ASSERT_TRUE(Put(1, "kept", 7).ok());
+  const auto before = At(1).Describe("c");
+  ASSERT_TRUE(before.ok());
+  ASSERT_EQ(before.value().replicas.size(), 2u);
+  const std::string removed = before.value().replicas.front();
+  const auto n = static_cast<size_t>(removed.back() - '1');
+  const size_t other = (n + 1) % 4;
+  const Status removal = At(other).RemoveNode(removed, false);
+  ASSERT_TRUE(removal.ok()) << removal.message();
+  ASSERT_TRUE(Eventually([&] {
+    const auto cluster = SeenBy(At(other));
+    return std::none_of(
+        cluster.begin(), cluster.end(),
+        [&](const NodeState& node) { return node.id == removed; });
+  }));
+  EXPECT_TRUE(Eventually([&] { return !At(n).Ready(); }));
+  EXPECT_EQ(Get(other, "kept"), "7");
+  EXPECT_EQ(Put(n, "refused", 1).code(), StatusCode::kUnavailable);
+}
+
+TEST_F(ClusterTest, ForcedRemovalDropsALostVoter) {
+  StartAll(4);
+  StopNode(3);
+  const Status removed = At(1).RemoveNode("n4", true);
+  ASSERT_TRUE(removed.ok()) << removed.message();
+  ASSERT_TRUE(Eventually([&] {
+    const auto cluster = At(0).Cluster();
+    return cluster->settled && cluster->nodes.size() == 3;
+  }));
+  EXPECT_TRUE(At(1).CreateCollection(Plain("c")).ok());
+}
+
 TEST_F(ClusterTest, ANodeWithAnEmptyDiskStartsOver) {
   StartAll(3);
   ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());

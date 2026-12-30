@@ -91,11 +91,12 @@ Reply ClusterCatalog::Handle(uint8_t op, std::string_view payload,
       Reader in(payload);
       const auto record = DecodeRecord(&in);
       if (!record.ok() || !in.Done()) return Malformed();
-      return Refuse(Learn(record.value()));
+      return Refuse(Learn(record.value(), /*sync_topology=*/true));
     }
     default:
       break;
   }
+  if (auto st = Usable(); !st.ok()) return Refuse(st);
   if (from != self_ && FindMember(*Topology(), from) == nullptr) {
     return Refuse(Status::Unavailable("node " + from +
                                       " is not a member of the cluster"));

@@ -169,6 +169,16 @@ HttpResponse ApiHandler::Handle(const HttpRequest& req) const {
     return JsonStatus(404, "not found");
   }
   if (parts[1] == "queries" && parts.size() <= 3) return Queries(req, parts);
+  if (parts[1] == "cluster" && parts.size() == 4 && parts[2] == "nodes") {
+    if (req.method != "DELETE") return MethodNotAllowed();
+    const std::string force = QueryParam(req.query, "force");
+    if (!force.empty() && force != "true" && force != "false") {
+      return JsonStatus(400, "force must be true or false");
+    }
+    const Status status = catalog_->RemoveNode(parts[3], force == "true");
+    if (!status.ok()) return FromStatus(status);
+    return {202, "application/json", "{\"status\":\"accepted\"}"};
+  }
   if (parts[1] != "collections") return JsonStatus(404, "not found");
   switch (parts.size()) {
     case 2:

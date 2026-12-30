@@ -318,6 +318,9 @@ class CollectionStore {
   virtual bool Ready() const { return true; }
   // nullopt when this is not a node of a cluster.
   virtual std::optional<ClusterState> Cluster() const { return std::nullopt; }
+  virtual Status RemoveNode(const std::string&, bool) {
+    return Status::NotFound("cluster is disabled");
+  }
 
   // The requests that this server answers right now.
   virtual QueryRegistry& queries() const = 0;

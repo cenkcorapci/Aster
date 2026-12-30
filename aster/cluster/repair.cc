@@ -300,7 +300,10 @@ bool ClusterCatalog::MaintainCollection(const EntryPtr& entry) {
     look();
   }
   if (!record->Has(self_) || !record->info.configured()) return false;
-  const auto up = [&](const std::string& node) { return Up(node); };
+  const RecordPtr topology = Topology();
+  const auto up = [&](const std::string& node) {
+    return FindMember(*topology, node) != nullptr && Up(node);
+  };
   const auto same_stage = [&] {  // needs mu_
     return !entry->known->LaterThan(*record);
   };
@@ -352,7 +355,6 @@ bool ClusterCatalog::MaintainCollection(const EntryPtr& entry) {
   const bool leads = first_up != members.end() && *first_up == self_;
   if (record->moving()) {
     if (!leads) return false;
-    const RecordPtr topology = Topology();
     const bool lost =
         std::any_of(record->target.begin(), record->target.end(),
                     [&](const std::string& node) {

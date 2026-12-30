@@ -186,6 +186,15 @@ Start a new node with its own ID and address, an empty data directory and seed a
 that reach the existing cluster. The new node joins through gossip. The other nodes keep
 their existing configuration. Some collection copies move to the new node in the background.
 
+To remove a node, send `DELETE /v1/cluster/nodes/{id}` to a ready node. The server
+returns HTTP 202 after agreeing to drain the node. Its state becomes `leaving`, and
+copies move away before the node disappears from the topology. Keep it running until
+that move completes. The request returns an error if too few nodes would remain for a
+collection’s replication factor.
+
+For a node that is already lost, add `?force=true` to skip draining. This still requires
+a voter majority. Data that only the lost node held cannot be recovered.
+
 ### Grow a single server
 
 1. Update it to the current release and restart it as the first seed, with its data

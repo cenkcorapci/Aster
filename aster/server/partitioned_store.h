@@ -94,6 +94,9 @@ class PartitionedStore : public CollectionStore {
   std::optional<ClusterState> Cluster() const override {
     return store_->Cluster();
   }
+  Status RemoveNode(const std::string& id, bool force) override {
+    return store_->RemoveNode(id, force);
+  }
   QueryRegistry& queries() const override { return store_->queries(); }
   std::vector<QueryInfo> Queries(const std::string& client) const override {
     return store_->Queries(client);

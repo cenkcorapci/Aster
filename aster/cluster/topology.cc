@@ -82,10 +82,12 @@ std::optional<ClusterState> ClusterCatalog::Cluster() const {
   state.node_id = self_;
   RecordPtr topology;
   NodeState self;
+  bool joined;
   {
     std::lock_guard lock(mu_);
     topology = topology_->known;
     self.error = join_error_;
+    joined = joined_;
   }
   self.id = self_;
   self.address = options_.address;
@@ -122,9 +124,56 @@ std::optional<ClusterState> ClusterCatalog::Cluster() const {
     state.nodes.push_back(std::move(node));
   }
   if (FindMember(*topology, self_) == nullptr) {
+    if (joined) {
+      self.state = "removed";
+      self.error = "this node was removed from the cluster";
+    }
     state.nodes.push_back(std::move(self));
   }
   return state;
+}
+
+Status ClusterCatalog::RemoveNode(const std::string& id, bool force) {
+  const auto changed =
+      Propose(kTopologyName, [&](const Record& current) -> Result<Record> {
+        const Member* const member = FindMember(current, id);
+        if (member == nullptr) return Status::NotFound("node not found");
+        if (current.topology.size() == 1) {
+          return Status::InvalidArgument("the last node cannot be removed");
+        }
+        Record next = current;
+        if (force) {
+          if (member->voter) {
+            next = ApplyVoterStep(std::move(next), {.add = false, .node = id});
+          }
+          DropMember(&next, id);
+          return next;
+        }
+        if (member->state == MemberState::kLeaving) return next;
+        const size_t remaining = static_cast<size_t>(std::count_if(
+            current.topology.begin(), current.topology.end(),
+            [&](const Member& other) {
+              return other.id != id && other.state == MemberState::kNormal;
+            }));
+        if (remaining == 0) {
+          return Status::InvalidArgument("one node must remain in the cluster");
+        }
+        {
+          std::lock_guard lock(mu_);
+          for (const auto& [name, entry] : entries_) {
+            if (entry == topology_ || !entry->known->exists()) continue;
+            if (entry->known->info.replication.factor > remaining) {
+              return Status::InvalidArgument(
+                  "too few nodes would remain for collection " + name);
+            }
+          }
+        }
+        Member leaving = *member;
+        leaving.state = MemberState::kLeaving;
+        PutMember(&next, std::move(leaving));
+        return next;
+      });
+  return changed.ok() ? Status::Ok() : changed.status();
 }
 
 // ---------------------------------------------------------------------------
@@ -411,8 +460,8 @@ bool ClusterCatalog::TryJoin() {
     }
     return Bootstrap();
   }
-  RecordPtr joining_topology;
   if (FindMember(*topology, self_) == nullptr) {
+    if (freshly_added_) return wait("this node was removed from the cluster");
     if (!local_->ListCollections().empty()) {
       return wait(
           "only the first node of a cluster may bring collections; start this "
@@ -435,37 +484,38 @@ bool ClusterCatalog::TryJoin() {
         },
         /*joining=*/true);
     if (!added.ok()) return wait(added.status().message());
+    freshly_added_ = true;
+  }
+  if (freshly_added_) {
     if (const Status refreshed = RefreshFromVoters(); !refreshed.ok()) {
       return wait(refreshed.message());
     }
-    joining_topology = Topology();
-  } else {
-    // The topology has this id, but this node does not remember to have
-    // joined. It lost its disk; or it is another node that was given the id of
-    // one that runs. Listen for that one before saying anything.
-    const Clock::time_point now = Clock::now();
-    if (!listening_since_) listening_since_ = now;
-    const auto timeout = std::chrono::milliseconds(options_.failure_timeout_ms);
-    {
-      std::lock_guard lock(gossip_mu_);
-      if (twin_ && now < twin_->advanced + timeout) {
-        const std::string address = twin_->address;
-        return wait("a node with the id " + self_ + " runs at " + address);
-      }
-    }
-    if (now < *listening_since_ + timeout) {
-      return wait("making sure that no other node has the id " + self_);
-    }
-    // A round may still hold a promise from that previous process. Wait out
-    // even the longest permitted timeout, regardless of our own setting.
-    if (now < started_ + std::chrono::milliseconds(kMaxTimeoutMs)) {
-      return wait("waiting for proposals from the previous process to expire");
-    }
-    announce_.store(true);
-    joining_topology = TakeOver();
-    if (joining_topology == nullptr) return false;
+    return FinishJoin(Topology());
   }
-  return FinishJoin(joining_topology);
+
+  // This id belongs to a member, but this process has not joined. It may
+  // have lost its disk, or another process may still use the same id.
+  const Clock::time_point now = Clock::now();
+  if (!listening_since_) listening_since_ = now;
+  const auto timeout = std::chrono::milliseconds(options_.failure_timeout_ms);
+  std::string duplicate;
+  {
+    std::lock_guard lock(gossip_mu_);
+    if (twin_ && now < twin_->advanced + timeout) duplicate = twin_->address;
+  }
+  if (!duplicate.empty()) {
+    return wait("a node with the id " + self_ + " runs at " + duplicate);
+  }
+  if (now < *listening_since_ + timeout) {
+    return wait("making sure that no other node has the id " + self_);
+  }
+  // Old proposals may still hold a promise made by the previous process.
+  if (now < started_ + std::chrono::milliseconds(kMaxTimeoutMs)) {
+    return wait("waiting for proposals from the previous process to expire");
+  }
+  announce_.store(true);
+  const RecordPtr recovered = TakeOver();
+  return recovered != nullptr && FinishJoin(recovered);
 }
 
 bool ClusterCatalog::FinishJoin(const RecordPtr& topology) {
@@ -515,6 +565,7 @@ bool ClusterCatalog::Bootstrap() {
       entry->copy = {.complete = true, .applied = true};
     }
   }
+  freshly_added_ = true;
   if (!FinishJoin(topology)) return false;
   announce_.store(true);
   return true;
@@ -636,13 +687,101 @@ bool ClusterCatalog::MaintainTopology() {
     return it != endpoints.end() && it->second.app.joined;
   };
   const auto step = NextVoterStep(*topology, options_.voters, fit);
-  if (!step) return false;
+  if (!step) {
+    for (const Member& member : topology->topology) {
+      if (!member.voter && member.state == MemberState::kLeaving) {
+        return Retire(topology, member.id);
+      }
+    }
+    return false;
+  }
   return Propose(kTopologyName,
                  [&](const Record& current) -> Result<Record> {
                    if (!unchanged(current)) {
                      return Status::Unavailable("changed meanwhile");
                    }
                    return ApplyVoterStep(current, *step);
+                 })
+      .ok();
+}
+
+std::set<std::string> ClusterCatalog::StoreTopologyOnVoters(
+    const RecordPtr& topology, const std::vector<std::string>& voters) const {
+  const auto stored = AskAll(kLearn, topology->wire, voters, voters.size(),
+                             Deadline(), [&](const std::vector<Answer>& got) {
+                               return got.size() == voters.size();
+                             });
+  std::set<std::string> nodes;
+  for (const Answer& answer : stored) {
+    if (answer.reply.ok()) nodes.insert(answer.node);
+  }
+  return nodes;
+}
+
+bool ClusterCatalog::Retire(const RecordPtr& topology, const std::string& id) {
+  {
+    std::lock_guard lock(mu_);
+    for (const auto& [_, entry] : entries_) {
+      if (entry->known->Has(id)) return false;
+    }
+  }
+
+  // A majority must know the topology that excludes this node from new
+  // placements. Check for records that an earlier majority accepted but has
+  // not announced yet before dropping the node.
+  const std::vector<std::string> voters = VotersOf(*topology);
+  const auto all = [&](const std::vector<Answer>& got) {
+    return got.size() == voters.size();
+  };
+  const auto stored = StoreTopologyOnVoters(topology, voters);
+  if (stored.size() < Quorum(voters.size())) return false;
+  Writer request;
+  request.U64(0);
+  request.Bool(true);
+  const auto answers =
+      AskAll(kRecords, request.Take(), voters, voters.size(), Deadline(), all);
+  size_t confirmed = 0;
+  bool drained = true;
+  std::set<std::string> outstanding;
+  for (const Answer& answer : answers) {
+    if (!answer.reply.ok() || !Reader(answer.reply.body).Bool()) continue;
+    bool same_topology = false;
+    const bool valid =
+        ForEachRecord(answer.reply.body, [&](Record known, Votes votes) {
+          if (known.is_topology()) {
+            same_topology = known.seq == topology->seq;
+            return;
+          }
+          if (known.Has(id)) {
+            (void)Learn(known);
+            const RecordPtr latest = Known(known.name);
+            drained = latest != nullptr && !latest->Has(id) && drained;
+          }
+          if (votes.value != nullptr && votes.value->seq > known.seq &&
+              votes.value->Has(id)) {
+            outstanding.insert(known.name);
+          }
+        });
+    if (valid && same_topology && stored.contains(answer.node)) ++confirmed;
+  }
+  if (confirmed < Quorum(voters.size())) return false;
+  for (const std::string& name : outstanding) {
+    if (Stopping()) return false;
+    (void)Propose(name, [](const Record&) -> Result<Record> {
+      return Status::Cancelled("confirmed");
+    });
+  }
+  if (!drained || !outstanding.empty()) return false;
+
+  return Propose(kTopologyName,
+                 [&](const Record& current) -> Result<Record> {
+                   if (current.seq != topology->seq) {
+                     return Status::Unavailable(
+                         "topology changed while removing node");
+                   }
+                   Record next = current;
+                   DropMember(&next, id);
+                   return next;
                  })
       .ok();
 }
@@ -658,7 +797,10 @@ Status ClusterCatalog::Settle(const RecordPtr& topology) {
   };
   // 1. The voters learn the epoch. From then on they refuse votes of earlier
   // ones (R3).
-  (void)AskAll(kLearn, topology->wire, voters, voters.size(), Deadline(), all);
+  const auto fenced = StoreTopologyOnVoters(topology, voters);
+  if (fenced.size() < Quorum(voters.size())) {
+    return Status::Unavailable("cannot reach a majority of the voters");
+  }
   // 2. What a majority of them knows, after that. Every record that a majority
   // of the voters before accepted is among it, since the two majorities share
   // a node (R1). A voter that has not joined does not count: it may have lost
@@ -671,7 +813,10 @@ Status ClusterCatalog::Settle(const RecordPtr& topology) {
   std::set<std::string> names;
   size_t stored = 0;
   for (const Answer& answer : answers) {
-    if (!answer.reply.ok() || !Reader(answer.reply.body).Bool()) continue;
+    if (!fenced.contains(answer.node) || !answer.reply.ok() ||
+        !Reader(answer.reply.body).Bool()) {
+      continue;
+    }
     std::vector<std::string> has;
     bool there = false;
     const bool ok = ForEachRecord(answer.reply.body, [&](Record known, Votes) {

@@ -130,6 +130,7 @@ class ClusterCatalog : public CollectionStore {
   // long enough for them, and has complete copies of what it should have.
   bool Ready() const override;
   std::optional<ClusterState> Cluster() const override;
+  Status RemoveNode(const std::string& id, bool force) override;
   QueryRegistry& queries() const override { return queries_; }
   std::vector<QueryInfo> Queries(const std::string& client) const override;
   size_t StopQueries(const std::string& id,
@@ -302,7 +303,7 @@ class ClusterCatalog : public CollectionStore {
   Status Usable() const;
   void LearnAll(std::string_view records) const;
   // Takes note of a chosen record and makes the copy here follow it.
-  Status Learn(const Record& record) const;
+  Status Learn(const Record& record, bool sync_topology = false) const;
   Status Apply(Entry& entry) const;  // needs the gate closed
   // Compare-and-set. `change` gets the current record, and gives the next one
   // or an error.
@@ -311,7 +312,8 @@ class ClusterCatalog : public CollectionStore {
   Result<RecordPtr> Propose(const std::string& name, const Change& change,
                             bool joining = false);
   // R3: null if this node may vote in `epoch`, else its refusal. Needs mu_.
-  std::optional<Reply> RefuseVoteLocked(uint64_t epoch) const;
+  std::optional<Reply> RefuseVoteLocked(uint64_t epoch,
+                                        uint64_t topology_seq) const;
   // The two votes of a round of agreement, and what this node knows. The
   // formats are at the definitions.
   Reply Prepare(std::string_view payload) const;
@@ -367,6 +369,10 @@ class ClusterCatalog : public CollectionStore {
   // What every node, and what the leader, does for the topology. True if there
   // is more to do now.
   bool MaintainTopology();
+  bool Retire(const RecordPtr& topology, const std::string& id);
+  std::set<std::string> StoreTopologyOnVoters(
+      const RecordPtr& topology, const std::vector<std::string>& voters) const;
+
   // R4, the settle pass.
   Status Settle(const RecordPtr& topology);
 
@@ -515,6 +521,9 @@ class ClusterCatalog : public CollectionStore {
   // Of the maintenance thread alone: since when TryJoin has listened for
   // another node with this id.
   std::optional<Clock::time_point> listening_since_;
+  // The maintenance thread has successfully added this process to the
+  // topology, but may still be fetching records or persisting that it joined.
+  bool freshly_added_ = false;
 
   std::unique_ptr<InternodeServer> server_;
   std::thread gossip_thread_, maintenance_thread_;

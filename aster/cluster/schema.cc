@@ -77,7 +77,11 @@ RecordPtr ClusterCatalog::Known(const std::string& name) const {
 
 Status ClusterCatalog::Usable() const {
   std::lock_guard lock(mu_);
-  return joined_ ? Status::Ok() : Joining();
+  if (!joined_) return Joining();
+  if (FindMember(*topology_->known, self_) == nullptr) {
+    return Status::Unavailable("this node was removed from the cluster");
+  }
+  return Status::Ok();
 }
 
 Result<RecordPtr> ClusterCatalog::Lookup(const std::string& name) const {
@@ -209,20 +213,23 @@ Status ClusterCatalog::RefreshFromVoters() const {
   return Status::Ok();
 }
 
-Status ClusterCatalog::Learn(const Record& record) const {
+Status ClusterCatalog::Learn(const Record& record, bool sync_topology) const {
   const EntryPtr entry = GetEntry(record.name);
+  bool topology_changed = false;
   {
     std::lock_guard lock(mu_);
-    // The usual case, without waiting for the requests in progress.
-    if (record.seq <= entry->known->seq) return Status::Ok();
-    if (record.is_topology()) {
-      // Not a collection: there are no files to follow it.
+    if (record.seq > entry->known->seq && record.is_topology()) {
+      // The topology has no files representing a collection.
       entry->known = std::make_shared<KnownRecord>(record);
+      topology_changed = true;
+    } else if (record.seq <= entry->known->seq &&
+               !(record.is_topology() && sync_topology)) {
+      return Status::Ok();
     }
   }
   if (record.is_topology()) {
     const Status st = Save();
-    Wake();
+    if (topology_changed) Wake();
     return st;
   }
   const Gate::Closed closed(entry->gate);
@@ -326,9 +333,12 @@ Status ClusterCatalog::Apply(Entry& entry) const {
 // Agreement
 // ---------------------------------------------------------------------------
 
-std::optional<Reply> ClusterCatalog::RefuseVoteLocked(uint64_t epoch) const {
+std::optional<Reply> ClusterCatalog::RefuseVoteLocked(
+    uint64_t epoch, uint64_t topology_seq) const {
   const KnownRecord& topology = *topology_->known;
-  const Vote vote = JudgeVote(topology, self_, epoch);
+  Vote vote = JudgeVote(topology, self_, epoch);
+  if (topology.seq > topology_seq) vote = Vote::kAhead;
+  if (topology.seq < topology_seq && vote != Vote::kAhead) vote = Vote::kBehind;
   if (vote == Vote::kGranted) return std::nullopt;
   // The proposer goes on with the later topology.
   if (vote == Vote::kAhead) return Reply{Status::Ok(), true, topology.wire};
@@ -339,7 +349,7 @@ std::optional<Reply> ClusterCatalog::RefuseVoteLocked(uint64_t epoch) const {
   return Reply{Status::Ok(), false, out.Take()};
 }
 
-// [name][round][node][epoch of the proposer]
+// [name][round][node][epoch of the proposer][topology seq]
 // -> [bool promised][promised round] and, if promised,
 //    [accepted round][accepted node][bool value][record]
 // or, if this node may not vote in that epoch (R3), [false][0][u8 Vote], or
@@ -351,6 +361,7 @@ Reply ClusterCatalog::Prepare(std::string_view payload) const {
   ballot.round = in.U64();
   ballot.node = in.String();
   const uint64_t epoch = in.U64();
+  const uint64_t topology_seq = in.U64();
   if (!in.Done() ||
       (name != kTopologyName && !Catalog::ValidateName(name).ok())) {
     return {Status::InvalidArgument("malformed request"), false, {}};
@@ -360,7 +371,7 @@ Reply ClusterCatalog::Prepare(std::string_view payload) const {
   {
     std::lock_guard lock(mu_);
     if (!joined_) return {Joining(), false, {}};
-    if (auto refused = RefuseVoteLocked(epoch)) return *refused;
+    if (auto refused = RefuseVoteLocked(epoch, topology_seq)) return *refused;
     if (ballot < entry->promised) {
       out.Bool(false);
       out.U64(entry->promised.round);
@@ -380,7 +391,7 @@ Reply ClusterCatalog::Prepare(std::string_view payload) const {
   return {Status::Ok(), false, out.Take()};
 }
 
-// [round][node][epoch of the proposer][record]
+// [round][node][epoch of the proposer][topology seq][record]
 // -> [bool accepted][promised round], or a refusal as for Prepare
 Reply ClusterCatalog::Accept(std::string_view payload) const {
   Reader in(payload);
@@ -388,6 +399,7 @@ Reply ClusterCatalog::Accept(std::string_view payload) const {
   ballot.round = in.U64();
   ballot.node = in.String();
   const uint64_t epoch = in.U64();
+  const uint64_t topology_seq = in.U64();
   auto record = DecodeRecord(&in);
   if (!record.ok() || !in.Done()) {
     return {Status::InvalidArgument("malformed request"), false, {}};
@@ -397,7 +409,7 @@ Reply ClusterCatalog::Accept(std::string_view payload) const {
   {
     std::lock_guard lock(mu_);
     if (!joined_) return {Joining(), false, {}};
-    if (auto refused = RefuseVoteLocked(epoch)) return *refused;
+    if (auto refused = RefuseVoteLocked(epoch, topology_seq)) return *refused;
     if (ballot < entry->promised) {
       out.Bool(false);
       out.U64(entry->promised.round);
@@ -471,6 +483,7 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
     prepare.U64(ballot.round);
     prepare.Bytes(ballot.node);
     prepare.U64(topology->epoch());
+    prepare.U64(topology->seq);
     std::vector<Answer> answers = AskAll(kPrepare, prepare.Take(), voters,
                                          voters.size(), deadline, judge);
     take_note(answers);
@@ -545,6 +558,7 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
     accept.U64(ballot.round);
     accept.Bytes(ballot.node);
     accept.U64(topology->epoch());
+    accept.U64(topology->seq);
     Encode(next, &accept);
     answers =
         AskAll(kAccept, accept.Take(), voters, voters.size(), deadline, judge);
@@ -668,11 +682,8 @@ Status ClusterCatalog::Create(const CollectionInfo& requested,
   Replication& replication = info.replication;
   // A collection that does not say has as many copies as there are nodes for
   // now, and more when more nodes join.
-  uint32_t copies = replication.factor;
-  if (replication.factor == 0) {
-    replication.factor = options_.replication_factor;
-    copies = std::min(replication.factor, Places());
-  }
+  const bool default_factor = replication.factor == 0;
+  if (default_factor) replication.factor = options_.replication_factor;
   replication.write = replication.write.value_or(options_.write_consistency);
   replication.read = replication.read.value_or(options_.read_consistency);
   {
@@ -686,10 +697,6 @@ Status ClusterCatalog::Create(const CollectionInfo& requested,
       }
     }
   }
-  // Keeps nothing, but prefers nodes that are up.
-  const std::vector<std::string> none;
-  const auto nodes = Place(info.name, copies, &none);
-  if (!nodes.ok()) return nodes.status();
   return [&] {
     const auto made =
         Propose(info.name, [&](const Record& current) -> Result<Record> {
@@ -700,6 +707,13 @@ Status ClusterCatalog::Create(const CollectionInfo& requested,
                (placeholder || current.info.configured()))) {
             return Status::InvalidArgument("collection already exists");
           }
+          const uint32_t copies = default_factor
+                                      ? std::min(replication.factor, Places())
+                                      : replication.factor;
+          // Keeps nothing, but prefers nodes that are up.
+          const std::vector<std::string> none;
+          const auto nodes = Place(info.name, copies, &none);
+          if (!nodes.ok()) return nodes.status();
           Record next;
           // Tells it apart from an earlier collection of the same name, whose
           // files are wiped (Learn).
