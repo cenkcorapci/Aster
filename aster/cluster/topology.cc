@@ -150,11 +150,13 @@ Status ClusterCatalog::RemoveNode(const std::string& id, bool force) {
           return next;
         }
         if (member->state == MemberState::kLeaving) return next;
-        const size_t remaining = static_cast<size_t>(std::count_if(
-            current.topology.begin(), current.topology.end(),
-            [&](const Member& other) {
-              return other.id != id && other.state == MemberState::kNormal;
-            }));
+        size_t remaining = 0;
+        DatacenterCopies available;
+        for (const Member& other : current.topology) {
+          if (other.id == id || other.state != MemberState::kNormal) continue;
+          ++remaining;
+          ++available[other.datacenter];
+        }
         if (remaining == 0) {
           return Status::InvalidArgument("one node must remain in the cluster");
         }
@@ -162,9 +164,17 @@ Status ClusterCatalog::RemoveNode(const std::string& id, bool force) {
           std::lock_guard lock(mu_);
           for (const auto& [name, entry] : entries_) {
             if (entry == topology_ || !entry->known->exists()) continue;
-            if (entry->known->info.replication.factor > remaining) {
+            const auto& replication = entry->known->info.replication;
+            if (replication.factor > remaining) {
               return Status::InvalidArgument(
                   "too few nodes would remain for collection " + name);
+            }
+            for (const auto& [datacenter, copies] : replication.datacenters) {
+              if (copies > available[datacenter]) {
+                return Status::InvalidArgument(
+                    "too few nodes would remain in data center " + datacenter +
+                    " for collection " + name);
+              }
             }
           }
         }
@@ -179,6 +189,13 @@ Status ClusterCatalog::RemoveNode(const std::string& id, bool force) {
 // ---------------------------------------------------------------------------
 // Gossip
 // ---------------------------------------------------------------------------
+
+void ClusterCatalog::RetirePeer(
+    std::map<std::string, std::shared_ptr<Peer>>::iterator* it) {
+  (*it)->second->set_up(false);
+  retired_.push_back(std::move((*it)->second));
+  *it = peers_.erase(*it);
+}
 
 void ClusterCatalog::GossipLoop() {
   while (!Stopping()) {
@@ -280,8 +297,8 @@ bool ClusterCatalog::GossipAnswered(const Reply& reply, Peer* seed) const {
       return !message.has_topology;
     }
     payload.U64(mine);
+    payload.Bool(false);
   }
-  payload.Bool(false);
   // The other node knows different records. Some may be news here.
   const std::shared_ptr<Peer> peer = FindPeer(message.from);
   Peer* const from = seed != nullptr ? seed : peer.get();
@@ -353,9 +370,7 @@ void ClusterCatalog::GossipRound() {
         ++it;
         continue;
       }
-      it->second->set_up(false);
-      retired_.push_back(std::move(it->second));
-      it = peers_.erase(it);
+      RetirePeer(&it);
     }
     for (const Seen& node : seen) {
       std::shared_ptr<Peer>& peer = peers_[node.id];
@@ -485,6 +500,11 @@ bool ClusterCatalog::TryJoin() {
         /*joining=*/true);
     if (!added.ok()) return wait(added.status().message());
     freshly_added_ = true;
+  } else {
+    const Member* member = FindMember(*topology, self_);
+    if (member->datacenter != options_.datacenter) {
+      return wait("this node belongs to data center " + member->datacenter);
+    }
   }
   if (freshly_added_) {
     if (const Status refreshed = RefreshFromVoters(); !refreshed.ok()) {
@@ -557,6 +577,7 @@ bool ClusterCatalog::Bootstrap() {
                                 options_.write_consistency,
                                 options_.read_consistency};
       first.replicas = {self_};
+      first.replica_datacenters.emplace(self_, options_.datacenter);
       const auto record = std::make_shared<KnownRecord>(std::move(first));
       EntryPtr& entry = entries_[info.name];
       if (entry == nullptr) entry = std::make_shared<Entry>();
@@ -656,7 +677,7 @@ bool ClusterCatalog::MaintainTopology() {
   const auto unchanged = [&](const Record& current) {
     return current.seq == topology->seq;
   };
-  if (self->datacenter != options_.datacenter || self->rack != options_.rack) {
+  if (self->rack != options_.rack) {
     // It was moved, or its settings were corrected.
     return Propose(kTopologyName,
                    [&](const Record& current) -> Result<Record> {
@@ -665,7 +686,6 @@ bool ClusterCatalog::MaintainTopology() {
                        return Status::Unavailable("changed meanwhile");
                      }
                      Member moved = *now;
-                     moved.datacenter = options_.datacenter;
                      moved.rack = options_.rack;
                      Record next = current;
                      PutMember(&next, std::move(moved));

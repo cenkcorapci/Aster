@@ -302,16 +302,25 @@ std::string Catalog::ConsistencyToString(Consistency c) {
       return "quorum";
     case Consistency::kAll:
       return "all";
+    case Consistency::kLocalOne:
+      return "local_one";
+    case Consistency::kLocalQuorum:
+      return "local_quorum";
+    case Consistency::kEachQuorum:
+      return "each_quorum";
   }
   return "quorum";
 }
 
 Result<Consistency> Catalog::ConsistencyFromString(const std::string& s) {
-  for (const auto c :
-       {Consistency::kOne, Consistency::kQuorum, Consistency::kAll}) {
+  for (const auto c : {Consistency::kOne, Consistency::kQuorum,
+                       Consistency::kAll, Consistency::kLocalOne,
+                       Consistency::kLocalQuorum, Consistency::kEachQuorum}) {
     if (ConsistencyToString(c) == s) return c;
   }
-  return Status::InvalidArgument("consistency must be one, quorum or all");
+  return Status::InvalidArgument(
+      "consistency must be one, quorum, all, local_one, local_quorum or "
+      "each_quorum");
 }
 
 Result<CollectionShape> Catalog::ShapeOf(const CollectionInfo& info) {
@@ -335,7 +344,31 @@ Result<CollectionShape> Catalog::ShapeOf(const CollectionInfo& info) {
                          info.resize_phase};
 }
 
+Status Catalog::CheckReplication(Replication* replication) {
+  constexpr uint32_t kMaxReplicas = 64;
+  if (replication->factor > kMaxReplicas) {
+    return Status::InvalidArgument("replication_factor must be at most 64");
+  }
+  if (replication->datacenters.empty()) return Status::Ok();
+  uint32_t total = 0;
+  for (const auto& [datacenter, copies] : replication->datacenters) {
+    if (!ValidateName(datacenter).ok() || copies == 0 ||
+        copies > kMaxReplicas - total) {
+      return Status::InvalidArgument(
+          "datacenters must have valid names and 1 to 64 copies in total");
+    }
+    total += copies;
+  }
+  if (replication->factor != 0 && replication->factor != total) {
+    return Status::InvalidArgument(
+        "replication_factor must equal the sum of datacenters");
+  }
+  replication->factor = total;
+  return Status::Ok();
+}
+
 Status Catalog::Check(CollectionInfo* info) {
+  if (auto st = CheckReplication(&info->replication); !st.ok()) return st;
   if (info->ttl_seconds > kMaxTtlSeconds) {
     return Status::InvalidArgument("ttl_seconds too large");
   }
@@ -682,7 +715,10 @@ bool ParseCatalogLine(const std::string& line, CollectionInfo* info) {
 }
 
 // Settings that only mean something in a cluster.
-Status CheckReplication(uint32_t factor) {
+Status CheckLocalReplication(uint32_t factor, bool datacenters) {
+  if (datacenters) {
+    return Status::InvalidArgument("datacenters require a cluster");
+  }
   if (factor <= 1) return Status::Ok();
   return Status::InvalidArgument(
       "replication_factor above 1 needs a cluster (docs/cluster.md)");
@@ -775,7 +811,7 @@ Result<Catalog::Pass> Catalog::Enter(const std::string& collection,
     if (info == infos_.end()) return Status::NotFound("collection not found");
     pass.fence = FenceOf(info->second);
   }
-  pass.lock = std::shared_lock(pass.fence->mu);
+  pass.lock = std::shared_lock<std::shared_mutex>(pass.fence->mu);
   if (pass.fence->layout > layout) {
     return Status::Aborted("the parts of the collection changed");
   }
@@ -904,7 +940,10 @@ Status Catalog::ConfigureCollection(const CollectionInfo& info) {
 
 Status Catalog::Configure(const CollectionInfo& requested) {
   if (auto st = ValidateName(requested.name); !st.ok()) return st;
-  if (auto st = CheckReplication(requested.replication.factor); !st.ok()) {
+  if (auto st =
+          CheckLocalReplication(requested.replication.factor,
+                                !requested.replication.datacenters.empty());
+      !st.ok()) {
     return st;
   }
   CollectionInfo info = requested;
@@ -974,7 +1013,9 @@ Status Catalog::CreateLocked(const CollectionInfo& info) {
   if (infos_.count(info.name) == 0) {
     CollectionInfo checked = info;
     if (auto st = Check(&checked); !st.ok()) return st;
-    if (auto st = CheckReplication(info.replication.factor); !st.ok()) {
+    if (auto st = CheckLocalReplication(info.replication.factor,
+                                        !info.replication.datacenters.empty());
+        !st.ok()) {
       return st;
     }
     if (auto st = AddPlaceholder(info.name); !st.ok()) return st;
@@ -1017,6 +1058,10 @@ void CollectionChanges::ApplyTo(CollectionInfo* info) const {
   if (next_nodes) info->next_nodes = *next_nodes;
   if (next_epoch) info->next_epoch = *next_epoch;
   if (resize_phase) info->resize_phase = *resize_phase;
+  if (datacenters) {
+    info->replication.datacenters = *datacenters;
+    if (!datacenters->empty()) info->replication.factor = 0;
+  }
   if (replication_factor) info->replication.factor = *replication_factor;
   if (write_consistency) info->replication.write = *write_consistency;
   if (read_consistency) info->replication.read = *read_consistency;
@@ -1024,9 +1069,9 @@ void CollectionChanges::ApplyTo(CollectionInfo* info) const {
 
 Result<CollectionInfo> Catalog::UpdateCollection(
     const std::string& name, const CollectionChanges& changes) {
-  if (auto st = CheckReplication(changes.replication_factor.value_or(0));
-      !st.ok()) {
-    return st;
+  if (changes.replication_factor || changes.datacenters ||
+      changes.write_consistency || changes.read_consistency) {
+    return Status::InvalidArgument("replication is fixed on a single server");
   }
   if (changes.ttl_seconds.value_or(0) > kMaxTtlSeconds) {
     return Status::InvalidArgument("ttl_seconds too large");

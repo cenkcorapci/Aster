@@ -264,18 +264,26 @@ class ClusterCatalog : public CollectionStore {
   // Which answers a request at some level needs.
   class Need {
    public:
-    Need(const Record& record, Consistency level)
-        : old_(record.replicas), next_(record.next()), level_(level) {}
+    Need(const Record& record, Consistency level, std::string_view local = {});
     // `whole`: nodes with a complete copy, `any`: all that answered.
     bool Met(const std::vector<std::string>& whole,
              const std::vector<std::string>& any) const;
+    bool Uses(const std::string& node) const;
+    bool One() const;
+    bool TakesOneFrom(const std::string& node) const;
+    // A copy must see a source that overlaps any global or local quorum.
+    bool Intersects(const std::vector<std::string>& sources,
+                    bool include_target = false) const;
 
    private:
+    using Groups = std::vector<std::vector<std::string>>;
     std::vector<std::string> old_, next_;
+    Groups old_datacenters_, next_datacenters_;
     Consistency level_;
   };
   // Whether these answers are enough. Called with a lock held: must be quick.
   using Judge = std::function<bool(const std::vector<Answer>&)>;
+  Need Required(const Record& record, Consistency level) const;
 
   ClusterCatalog(ClusterOptions options);
   Status Start(Catalog::Options local);
@@ -324,8 +332,9 @@ class ClusterCatalog : public CollectionStore {
   // The nodes that a collection should be on. With `keep`, those come first and
   // then what is up; without, it depends on the topology only.
   Result<std::vector<std::string>> Place(
-      const std::string& name, uint32_t factor,
-      const std::vector<std::string>* keep) const;
+      const Record& topology, const std::string& name, uint32_t factor,
+      const std::vector<std::string>* keep,
+      const DatacenterCopies& requested) const;
   // How many members may have copies: those that are not leaving.
   uint32_t Places() const;
   // Starts a move if the collection should be elsewhere.
@@ -349,6 +358,8 @@ class ClusterCatalog : public CollectionStore {
   // Tells the others of this node, makes peers_ and their liveness follow
   // what is known, and exchanges state with some nodes.
   void GossipRound();
+  // Drops a peer whose address is gone or has changed. Holds peers_mu_.
+  void RetirePeer(std::map<std::string, std::shared_ptr<Peer>>::iterator* it);
   // All that this node knows, as a GossipWire.
   std::string GossipState() const;
   // Takes in what another node knows.
@@ -431,6 +442,12 @@ class ClusterCatalog : public CollectionStore {
   Status CheckLevel(const CollectionInfo& info) const;
   // Has `node` compared soon, because it may lack a write.
   void MarkDirty(const std::string& name, const std::string& node) const;
+  // Marks nodes that were asked and have not answered.
+  void MarkSilentSlow(const std::vector<std::string>& nodes, size_t sent,
+                      const std::vector<Answer>& answers) const;
+  void MarkMissingStatesSlow(const std::vector<std::string>& nodes,
+                             const std::vector<Answer>& states) const;
+  Status RepairFailed(const std::string& node, const Status& status) const;
 
   // --- replica.cc ---
   Reply Handle(uint8_t op, std::string_view payload,

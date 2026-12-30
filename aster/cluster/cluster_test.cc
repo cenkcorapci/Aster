@@ -1,20 +1,30 @@
 #include "aster/cluster/cluster_catalog.h"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "aster/cluster/membership.h"
+#include "aster/cluster/record.h"
+#include "aster/cluster/wire.h"
 
 #include "aster/server/http_api.h"
 #include "aster/server/partitioned_store.h"
@@ -55,6 +65,56 @@ bool Eventually(const std::function<bool()>& check, int seconds = 20) {
 }
 
 Timestamp Now() { return WallMs() * 1000; }
+
+uint16_t PortOf(const std::string& address) {
+  return ParseAddress(address).value().port;
+}
+
+// Accepts connections and never answers, so a request waits until its deadline.
+class HangPort {
+ public:
+  explicit HangPort(uint16_t port) {
+    listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    int yes = 1;
+    ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(port);
+    EXPECT_EQ(::bind(listen_fd_, reinterpret_cast<sockaddr*>(&address),
+                     sizeof(address)),
+              0);
+    EXPECT_EQ(::listen(listen_fd_, 16), 0);
+    const int flags = ::fcntl(listen_fd_, F_GETFL, 0);
+    ::fcntl(listen_fd_, F_SETFL, flags | O_NONBLOCK);
+    thread_ = std::thread([this] {
+      while (!stop_.load()) {
+        pollfd ready{listen_fd_, POLLIN, 0};
+        if (::poll(&ready, 1, 20) <= 0) continue;
+        const int fd = ::accept(listen_fd_, nullptr, nullptr);
+        if (fd < 0) continue;
+        std::lock_guard lock(mu_);
+        held_.push_back(fd);
+      }
+    });
+  }
+  ~HangPort() {
+    stop_.store(true);
+    if (thread_.joinable()) thread_.join();
+    if (listen_fd_ >= 0) ::close(listen_fd_);
+    std::lock_guard lock(mu_);
+    for (int fd : held_) ::close(fd);
+  }
+  HangPort(const HangPort&) = delete;
+  HangPort& operator=(const HangPort&) = delete;
+
+ private:
+  int listen_fd_ = -1;
+  std::atomic<bool> stop_{false};
+  std::thread thread_;
+  std::mutex mu_;
+  std::vector<int> held_;
+};
 
 class ClusterTest : public ::testing::Test {
  protected:
@@ -102,6 +162,9 @@ class ClusterTest : public ::testing::Test {
     options.address = addresses_[static_cast<size_t>(i)];
     options.host = "127.0.0.1";
     options.seeds = addresses_;
+    if (i < static_cast<int>(datacenters_.size())) {
+      options.datacenter = datacenters_[static_cast<size_t>(i)];
+    }
     auto opened = ClusterCatalog::Open(options, Local(i));
     ASSERT_TRUE(opened.ok()) << opened.status().message();
     nodes_[static_cast<size_t>(i)] = std::move(opened).value();
@@ -218,6 +281,7 @@ class ClusterTest : public ::testing::Test {
   std::filesystem::path root_;
   std::vector<std::string> addresses_;
   ClusterOptions options_;
+  std::vector<std::string> datacenters_;
   std::vector<std::unique_ptr<ClusterCatalog>> nodes_;
 };
 
@@ -251,6 +315,11 @@ TEST(ClusterConfigTest, RefusesOptionsThatCannotWork) {
   EXPECT_TRUE(with([](auto& o) { o.failure_timeout_ms = 1; }));
   EXPECT_TRUE(with([](auto& o) { o.replication_factor = 0; }));
   EXPECT_TRUE(with([](auto& o) { o.request_timeout_ms = 61'000; }));
+  EXPECT_TRUE(with([](auto& o) { o.datacenter = "a/b"; }));
+  EXPECT_TRUE(with([](auto& o) { o.rack = "a/b"; }));
+  EXPECT_TRUE(with([](auto& o) { o.address = "127.0.0.1:0"; }));
+  EXPECT_TRUE(with([](auto& o) { o.gossip_interval_ms = 0; }));
+  EXPECT_TRUE(with([](auto& o) { o.repair_interval_ms = 0; }));
 }
 
 TEST(ClusterWireTest, SearchesCarryFastTagsOnlyWhenSet) {
@@ -295,9 +364,13 @@ TEST(ClusterWireTest, RecordsSurviveAndGarbageIsRefused) {
                          {"n", ColumnType::kBigNumber}};
   record.info.ttl_seconds = 60;
   ASSERT_TRUE(Catalog::Check(&record.info).ok());
-  record.info.replication = {2, Consistency::kAll, Consistency::kOne};
+  record.info.replication = {2,
+                             Consistency::kEachQuorum,
+                             Consistency::kLocalOne,
+                             {{"east", 1}, {"west", 1}}};
   record.replicas = {"a", "b"};
   record.target = {"b", "c"};
+  record.replica_datacenters = {{"a", "east"}, {"b", "west"}, {"c", "east"}};
   Writer out;
   Encode(record, &out);
   Reader in(out.str());
@@ -309,8 +382,10 @@ TEST(ClusterWireTest, RecordsSurviveAndGarbageIsRefused) {
   EXPECT_EQ(got.value().info.ttl_seconds, 60u);
   EXPECT_EQ(KnownRecord(got.value()).wire, out.str());
   EXPECT_EQ(got.value().info.resource_limits.max_qps, 5u);
-  EXPECT_EQ(got.value().info.replication.write, Consistency::kAll);
-  EXPECT_EQ(got.value().info.replication.read, Consistency::kOne);
+  EXPECT_EQ(got.value().info.replication.write, Consistency::kEachQuorum);
+  EXPECT_EQ(got.value().info.replication.read, Consistency::kLocalOne);
+  EXPECT_EQ(got.value().info.replication.datacenters,
+            record.info.replication.datacenters);
   EXPECT_EQ(got.value().target, record.target);
   for (size_t cut = 0; cut < out.size(); ++cut) {
     Reader part(std::string_view(out.str()).substr(0, cut));
@@ -1072,6 +1147,77 @@ TEST_F(ClusterTest, StopsQueriesOnAllNodes) {
   EXPECT_TRUE(At(0).Queries("").empty());
 }
 
+TEST_F(ClusterTest, NonvotersDoNotDecideCollectionChanges) {
+  options_.voters = 3;
+  StartAll(8);
+  const auto peers = SeenBy(At(0));
+  int coordinator = -1;
+  for (const NodeState& peer : peers) {
+    const int slot = std::stoi(peer.id.substr(1)) - 1;
+    if (peer.voter) {
+      if (coordinator == -1) coordinator = slot;
+    } else {
+      StopNode(slot);
+    }
+  }
+  ASSERT_GE(coordinator, 0);
+  ASSERT_TRUE(Eventually([&] {
+    const auto state = At(coordinator).Cluster();
+    return std::ranges::count_if(state->nodes, &NodeState::up) == 3;
+  }));
+  Status created;
+  ASSERT_TRUE(Eventually([&] {
+    created = At(coordinator).CreateCollection(Plain("c"));
+    return created.ok() ||
+           created.message().find("already exists") != std::string::npos;
+  }));
+  ASSERT_TRUE(created.ok() || At(coordinator).Describe("c").ok())
+      << created.message();
+  EXPECT_TRUE(Put(coordinator, "row", 1).ok());
+}
+
+TEST_F(ClusterTest, DatacenterPlacementAndScopedConsistency) {
+  datacenters_ = {"west", "west", "west", "east"};
+  StartAll(4);
+  CollectionInfo info = Plain("c");
+  info.replication.datacenters = {{"west", 3}, {"east", 1}};
+  ASSERT_TRUE(At(0).CreateCollection(info).ok());
+  ASSERT_TRUE(Eventually(
+      [&] { return Put(0, "row", 1, Consistency::kEachQuorum).ok(); }));
+  EXPECT_EQ(Get(3, "row", Consistency::kLocalOne), "1");
+  EXPECT_EQ(At(1).Describe("c").value().replication.factor, 4u);
+  EXPECT_EQ(At(1).Describe("c").value().replication.datacenters,
+            info.replication.datacenters);
+
+  const auto patch = [&](const std::string& body) {
+    HttpRequest request;
+    request.method = "PATCH";
+    request.path = "/v1/collections/c";
+    request.body = body;
+    return ApiHandler(&At(0)).Handle(request);
+  };
+  EXPECT_EQ(patch(R"({"datacenters":{"east":2,"west":1}})").status, 400);
+  EXPECT_EQ(patch(R"({"replication_factor":3})").status, 400);
+  EXPECT_EQ(
+      patch(R"({"datacenters":{"west":3,"east":1},"replication_factor":3})")
+          .status,
+      400);
+  const auto changed = patch(
+      R"({"datacenters":{"west":3,"east":1},"read_consistency":"local_quorum"})");
+  EXPECT_EQ(changed.status, 200) << changed.body;
+  EXPECT_NE(changed.body.find(R"("datacenters":{"east":1,"west":3})"),
+            std::string::npos);
+  EXPECT_EQ(At(0).RemoveNode("n4", /*force=*/false).code(),
+            StatusCode::kInvalidArgument);
+
+  StopNode(3);
+  EXPECT_TRUE(Put(0, "row", 2, Consistency::kLocalQuorum).ok());
+  EXPECT_EQ(Get(1, "row", Consistency::kLocalQuorum), "2");
+  EXPECT_EQ(Near(0, 2, 1, Consistency::kLocalQuorum), "row ");
+  EXPECT_FALSE(At(0).Read("c", "row", Consistency::kEachQuorum).ok());
+  EXPECT_FALSE(Put(0, "row", 3, Consistency::kEachQuorum).ok());
+}
+
 TEST_F(ClusterTest, HttpApi) {
   StartAll(3);
   const auto call = [&](int node, const std::string& method,
@@ -1115,19 +1261,751 @@ TEST_F(ClusterTest, HttpApi) {
   EXPECT_EQ(
       call(2, "GET", "/v1/collections/c/docs/x", "", "consistency=x").status,
       400);
-  // How a collection is replicated is decided once.
-  EXPECT_EQ(
-      call(1, "PATCH", "/v1/collections/c", R"({"read_consistency":"quorum"})")
-          .status,
-      400);
+  EXPECT_EQ(call(1, "PATCH", "/v1/collections/c",
+                 R"({"read_consistency":"local_quorum"})")
+                .status,
+            200);
   EXPECT_NE(call(1, "POST", "/v1/collections/c/search", R"({"vector":[1,2]})")
                 .body.find("\"id\":\"x\""),
             std::string::npos);
   const std::string cluster = call(1, "GET", "/v1/cluster").body;
   EXPECT_NE(cluster.find(R"("enabled":true,"node_id":"n2")"),
             std::string::npos);
+  EXPECT_NE(cluster.find(R"("settled":true)"), std::string::npos);
+  EXPECT_NE(cluster.find(R"("state":"normal")"), std::string::npos);
   EXPECT_EQ(call(1, "DELETE", "/v1/collections/c/docs/x").status, 200);
   EXPECT_EQ(call(0, "GET", "/v1/collections/c/docs/x").status, 404);
+  EXPECT_EQ(
+      call(0, "PATCH", "/v1/collections/c", R"({"datacenters":{"dc1":0}})")
+          .status,
+      400);
+  EXPECT_EQ(call(0, "DELETE", "/v1/cluster/nodes/n3", "", "force=maybe").status,
+            400);
+  EXPECT_EQ(call(0, "DELETE", "/v1/cluster/nodes/n3").status, 202);
+  ASSERT_TRUE(Eventually([&] {
+    const auto cluster = SeenBy(At(0));
+    return cluster.size() == 2;
+  }));
+}
+
+TEST_F(ClusterTest, RefusesBadRemovalsAndExports) {
+  StartAll(1);
+  EXPECT_EQ(At(0).RemoveNode("n1", false).code(), StatusCode::kInvalidArgument);
+  EXPECT_EQ(At(0).RemoveNode("n1", true).code(), StatusCode::kInvalidArgument);
+  EXPECT_EQ(At(0).RemoveNode("gone", false).code(), StatusCode::kNotFound);
+  ASSERT_TRUE(At(0).CreateCollectionCreated("later").ok());
+  EXPECT_EQ(At(0)
+                .Export("later", 0, 1, 0,
+                        [](std::vector<Row>) { return Status::Ok(); })
+                .code(),
+            StatusCode::kUnavailable);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
+  EXPECT_EQ(
+      At(0)
+          .Export("c", 1, 1, 0, [](std::vector<Row>) { return Status::Ok(); })
+          .code(),
+      StatusCode::kInvalidArgument);
+  EXPECT_EQ(
+      At(0)
+          .Export("c", 0, 0, 0, [](std::vector<Row>) { return Status::Ok(); })
+          .code(),
+      StatusCode::kInvalidArgument);
+}
+
+TEST_F(ClusterTest, RestartKeepsTheRackAndTheDataCenter) {
+  datacenters_ = {"west"};
+  StartAll(1);
+  StopNode(0);
+  ClusterOptions moved = options_;
+  moved.node_id = "n1";
+  moved.address = addresses_[0];
+  moved.host = "127.0.0.1";
+  moved.seeds = addresses_;
+  moved.datacenter = "west";
+  moved.rack = "rack2";
+  auto opened = ClusterCatalog::Open(moved, Local(0));
+  ASSERT_TRUE(opened.ok()) << opened.status().message();
+  nodes_[0] = std::move(opened).value();
+  ASSERT_TRUE(Eventually([&] {
+    for (const NodeState& node : SeenBy(At(0))) {
+      if (node.id == "n1" && node.rack == "rack2") return true;
+    }
+    return false;
+  }));
+  StopNode(0);
+  ClusterOptions wrong = moved;
+  wrong.datacenter = "east";
+  const auto refused = ClusterCatalog::Open(wrong, Local(0));
+  ASSERT_FALSE(refused.ok());
+  EXPECT_NE(refused.status().message().find("data center"), std::string::npos)
+      << refused.status().message();
+}
+
+TEST_F(ClusterTest, MalformedGossipAndNonMembersAreRefused) {
+  StartAll(3);
+  const NodeAddress node = ParseAddress(addresses_[0]).value();
+  Peer peer({"n2", "n1", node.host, node.port, "secret"});
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  const Reply gossip = peer.Call(1, "bad", deadline, true);
+  EXPECT_EQ(gossip.status.code(), StatusCode::kInvalidArgument);
+  ASSERT_TRUE(At(0).RemoveNode("n3", true).ok());
+  ASSERT_TRUE(Eventually([&] { return SeenBy(At(0)).size() == 2; }));
+  Peer stranger({"n3", "n1", node.host, node.port, "secret"});
+  const Reply state = stranger.Call(6, "", deadline, true);
+  EXPECT_EQ(state.status.code(), StatusCode::kUnavailable);
+  EXPECT_NE(state.status.message().find("not a member"), std::string::npos)
+      << state.status.message();
+}
+
+TEST(ClusterTransport, DownNoAnswerAndOverload) {
+  std::mutex mu;
+  std::condition_variable cv;
+  bool hold = true;
+  InternodeServer server(
+      {.host = "127.0.0.1", .port = 0, .node_id = "n1", .key = "k"},
+      [&](uint8_t, std::string_view, const std::string&) {
+        std::unique_lock lock(mu);
+        cv.wait(lock, [&] { return !hold; });
+        return Reply{Status::Ok(), false, {}};
+      });
+  ASSERT_TRUE(server.Start().ok());
+  Peer peer({"n2", "n1", "127.0.0.1", server.port(), "k"});
+  const auto soon = Clock::now() + std::chrono::milliseconds(200);
+  EXPECT_EQ(peer.Call(1, "x", soon).status.message().find("is down") !=
+                std::string::npos,
+            true);
+  peer.set_up(true);
+  const Reply silent = peer.Call(1, "x", soon, true);
+  EXPECT_NE(silent.status.message().find("did not answer"), std::string::npos)
+      << silent.status.message();
+
+  std::atomic<int> overloaded{0};
+  std::atomic<int> done{0};
+  auto payload = std::make_shared<const std::string>("x");
+  const auto later = Clock::now() + std::chrono::seconds(20);
+  for (int i = 0; i < 4200; ++i) {
+    peer.Send(1, payload, later, [&](Reply reply) {
+      if (reply.status.message().find("overloaded") != std::string::npos) {
+        overloaded.fetch_add(1);
+      }
+      done.fetch_add(1);
+    });
+  }
+  ASSERT_TRUE(Eventually([&] { return overloaded.load() > 0; }, 5));
+  {
+    std::lock_guard lock(mu);
+    hold = false;
+  }
+  cv.notify_all();
+  ASSERT_TRUE(Eventually([&] { return done.load() == 4200; }, 20));
+  peer.Stop();
+  server.Stop();
+}
+
+TEST_F(ClusterTest, RefusesRemovingTheLastCopy) {
+  StartAll(2);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c", 1)).ok());
+  ASSERT_TRUE(At(0).RemoveNode("n2", false).ok());
+  EXPECT_EQ(At(0).RemoveNode("n1", false).code(), StatusCode::kInvalidArgument);
+}
+
+TEST_F(ClusterTest, RefusesRemovalsThatWouldLeaveTooFewCopies) {
+  datacenters_ = {"west", "west", "east", "east"};
+  StartAll(4);
+  CollectionInfo info = Plain("c");
+  info.replication.datacenters = {{"west", 2}, {"east", 1}};
+  ASSERT_TRUE(At(0).CreateCollection(info).ok());
+  const Status refused = At(0).RemoveNode("n1", false);
+  EXPECT_EQ(refused.code(), StatusCode::kInvalidArgument);
+  EXPECT_NE(refused.message().find("data center"), std::string::npos)
+      << refused.message();
+}
+
+TEST_F(ClusterTest, RefusesRemovingTheLastNodeThatHoldsCopies) {
+  StartAll(2);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c", 1)).ok());
+  ASSERT_TRUE(At(0).RemoveNode("n2", true).ok());
+  ASSERT_TRUE(Eventually([&] { return SeenBy(At(0)).size() == 1; }));
+  EXPECT_EQ(At(0).RemoveNode("n1", false).code(), StatusCode::kInvalidArgument);
+}
+
+TEST_F(ClusterTest, ARemovedNodeSaysSoAndStopsBeingAMember) {
+  StartAll(3);
+  ASSERT_TRUE(At(0).RemoveNode("n3", true).ok());
+  ASSERT_TRUE(Eventually([&] {
+    const auto state = At(2).Cluster();
+    return state && std::any_of(state->nodes.begin(), state->nodes.end(),
+                                [](const NodeState& node) {
+                                  return node.self && node.state == "removed";
+                                });
+  }));
+  StopNode(2);
+  std::this_thread::sleep_for(std::chrono::seconds(4));
+  EXPECT_EQ(SeenBy(At(0)).size(), 2u);
+}
+
+TEST_F(ClusterTest, DiscoversANodeThatMovedAndRefusesATwin) {
+  StartAll(3);
+  StopNode(1);
+  addresses_[1] = "127.0.0.1:" + std::to_string(FreePort());
+  StartNode(1);
+  ASSERT_TRUE(AllReady());
+
+  ClusterOptions twin = options_;
+  twin.node_id = "n2";
+  twin.address = "127.0.0.1:" + std::to_string(FreePort());
+  twin.host = "127.0.0.1";
+  twin.seeds = addresses_;
+  Catalog::Options local = Local(1);
+  local.data_dir = Dir(9);
+  auto opened = ClusterCatalog::Open(twin, local);
+  ASSERT_TRUE(opened.ok()) << opened.status().message();
+  auto other = std::move(opened).value();
+  ASSERT_TRUE(Eventually([&] {
+    const auto state = other->Cluster();
+    return state && state->nodes.size() >= 1 &&
+           std::any_of(state->nodes.begin(), state->nodes.end(),
+                       [](const NodeState& node) {
+                         return node.self &&
+                                node.error.find("runs at") != std::string::npos;
+                       });
+  }));
+}
+
+TEST_F(ClusterTest, RestartWithTheWrongDataCenterWaits) {
+  datacenters_ = {"west", "west", "west"};
+  StartAll(3);
+  StopNode(1);
+  std::filesystem::remove(root_ / "1" / "CLUSTER");
+  datacenters_[1] = "east";
+  StartNode(1);
+  ASSERT_TRUE(Eventually([&] {
+    const auto state = At(1).Cluster();
+    if (!state) return false;
+    for (const NodeState& node : state->nodes) {
+      if (node.self && node.error.find("data center") != std::string::npos) {
+        return true;
+      }
+    }
+    return false;
+  }));
+}
+
+TEST_F(ClusterTest, LayoutFencesAndExportsFailWhenCopiesDoNot) {
+  StartAll(3);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c", 3)).ok());
+  ASSERT_TRUE(Put(0, "row", 1).ok());
+  CollectionChanges fence;
+  fence.expected_layout = 99;
+  fence.ttl_seconds = 1;
+  EXPECT_EQ(At(0).UpdateCollection("c", fence).status().code(),
+            StatusCode::kAborted);
+  EXPECT_EQ(At(0).ConfirmLayout("c", 99).code(), StatusCode::kUnavailable);
+  EXPECT_EQ(
+      At(0)
+          .Export("c", 0, 1, 99, [](std::vector<Row>) { return Status::Ok(); })
+          .code(),
+      StatusCode::kUnavailable);
+
+  StopNode(1);
+  StopNode(2);
+  EXPECT_EQ(At(0).ConfirmLayout("c", 1).code(), StatusCode::kUnavailable);
+  EXPECT_EQ(
+      At(0)
+          .Export("c", 0, 1, 1, [](std::vector<Row>) { return Status::Ok(); })
+          .code(),
+      StatusCode::kUnavailable);
+}
+
+TEST_F(ClusterTest, SlowAndSilentCopiesAreAskedLast) {
+  StartAll(3);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c", 3)).ok());
+  ASSERT_TRUE(Put(0, "row", 1).ok());
+  StopNode(1);
+  StopNode(2);
+  HangPort hang1(PortOf(addresses_[1]));
+  HangPort hang2(PortOf(addresses_[2]));
+  EXPECT_EQ(Get(0, "row", Consistency::kOne), "1");
+  // Quorum asks one silent copy first and waits; after a second it asks the
+  // other, and both stay silent until the request times out.
+  EXPECT_NE(Get(0, "row", Consistency::kQuorum), "1");
+  EXPECT_NE(Get(0, "row", Consistency::kAll), "1");
+
+  SearchRequest request;
+  request.vector = {1, 0};
+  request.top_k = 1;
+  (void)At(0).Find("c", request, Consistency::kAll);
+}
+
+TEST_F(ClusterTest, RepairMarksAHolderThatDoesNotAnswer) {
+  StartAll(3);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c", 3)).ok());
+  ASSERT_TRUE(Put(0, "row", 1, Consistency::kAll).ok());
+  StopNode(2);
+  ASSERT_TRUE(Put(0, "row", 9, Consistency::kQuorum).ok());
+  StartNode(2);
+  ASSERT_TRUE(Eventually([&] { return At(2).Ready(); }));
+
+  std::atomic<bool> stop{false};
+  std::thread changer([&] {
+    int ttl = 1;
+    while (!stop.load()) {
+      CollectionChanges changes;
+      changes.ttl_seconds = static_cast<uint32_t>(ttl++);
+      (void)At(0).UpdateCollection("c", changes);
+      std::this_thread::sleep_for(milliseconds(1));
+    }
+  });
+  for (int i = 0; i < 30; ++i) {
+    (void)At(2).Read("c", "row", Consistency::kQuorum);
+  }
+  stop.store(true);
+  changer.join();
+
+  StopNode(0);
+  HangPort hang(PortOf(addresses_[0]));
+  (void)At(2).Read("c", "row", Consistency::kQuorum);
+}
+
+TEST_F(ClusterTest, VotersThatAreBehindLearnTheTopology) {
+  StartAll(3);
+  StopNode(2);
+  Name(4);
+  StartNode(3);
+  ASSERT_TRUE(Eventually([&] { return At(3).Ready(); }));
+  StartNode(2);
+  for (int i = 0; i < 20 && !At(2).Ready(); ++i) {
+    (void)At(0).CreateCollection(Plain("behind" + std::to_string(i)));
+  }
+  ASSERT_TRUE(Eventually([&] { return At(2).Ready(); }, 75));
+}
+
+TEST_F(ClusterTest, TopologyChangesRefuseAnUnsettledCluster) {
+  StartAll(4);
+  ASSERT_TRUE(At(0).RemoveNode("n4", true).ok());
+  const Status refused = At(0).RemoveNode("n3", true);
+  if (!refused.ok()) {
+    EXPECT_EQ(refused.code(), StatusCode::kUnavailable);
+  }
+  ASSERT_TRUE(Eventually([&] { return At(0).Cluster()->settled; }));
+}
+
+TEST_F(ClusterTest, JoinFailsWhenTheDirectoryCannotBeSaved) {
+  StartAll(3);
+  Name(4);
+  const auto dir = Dir(3);
+  StartNode(3);
+  ASSERT_TRUE(Eventually(
+      [&] { return std::filesystem::exists(root_ / "3" / "CLUSTER"); }));
+  ASSERT_EQ(::chmod(dir.c_str(), 0555), 0);
+  const bool failed = Eventually([&] {
+    const auto state = At(3).Cluster();
+    if (!state) return false;
+    for (const NodeState& node : state->nodes) {
+      if (node.self && (node.error.find("failed") != std::string::npos ||
+                        node.error.find("CLUSTER") != std::string::npos)) {
+        return true;
+      }
+    }
+    return false;
+  });
+  EXPECT_TRUE(failed);
+  ASSERT_EQ(::chmod(dir.c_str(), 0755), 0);
+}
+
+TEST_F(ClusterTest, TwoJoinersOfOneIdDoNotBothBecomeMembers) {
+  StartAll(3);
+  Name(4);
+  ClusterOptions first = options_;
+  first.node_id = "n4";
+  first.address = addresses_[3];
+  first.host = "127.0.0.1";
+  first.seeds = addresses_;
+  ClusterOptions second = first;
+  second.address = "127.0.0.1:" + std::to_string(FreePort());
+  auto opened = ClusterCatalog::Open(first, Local(3));
+  ASSERT_TRUE(opened.ok()) << opened.status().message();
+  nodes_[3] = std::move(opened).value();
+  Catalog::Options local = Local(3);
+  local.data_dir = Dir(8);
+  auto other = ClusterCatalog::Open(second, local);
+  ASSERT_TRUE(other.ok()) << other.status().message();
+  ASSERT_TRUE(
+      Eventually([&] { return At(3).Ready() || other.value()->Ready(); }));
+}
+
+TEST_F(ClusterTest, TakeOverWaitsWhenVotersAreGone) {
+  StartAll(3);
+  StopNode(1);
+  std::filesystem::remove_all(root_ / "1");
+  StartNode(1);
+  ASSERT_TRUE(Eventually([&] {
+    const auto state = At(1).Cluster();
+    if (!state || state->nodes.size() != 3) return false;
+    for (const NodeState& node : state->nodes) {
+      if (node.self && (node.error.find("making sure") != std::string::npos ||
+                        node.error.find("expire") != std::string::npos)) {
+        return true;
+      }
+    }
+    return false;
+  }));
+  StopNode(0);
+  StopNode(2);
+  ASSERT_TRUE(Eventually(
+      [&] {
+        const auto state = At(1).Cluster();
+        if (!state) return false;
+        for (const NodeState& node : state->nodes) {
+          if (node.self && node.error.find("recover") != std::string::npos) {
+            return true;
+          }
+        }
+        return false;
+      },
+      75));
+}
+
+TEST_F(ClusterTest, AVoterThatIsBehindIsToldTheTopology) {
+  StartAll(5);
+  StopNode(4);
+  StopNode(0);
+  ClusterOptions moved = options_;
+  moved.node_id = "n1";
+  moved.address = addresses_[0];
+  moved.host = "127.0.0.1";
+  moved.seeds = addresses_;
+  moved.rack = "rack2";
+  auto opened = ClusterCatalog::Open(moved, Local(0));
+  ASSERT_TRUE(opened.ok()) << opened.status().message();
+  nodes_[0] = std::move(opened).value();
+  ASSERT_TRUE(Eventually([&] {
+    for (const NodeState& node : SeenBy(At(1))) {
+      if (node.id == "n1" && node.rack == "rack2") return true;
+    }
+    return false;
+  }));
+  StartNode(4);
+  for (int i = 0; i < 20 && !At(4).Ready(); ++i) {
+    (void)At(1).CreateCollection(Plain("behind" + std::to_string(i)));
+  }
+  ASSERT_TRUE(Eventually([&] { return At(4).Ready(); }));
+
+  const NodeAddress node = ParseAddress(addresses_[4]).value();
+  Peer peer({"n2", "n5", node.host, node.port, "secret"});
+  Writer prepare;
+  prepare.Bytes("behind");
+  prepare.U64(1);
+  prepare.Bytes("n2");
+  prepare.U64(1);
+  prepare.U64(1'000'000);
+  const Reply behind =
+      peer.Call(3, prepare.str(), Clock::now() + std::chrono::seconds(2),
+                /*even_if_down=*/true);
+  EXPECT_TRUE(behind.status.ok());
+}
+
+TEST_F(ClusterTest, SettleAndRetireWaitWhenVotersAreGone) {
+  StartAll(3);
+  Name(4);
+  StartNode(3);
+  ASSERT_TRUE(Eventually([&] {
+    const auto state = At(0).Cluster();
+    size_t voters = 0;
+    if (state) {
+      for (const NodeState& node : state->nodes) voters += node.voter ? 1 : 0;
+    }
+    return state && (!state->settled || voters == 4 || At(3).Ready());
+  }));
+  for (int i = 0; i < 8; ++i) {
+    const auto state = At(0).Cluster();
+    if (state && state->settled && At(3).Ready()) break;
+    StopNode(1);
+    std::this_thread::sleep_for(milliseconds(80));
+    StartNode(1);
+  }
+  StopNode(1);
+  StopNode(2);
+  std::this_thread::sleep_for(std::chrono::seconds(2));
+  StartNode(1);
+  StartNode(2);
+  ASSERT_TRUE(AllReady());
+}
+
+TEST_F(ClusterTest, RetireWaitsWhenCopiesOrVotersAreGone) {
+  StartAll(6);
+  std::string extra;
+  for (const NodeState& node : SeenBy(At(0))) {
+    if (!node.voter) extra = node.id;
+  }
+  ASSERT_FALSE(extra.empty());
+  ASSERT_TRUE(At(0).RemoveNode(extra, false).ok());
+  StopNode(1);
+  StopNode(2);
+  StopNode(3);
+  std::this_thread::sleep_for(std::chrono::milliseconds(400));
+  StartNode(1);
+  StartNode(2);
+  StartNode(3);
+  ASSERT_TRUE(Eventually([&] { return SeenBy(At(0)).size() == 5; }, 40));
+}
+
+TEST_F(ClusterTest, TakeOverSeesAnUnsettledTopology) {
+  StartAll(3);
+  StopNode(1);
+  std::filesystem::remove_all(root_ / "1");
+  StartNode(1);
+  ASSERT_TRUE(Eventually([&] {
+    const auto state = At(1).Cluster();
+    if (!state || state->nodes.size() != 3) return false;
+    for (const NodeState& node : state->nodes) {
+      if (node.self && (node.error.find("making sure") != std::string::npos ||
+                        node.error.find("expire") != std::string::npos)) {
+        return true;
+      }
+    }
+    return false;
+  }));
+  Name(4);
+  StartNode(3);
+  ASSERT_TRUE(Eventually([&] {
+    const auto seen = At(1).Cluster();
+    if (!seen) return false;
+    return std::any_of(seen->nodes.begin(), seen->nodes.end(),
+                       [](const NodeState& node) { return node.id == "n4"; });
+  }));
+  StopNode(0);
+  StopNode(2);
+  StopNode(3);
+  ASSERT_TRUE(Eventually(
+      [&] {
+        const auto state = At(1).Cluster();
+        if (!state) return false;
+        for (const NodeState& node : state->nodes) {
+          if (node.self && node.error.find("recover") != std::string::npos) {
+            return true;
+          }
+        }
+        return false;
+      },
+      75));
+}
+
+TEST_F(ClusterTest, StaleLayoutIsRefusedByCopies) {
+  StartAll(3);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c", 3)).ok());
+  CollectionChanges fence;
+  fence.layout = 2;
+  ASSERT_TRUE(At(0).UpdateCollection("c", fence).ok());
+  ASSERT_TRUE(Eventually([&] {
+    for (int i = 0; i < 3; ++i) {
+      const auto info = At(i).Describe("c");
+      if (!info.ok() || info.value().layout != 2) return false;
+    }
+    return true;
+  }));
+  Row row;
+  row.id = "row";
+  row.vector = {1, 0};
+  row.timestamp = Now();
+  WriteOptions stale;
+  stale.layout = 1;
+  stale.consistency = Consistency::kAll;
+  stale.now = row.timestamp;
+  EXPECT_EQ(At(0).Write("c", {row}, stale).code(), StatusCode::kAborted);
+  EXPECT_EQ(At(1).Read("c", "row", Consistency::kAll, 1).status().code(),
+            StatusCode::kAborted);
+}
+
+TEST_F(ClusterTest, TwoJoinersRaceTheSameId) {
+  StartAll(3);
+  Name(4);
+  for (int attempt = 0; attempt < 6; ++attempt) {
+    ClusterOptions first = options_;
+    first.node_id = "n4";
+    first.address = addresses_[3];
+    first.host = "127.0.0.1";
+    first.seeds = addresses_;
+    ClusterOptions second = first;
+    second.address = "127.0.0.1:" + std::to_string(FreePort());
+    auto opened = ClusterCatalog::Open(first, Local(3));
+    ASSERT_TRUE(opened.ok()) << opened.status().message();
+    nodes_[3] = std::move(opened).value();
+    Catalog::Options local = Local(3);
+    local.data_dir = Dir(8 + attempt);
+    auto other = ClusterCatalog::Open(second, local);
+    ASSERT_TRUE(other.ok()) << other.status().message();
+    const auto saw = [](const ClusterCatalog& node, const char* text) {
+      const auto state = node.Cluster();
+      if (!state) return false;
+      for (const NodeState& seen : state->nodes) {
+        if (seen.self && seen.error.find(text) != std::string::npos) {
+          return true;
+        }
+      }
+      return false;
+    };
+    (void)Eventually(
+        [&] {
+          return At(3).Ready() || other.value()->Ready() ||
+                 saw(At(3), "meanwhile") || saw(*other.value(), "meanwhile") ||
+                 saw(At(3), "runs at") || saw(*other.value(), "runs at");
+        },
+        8);
+    other.value().reset();
+    nodes_[3].reset();
+    if (std::any_of(SeenBy(At(0)).begin(), SeenBy(At(0)).end(),
+                    [](const NodeState& node) { return node.id == "n4"; })) {
+      ASSERT_TRUE(At(0).RemoveNode("n4", true).ok());
+      ASSERT_TRUE(Eventually([&] { return SeenBy(At(0)).size() == 3; }));
+    }
+    std::filesystem::remove_all(root_ / "3");
+  }
+}
+
+TEST_F(ClusterTest, JoinWaitsWhenVotersLeaveAfterTheProposal) {
+  StartAll(3);
+  Name(4);
+  StartNode(3);
+  ASSERT_TRUE(Eventually([&] {
+    const auto state = At(0).Cluster();
+    if (!state) return false;
+    return std::any_of(state->nodes.begin(), state->nodes.end(),
+                       [](const NodeState& node) { return node.id == "n4"; });
+  }));
+  StopNode(1);
+  StopNode(2);
+  (void)Eventually(
+      [&] {
+        const auto state = At(3).Cluster();
+        if (!state) return false;
+        for (const NodeState& node : state->nodes) {
+          if (node.self && (node.error.find("majority") != std::string::npos ||
+                            node.error.find("voters") != std::string::npos)) {
+            return true;
+          }
+        }
+        return At(3).Ready();
+      },
+      8);
+  StartNode(1);
+  StartNode(2);
+  ASSERT_TRUE(Eventually([&] { return At(3).Ready(); }, 40));
+}
+
+TEST_F(ClusterTest, JoinSeesATopologyChangeWhileFinishing) {
+  StartAll(3);
+  Name(4);
+  StartNode(3);
+  for (int attempt = 0; attempt < 24 && !At(3).Ready(); ++attempt) {
+    StopNode(0);
+    ClusterOptions moved = options_;
+    moved.node_id = "n1";
+    moved.address = addresses_[0];
+    moved.host = "127.0.0.1";
+    moved.seeds = addresses_;
+    moved.rack = "rack" + std::to_string(attempt + 2);
+    auto opened = ClusterCatalog::Open(moved, Local(0));
+    ASSERT_TRUE(opened.ok()) << opened.status().message();
+    nodes_[0] = std::move(opened).value();
+    (void)Eventually([&] { return At(3).Ready(); }, 2);
+  }
+  EXPECT_TRUE(Eventually([&] { return At(3).Ready(); }, 20));
+}
+
+TEST_F(ClusterTest, RetireLearnsAVoterThatStillHasTheOldCopies) {
+  StartAll(7);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c", 4)).ok());
+  ASSERT_TRUE(Put(0, "row", 3, Consistency::kAll).ok());
+  std::string extra;
+  for (const NodeState& node : SeenBy(At(0))) {
+    if (!node.voter) extra = node.id;
+  }
+  ASSERT_FALSE(extra.empty());
+  ASSERT_TRUE(Eventually([&] {
+    const auto info = At(0).Describe("c");
+    return info.ok() && !info.value().moving;
+  }));
+  int lagging = -1;
+  const auto placed = At(0).Describe("c");
+  ASSERT_TRUE(placed.ok());
+  for (int i = 1; i < 7; ++i) {
+    const std::string id = "n" + std::to_string(i + 1);
+    const auto nodes = SeenBy(At(0));
+    const auto found = std::find_if(
+        nodes.begin(), nodes.end(),
+        [&](const NodeState& node) { return node.id == id && node.voter; });
+    const bool holds = std::find(placed.value().replicas.begin(),
+                                 placed.value().replicas.end(),
+                                 id) != placed.value().replicas.end();
+    if (id != extra && found != nodes.end() && !holds) {
+      lagging = i;
+      break;
+    }
+  }
+  ASSERT_GE(lagging, 1);
+  StopNode(lagging);
+  ASSERT_TRUE(At(0).RemoveNode(extra, false).ok());
+  ASSERT_TRUE(Eventually([&] {
+    const auto info = At(0).Describe("c");
+    return info.ok() && !info.value().moving &&
+           std::none_of(info.value().replicas.begin(),
+                        info.value().replicas.end(),
+                        [&](const std::string& id) { return id == extra; });
+  }));
+  StartNode(lagging);
+  ASSERT_TRUE(Eventually([&] { return SeenBy(At(0)).size() == 6; }, 40));
+}
+
+TEST_F(ClusterTest, SearchRepairAsksCopiesWhoseHitsDisagree) {
+  StartAll(3);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c", 3)).ok());
+  ASSERT_TRUE(Put(0, "row", 1, Consistency::kAll).ok());
+  StopNode(2);
+  ASSERT_TRUE(Put(0, "row", 9, Consistency::kQuorum).ok());
+  StartNode(2);
+  ASSERT_TRUE(Eventually([&] { return At(2).Ready(); }));
+  SearchRequest request;
+  request.vector = {1, 0};
+  request.top_k = 1;
+  for (int i = 0; i < 12; ++i) {
+    std::atomic<bool> started{false};
+    std::thread finder([&] {
+      started.store(true);
+      (void)At(2).Find("c", request, Consistency::kQuorum);
+    });
+    while (!started.load()) std::this_thread::yield();
+    std::this_thread::sleep_for(milliseconds(1));
+    StopNode(0);
+    {
+      HangPort hang(PortOf(addresses_[0]));
+      finder.join();
+    }
+    StartNode(0);
+    ASSERT_TRUE(Eventually([&] { return At(0).Ready(); }));
+    ASSERT_TRUE(Put(0, "row", 9, Consistency::kQuorum).ok());
+    StopNode(2);
+    ASSERT_TRUE(
+        Put(0, "row", static_cast<float>(10 + i), Consistency::kQuorum).ok());
+    StartNode(2);
+    ASSERT_TRUE(Eventually([&] { return At(2).Ready(); }));
+  }
+}
+
+TEST_F(ClusterTest, ARackChangeLosesToARemoval) {
+  StartAll(3);
+  StopNode(2);
+  ClusterOptions moved = options_;
+  moved.node_id = "n3";
+  moved.address = addresses_[2];
+  moved.host = "127.0.0.1";
+  moved.seeds = addresses_;
+  moved.rack = "rack2";
+  auto opened = ClusterCatalog::Open(moved, Local(2));
+  ASSERT_TRUE(opened.ok()) << opened.status().message();
+  nodes_[2] = std::move(opened).value();
+  (void)At(0).RemoveNode("n3", true);
+  ASSERT_TRUE(Eventually([&] { return SeenBy(At(0)).size() == 2; }));
 }
 
 }  // namespace

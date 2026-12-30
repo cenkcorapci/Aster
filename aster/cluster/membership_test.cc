@@ -126,9 +126,277 @@ TEST(Membership, PlacesCopiesAcrossDatacentersAndRacks) {
 
   std::reverse(nodes.begin(), nodes.end());
   EXPECT_EQ(PlaceCopies("products", 3, nodes, nullptr).value(), placed.value());
+  const auto pinned = PlaceCopies("products", 2, nodes, nullptr, {{"dc1", 2}});
+  ASSERT_TRUE(pinned.ok());
+  EXPECT_TRUE(Contains(pinned.value(), "c"));
+  EXPECT_FALSE(Contains(pinned.value(), "d"));
+  EXPECT_FALSE(PlaceCopies("products", 2, nodes, nullptr, {{"dc2", 2}}).ok());
+  EXPECT_FALSE(
+      PlaceCopies("products", 1, nodes, nullptr, {{"unknown", 1}}).ok());
   const std::vector<std::string> keep{"b"};
   EXPECT_EQ(PlaceCopies("products", 3, nodes, &keep).value(),
             (std::vector<std::string>{"b", "c", "d"}));
+}
+
+TEST(Membership, PlacesCopiesInMoreThanSixtyFourNodes) {
+  std::vector<PlaceNode> nodes;
+  for (int i = 0; i < 80; ++i) {
+    nodes.push_back({"node" + std::to_string(i), "zone" + std::to_string(i % 4),
+                     "rack" + std::to_string(i % 3)});
+  }
+  const auto placed = PlaceCopies("products", 64, nodes, nullptr);
+  ASSERT_TRUE(placed.ok()) << placed.status().message();
+  EXPECT_EQ(placed.value().size(), 64u);
+  const DatacenterCopies pinned{{"zone0", 17}, {"zone3", 19}};
+  const auto explicit_placement =
+      PlaceCopies("products", 36, nodes, nullptr, pinned);
+  ASSERT_TRUE(explicit_placement.ok()) << explicit_placement.status().message();
+  EXPECT_EQ(explicit_placement.value().size(), 36u);
+}
+
+TEST(Membership, ParsesAddressesAndRefusesBadOnes) {
+  const auto ipv4 = ParseAddress("127.0.0.1:7946");
+  ASSERT_TRUE(ipv4.ok()) << ipv4.status().message();
+  EXPECT_EQ(ipv4.value().host, "127.0.0.1");
+  EXPECT_EQ(ipv4.value().port, 7946);
+  EXPECT_EQ(ipv4.value().ToString(), "127.0.0.1:7946");
+
+  const auto ipv6 = ParseAddress("[::1]:7946");
+  ASSERT_TRUE(ipv6.ok()) << ipv6.status().message();
+  EXPECT_EQ(ipv6.value().host, "::1");
+  EXPECT_EQ(ipv6.value().port, 7946);
+
+  EXPECT_FALSE(ParseAddress("127.0.0.1").ok());
+  EXPECT_FALSE(ParseAddress(":7946").ok());
+  EXPECT_FALSE(ParseAddress("[]:7946").ok());
+  EXPECT_FALSE(ParseAddress("127.0.0.1:").ok());
+  EXPECT_FALSE(ParseAddress("127.0.0.1:abc").ok());
+  EXPECT_FALSE(ParseAddress("127.0.0.1:65536").ok());
+  EXPECT_FALSE(ParseAddress("127.0.0.1:999999").ok());
+}
+
+TEST(Membership, JudgesVotesByEpochAndVoter) {
+  Record topology =
+      FirstTopology({.id = "a", .datacenter = "dc1", .rack = "rack1"}, 1);
+  PutMember(&topology, {.id = "b",
+                        .datacenter = "dc1",
+                        .rack = "rack2",
+                        .state = MemberState::kNormal,
+                        .voter = false});
+  EXPECT_EQ(JudgeVote(topology, "a", topology.epoch()), Vote::kGranted);
+  EXPECT_EQ(JudgeVote(topology, "b", topology.epoch()), Vote::kNotVoter);
+  EXPECT_EQ(JudgeVote(topology, "gone", topology.epoch()), Vote::kNotVoter);
+  EXPECT_EQ(JudgeVote(topology, "a", topology.epoch() + 1), Vote::kBehind);
+  EXPECT_EQ(JudgeVote(topology, "a", topology.epoch() - 1), Vote::kAhead);
+  EXPECT_EQ(FindMember(topology, "missing"), nullptr);
+  EXPECT_EQ(MemberIds(topology), (std::vector<std::string>{"a", "b"}));
+  DropMember(&topology, "b");
+  EXPECT_EQ(VotersOf(topology), (std::vector<std::string>{"a"}));
+}
+
+TEST(Membership, RefusesTopologyChangesThatBreakTheRules) {
+  Record none;
+  Record first =
+      FirstTopology({.id = "a", .datacenter = "dc1", .rack = "rack1"}, 1);
+  EXPECT_FALSE(CheckTopologyChange(none, first).ok());
+
+  Record last = first;
+  last.topology.front().voter = false;
+  EXPECT_FALSE(CheckTopologyChange(first, last).ok());
+
+  Record two = first;
+  PutMember(&two, {.id = "b",
+                   .datacenter = "dc1",
+                   .rack = "rack2",
+                   .state = MemberState::kNormal,
+                   .voter = true});
+  PutMember(&two, {.id = "c",
+                   .datacenter = "dc2",
+                   .rack = "rack1",
+                   .state = MemberState::kNormal,
+                   .voter = true});
+  Record swapped = two;
+  swapped.topology[0].voter = false;
+  swapped.topology[1].voter = false;
+  EXPECT_FALSE(CheckTopologyChange(two, swapped).ok());
+
+  Record two_members = first;
+  PutMember(&two_members, {.id = "b",
+                           .datacenter = "dc1",
+                           .rack = "rack2",
+                           .state = MemberState::kNormal,
+                           .voter = false});
+  PutMember(&two_members, {.id = "c",
+                           .datacenter = "dc2",
+                           .rack = "rack1",
+                           .state = MemberState::kNormal,
+                           .voter = false});
+  Record unsettled = ApplyVoterStep(two_members, {.add = true, .node = "b"});
+  Record again = ApplyVoterStep(unsettled, {.add = true, .node = "c"});
+  EXPECT_EQ(CheckTopologyChange(unsettled, again).code(),
+            StatusCode::kUnavailable);
+
+  Record bumped = first;
+  bumped.stage += 1;
+  EXPECT_FALSE(CheckTopologyChange(first, bumped).ok());
+
+  Record unsettled_same = first;
+  unsettled_same.settled = false;
+  EXPECT_FALSE(CheckTopologyChange(first, unsettled_same).ok());
+
+  Record other_previous = first;
+  other_previous.previous_voters = {"z"};
+  EXPECT_FALSE(CheckTopologyChange(first, other_previous).ok());
+
+  Record next = ApplyVoterStep(first, {.add = true, .node = "b"});
+  next.settled = true;
+  EXPECT_FALSE(CheckTopologyChange(first, next).ok());
+}
+
+TEST(Membership, ChoosesTheNextVoterAndTheLeader) {
+  Record topology =
+      FirstTopology({.id = "a", .datacenter = "dc1", .rack = "rack1"}, 1);
+  PutMember(&topology, {.id = "b",
+                        .datacenter = "dc1",
+                        .rack = "rack1",
+                        .state = MemberState::kNormal,
+                        .voter = false});
+  PutMember(&topology, {.id = "c",
+                        .datacenter = "dc2",
+                        .rack = "rack1",
+                        .state = MemberState::kNormal,
+                        .voter = false});
+  PutMember(&topology, {.id = "d",
+                        .datacenter = "dc2",
+                        .rack = "rack2",
+                        .state = MemberState::kNormal,
+                        .voter = false});
+  const IsUp all = [](const std::string&) { return true; };
+  const auto added = NextVoterStep(topology, 3, all);
+  ASSERT_TRUE(added.has_value());
+  EXPECT_TRUE(added->add);
+  EXPECT_EQ(added->node, "c");
+
+  Record crowded = topology;
+  for (Member& member : crowded.topology) member.voter = member.id != "d";
+  const auto extra = NextVoterStep(crowded, 2, all);
+  ASSERT_TRUE(extra.has_value());
+  EXPECT_FALSE(extra->add);
+  EXPECT_EQ(extra->node, "b");
+
+  Record leaving = crowded;
+  leaving.topology[1].state = MemberState::kLeaving;
+  const auto replace = NextVoterStep(leaving, 3, all);
+  ASSERT_TRUE(replace.has_value());
+  EXPECT_TRUE(replace->add);
+  EXPECT_EQ(replace->node, "d");
+  leaving.topology[3].voter = true;
+  const auto drop = NextVoterStep(leaving, 3, all);
+  ASSERT_TRUE(drop.has_value());
+  EXPECT_FALSE(drop->add);
+  EXPECT_EQ(drop->node, "b");
+
+  EXPECT_EQ(LeaderOf(topology, all), "a");
+  EXPECT_TRUE(
+      LeaderOf(topology, [](const std::string&) { return false; }).empty());
+  EXPECT_FALSE(NextVoterStep(FirstTopology({.id = "solo"}, 1), 1, all));
+}
+
+TEST(Membership, ChoosesGossipTargetsForSmallAndLargeSets) {
+  uint64_t seq = 0;
+  const auto random = [&] { return seq++; };
+  const GossipTargets small =
+      ChooseGossipTargets({"a"}, {"b"}, {"127.0.0.1:1"}, false, random);
+  EXPECT_EQ(small.nodes, (std::vector<std::string>{"a", "b"}));
+
+  seq = 0;
+  const GossipTargets large =
+      ChooseGossipTargets({"a", "b", "c"}, {"d", "e"},
+                          {"127.0.0.1:1", "127.0.0.1:2"}, true, random);
+  EXPECT_FALSE(large.nodes.empty());
+  EXPECT_EQ(large.seeds.size(), 2u);
+
+  bool saw_seed = false;
+  for (uint64_t i = 0; i < 40; ++i) {
+    seq = i;
+    const GossipTargets maybe =
+        ChooseGossipTargets({"a", "b", "c", "d"}, {}, {"127.0.0.1:9"}, false,
+                            [&] { return seq++; });
+    saw_seed = saw_seed || !maybe.seeds.empty();
+  }
+  EXPECT_TRUE(saw_seed);
+
+  const PhiAccrualConfig few = DetectorFor(1000, 5000, 3);
+  const PhiAccrualConfig many = DetectorFor(1000, 5000, 8);
+  EXPECT_GT(many.threshold, few.threshold);
+}
+
+TEST(Membership, GossipRoundTripAndMalformedMessages) {
+  GossipWire message;
+  message.from = "n1";
+  message.has_topology = true;
+  message.digest = 9;
+  EndpointState state;
+  state.heartbeat.generation = 2;
+  state.heartbeat.version = 3;
+  state.app.address = "127.0.0.1:7946";
+  state.app.level = 1;
+  state.app.joined = true;
+  state.app.ready = true;
+  state.app.digest = 4;
+  state.app.datacenter = "dc1";
+  state.app.rack = "rack1";
+  message.states["n1"] = state;
+  Writer wire;
+  Encode(message, &wire);
+  Reader reader(wire.str());
+  const auto decoded = DecodeGossip(&reader);
+  ASSERT_TRUE(decoded.ok()) << decoded.status().message();
+  EXPECT_TRUE(reader.Done());
+  EXPECT_EQ(decoded.value().from, "n1");
+  EXPECT_EQ(decoded.value().states.at("n1").app.address, "127.0.0.1:7946");
+
+  GossipWire bad_id = message;
+  bad_id.states.clear();
+  bad_id.states["n/1"] = state;
+  Writer bad_id_wire;
+  Encode(bad_id, &bad_id_wire);
+  Reader bad_id_reader(bad_id_wire.str());
+  EXPECT_FALSE(DecodeGossip(&bad_id_reader).ok());
+
+  GossipWire bad_address = message;
+  bad_address.states["n1"].app.address = "no-port";
+  Writer bad_address_wire;
+  Encode(bad_address, &bad_address_wire);
+  Reader bad_address_reader(bad_address_wire.str());
+  EXPECT_FALSE(DecodeGossip(&bad_address_reader).ok());
+
+  Writer leftover;
+  Encode(message, &leftover);
+  leftover.U8(1);
+  Reader leftover_reader(leftover.str());
+  EXPECT_FALSE(DecodeGossip(&leftover_reader).ok());
+
+  GossipWire bad_from = message;
+  bad_from.from = "n/1";
+  Writer bad_from_wire;
+  Encode(bad_from, &bad_from_wire);
+  Reader bad_from_reader(bad_from_wire.str());
+  EXPECT_FALSE(DecodeGossip(&bad_from_reader).ok());
+
+  Reader truncated("");
+  EXPECT_FALSE(DecodeGossip(&truncated).ok());
+}
+
+TEST(Membership, RefusesPlacementWithoutNodes) {
+  EXPECT_FALSE(PlaceCopies("c", 1, {}, nullptr).ok());
+  const std::vector<PlaceNode> nodes{{"a", "dc1", "r1", true},
+                                     {"b", "dc1", "r2", false}};
+  EXPECT_FALSE(PlaceCopies("c", 3, nodes, nullptr).ok());
+  const std::vector<std::string> keep{"a"};
+  const auto kept = PlaceCopies("c", 2, nodes, &keep);
+  ASSERT_TRUE(kept.ok()) << kept.status().message();
+  EXPECT_EQ(kept.value().size(), 2u);
 }
 
 }  // namespace

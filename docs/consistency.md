@@ -380,6 +380,12 @@ The cost is that a `quorum` search takes the work of two copies out of three. If
 may miss the latest writes, `read_consistency = "one"` needs only one, and gives more
 throughput.
 
+A scoped read tries nearby copies first. `local_quorum` reads and writes overlap
+within one data center, and `each_quorum` reads and writes overlap with local
+quorums in every data center. A global `quorum` is a majority across all copies
+and can be disjoint from a local quorum. `local_one` uses one local copy where
+available and can miss recent writes in the same way as `one`.
+
 ### How copies become equal again
 
 A node that was down, or missed a write, is marked. Once it is back, a node with a complete
@@ -449,14 +455,14 @@ replica refuses requests older than the generation it knows.
    prevents a stale coordinator from completing an old-layout-only write once a quorum
    of replicas has learned the fence.
 2. The worker exports each old part, teaching the generation to its replicas before
-   they answer. A quorum of complete replica responses contains every quorum write
-   acknowledged before the fence. The worker copies each row with its original
+   they answer. The worker takes enough complete responses to intersect every
+   possible global and data-center quorum that acknowledged writes before the fence. The worker copies each row with its original
    timestamp and version, including tombstones. Writes during the copy use the same
    version in both layouts.
 3. At the switch, coordinators that still read L1 continue to get current results.
    A write in this phase may skip a copy of L1 after a quorum has either accepted
    the write or refused it because of the newer generation.
-4. The worker raises L1's fence and waits for a quorum of data replicas to learn it
+4. The worker raises L1's fence and waits for a quorum in every data center to learn it
    before ending dual writes. For an unsplit source, the head itself holds the old
    rows and uses an extra generation for this step.
 5. The worker makes L2 the only layout, removes the old parts or cleans the unsplit

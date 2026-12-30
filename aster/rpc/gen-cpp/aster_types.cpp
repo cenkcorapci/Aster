@@ -48,15 +48,19 @@ int _kConsistencyLevelValues[] = {
   ConsistencyLevel::ONE,
   ConsistencyLevel::LOCAL_ONE,
   ConsistencyLevel::QUORUM,
-  ConsistencyLevel::ALL
+  ConsistencyLevel::ALL,
+  ConsistencyLevel::LOCAL_QUORUM,
+  ConsistencyLevel::EACH_QUORUM
 };
 const char* _kConsistencyLevelNames[] = {
   "ONE",
   "LOCAL_ONE",
   "QUORUM",
-  "ALL"
+  "ALL",
+  "LOCAL_QUORUM",
+  "EACH_QUORUM"
 };
-const std::map<int, const char*> _ConsistencyLevel_VALUES_TO_NAMES(::apache::thrift::TEnumIterator(4, _kConsistencyLevelValues, _kConsistencyLevelNames), ::apache::thrift::TEnumIterator(-1, nullptr, nullptr));
+const std::map<int, const char*> _ConsistencyLevel_VALUES_TO_NAMES(::apache::thrift::TEnumIterator(6, _kConsistencyLevelValues, _kConsistencyLevelNames), ::apache::thrift::TEnumIterator(-1, nullptr, nullptr));
 
 std::ostream& operator<<(std::ostream& out, const ConsistencyLevel::type& val) {
   std::map<int, const char*>::const_iterator it = _ConsistencyLevel_VALUES_TO_NAMES.find(val);
@@ -650,7 +654,9 @@ CollectionConfig::~CollectionConfig() noexcept {
 CollectionConfig::CollectionConfig() noexcept
    : name(),
      replicationFactor(1),
-     storageMode(static_cast<StorageMode::type>(0)) {
+     storageMode(static_cast<StorageMode::type>(0)),
+     writeConsistency(static_cast<ConsistencyLevel::type>(0)),
+     readConsistency(static_cast<ConsistencyLevel::type>(0)) {
 }
 
 void CollectionConfig::__set_name(const std::string& val) {
@@ -679,6 +685,21 @@ __isset.storageMode = true;
 void CollectionConfig::__set_resourceLimits(const ResourceLimits& val) {
   this->resourceLimits = val;
 __isset.resourceLimits = true;
+}
+
+void CollectionConfig::__set_datacenters(const std::map<std::string, int32_t> & val) {
+  this->datacenters = val;
+__isset.datacenters = true;
+}
+
+void CollectionConfig::__set_writeConsistency(const ConsistencyLevel::type val) {
+  this->writeConsistency = val;
+__isset.writeConsistency = true;
+}
+
+void CollectionConfig::__set_readConsistency(const ConsistencyLevel::type val) {
+  this->readConsistency = val;
+__isset.readConsistency = true;
 }
 std::ostream& operator<<(std::ostream& out, const CollectionConfig& obj)
 {
@@ -760,6 +781,49 @@ uint32_t CollectionConfig::read(::apache::thrift::protocol::TProtocol* iprot) {
           xfer += iprot->skip(ftype);
         }
         break;
+      case 7:
+        if (ftype == ::apache::thrift::protocol::T_MAP) {
+          {
+            this->datacenters.clear();
+            uint32_t _size9;
+            ::apache::thrift::protocol::TType _ktype10;
+            ::apache::thrift::protocol::TType _vtype11;
+            xfer += iprot->readMapBegin(_ktype10, _vtype11, _size9);
+            uint32_t _i13;
+            for (_i13 = 0; _i13 < _size9; ++_i13)
+            {
+              std::string _key14;
+              xfer += iprot->readString(_key14);
+              int32_t& _val15 = this->datacenters[_key14];
+              xfer += iprot->readI32(_val15);
+            }
+            xfer += iprot->readMapEnd();
+          }
+          this->__isset.datacenters = true;
+        } else {
+          xfer += iprot->skip(ftype);
+        }
+        break;
+      case 8:
+        if (ftype == ::apache::thrift::protocol::T_I32) {
+          int32_t ecast16;
+          xfer += iprot->readI32(ecast16);
+          this->writeConsistency = static_cast<ConsistencyLevel::type>(ecast16);
+          this->__isset.writeConsistency = true;
+        } else {
+          xfer += iprot->skip(ftype);
+        }
+        break;
+      case 9:
+        if (ftype == ::apache::thrift::protocol::T_I32) {
+          int32_t ecast17;
+          xfer += iprot->readI32(ecast17);
+          this->readConsistency = static_cast<ConsistencyLevel::type>(ecast17);
+          this->__isset.readConsistency = true;
+        } else {
+          xfer += iprot->skip(ftype);
+        }
+        break;
       default:
         xfer += iprot->skip(ftype);
         break;
@@ -809,6 +873,30 @@ uint32_t CollectionConfig::write(::apache::thrift::protocol::TProtocol* oprot) c
     xfer += this->resourceLimits.write(oprot);
     xfer += oprot->writeFieldEnd();
   }
+  if (this->__isset.datacenters) {
+    xfer += oprot->writeFieldBegin("datacenters", ::apache::thrift::protocol::T_MAP, 7);
+    {
+      xfer += oprot->writeMapBegin(::apache::thrift::protocol::T_STRING, ::apache::thrift::protocol::T_I32, static_cast<uint32_t>(this->datacenters.size()));
+      std::map<std::string, int32_t> ::const_iterator _iter18;
+      for (_iter18 = this->datacenters.begin(); _iter18 != this->datacenters.end(); ++_iter18)
+      {
+        xfer += oprot->writeString(_iter18->first);
+        xfer += oprot->writeI32(_iter18->second);
+      }
+      xfer += oprot->writeMapEnd();
+    }
+    xfer += oprot->writeFieldEnd();
+  }
+  if (this->__isset.writeConsistency) {
+    xfer += oprot->writeFieldBegin("writeConsistency", ::apache::thrift::protocol::T_I32, 8);
+    xfer += oprot->writeI32(static_cast<int32_t>(this->writeConsistency));
+    xfer += oprot->writeFieldEnd();
+  }
+  if (this->__isset.readConsistency) {
+    xfer += oprot->writeFieldBegin("readConsistency", ::apache::thrift::protocol::T_I32, 9);
+    xfer += oprot->writeI32(static_cast<int32_t>(this->readConsistency));
+    xfer += oprot->writeFieldEnd();
+  }
   xfer += oprot->writeFieldStop();
   xfer += oprot->writeStructEnd();
   return xfer;
@@ -822,6 +910,9 @@ void swap(CollectionConfig &a, CollectionConfig &b) noexcept {
   swap(a.replicationFactor, b.replicationFactor);
   swap(a.storageMode, b.storageMode);
   swap(a.resourceLimits, b.resourceLimits);
+  swap(a.datacenters, b.datacenters);
+  swap(a.writeConsistency, b.writeConsistency);
+  swap(a.readConsistency, b.readConsistency);
   swap(a.__isset, b.__isset);
 }
 
@@ -847,26 +938,44 @@ bool CollectionConfig::operator==(const CollectionConfig & rhs) const
     return false;
   else if (__isset.resourceLimits && !(resourceLimits == rhs.resourceLimits))
     return false;
+  if (__isset.datacenters != rhs.__isset.datacenters)
+    return false;
+  else if (__isset.datacenters && !(datacenters == rhs.datacenters))
+    return false;
+  if (__isset.writeConsistency != rhs.__isset.writeConsistency)
+    return false;
+  else if (__isset.writeConsistency && !(writeConsistency == rhs.writeConsistency))
+    return false;
+  if (__isset.readConsistency != rhs.__isset.readConsistency)
+    return false;
+  else if (__isset.readConsistency && !(readConsistency == rhs.readConsistency))
+    return false;
   return true;
 }
 
-CollectionConfig::CollectionConfig(const CollectionConfig& other9) {
-  name = other9.name;
-  vector = other9.vector;
-  hnsw = other9.hnsw;
-  replicationFactor = other9.replicationFactor;
-  storageMode = other9.storageMode;
-  resourceLimits = other9.resourceLimits;
-  __isset = other9.__isset;
+CollectionConfig::CollectionConfig(const CollectionConfig& other19) {
+  name = other19.name;
+  vector = other19.vector;
+  hnsw = other19.hnsw;
+  replicationFactor = other19.replicationFactor;
+  storageMode = other19.storageMode;
+  resourceLimits = other19.resourceLimits;
+  datacenters = other19.datacenters;
+  writeConsistency = other19.writeConsistency;
+  readConsistency = other19.readConsistency;
+  __isset = other19.__isset;
 }
-CollectionConfig& CollectionConfig::operator=(const CollectionConfig& other10) {
-  name = other10.name;
-  vector = other10.vector;
-  hnsw = other10.hnsw;
-  replicationFactor = other10.replicationFactor;
-  storageMode = other10.storageMode;
-  resourceLimits = other10.resourceLimits;
-  __isset = other10.__isset;
+CollectionConfig& CollectionConfig::operator=(const CollectionConfig& other20) {
+  name = other20.name;
+  vector = other20.vector;
+  hnsw = other20.hnsw;
+  replicationFactor = other20.replicationFactor;
+  storageMode = other20.storageMode;
+  resourceLimits = other20.resourceLimits;
+  datacenters = other20.datacenters;
+  writeConsistency = other20.writeConsistency;
+  readConsistency = other20.readConsistency;
+  __isset = other20.__isset;
   return *this;
 }
 void CollectionConfig::printTo(std::ostream& out) const {
@@ -878,6 +987,9 @@ void CollectionConfig::printTo(std::ostream& out) const {
   out << ", " << "replicationFactor="; (__isset.replicationFactor ? (out << to_string(replicationFactor)) : (out << "<null>"));
   out << ", " << "storageMode="; (__isset.storageMode ? (out << to_string(storageMode)) : (out << "<null>"));
   out << ", " << "resourceLimits="; (__isset.resourceLimits ? (out << to_string(resourceLimits)) : (out << "<null>"));
+  out << ", " << "datacenters="; (__isset.datacenters ? (out << to_string(datacenters)) : (out << "<null>"));
+  out << ", " << "writeConsistency="; (__isset.writeConsistency ? (out << to_string(writeConsistency)) : (out << "<null>"));
+  out << ", " << "readConsistency="; (__isset.readConsistency ? (out << to_string(readConsistency)) : (out << "<null>"));
   out << ")";
 }
 
@@ -886,12 +998,35 @@ CollectionUpdate::~CollectionUpdate() noexcept {
 }
 
 CollectionUpdate::CollectionUpdate() noexcept
-   : virtualNodes(0) {
+   : virtualNodes(0),
+     replicationFactor(0),
+     writeConsistency(static_cast<ConsistencyLevel::type>(0)),
+     readConsistency(static_cast<ConsistencyLevel::type>(0)) {
 }
 
 void CollectionUpdate::__set_virtualNodes(const int32_t val) {
   this->virtualNodes = val;
 __isset.virtualNodes = true;
+}
+
+void CollectionUpdate::__set_datacenters(const std::map<std::string, int32_t> & val) {
+  this->datacenters = val;
+__isset.datacenters = true;
+}
+
+void CollectionUpdate::__set_replicationFactor(const int32_t val) {
+  this->replicationFactor = val;
+__isset.replicationFactor = true;
+}
+
+void CollectionUpdate::__set_writeConsistency(const ConsistencyLevel::type val) {
+  this->writeConsistency = val;
+__isset.writeConsistency = true;
+}
+
+void CollectionUpdate::__set_readConsistency(const ConsistencyLevel::type val) {
+  this->readConsistency = val;
+__isset.readConsistency = true;
 }
 std::ostream& operator<<(std::ostream& out, const CollectionUpdate& obj)
 {
@@ -929,6 +1064,57 @@ uint32_t CollectionUpdate::read(::apache::thrift::protocol::TProtocol* iprot) {
           xfer += iprot->skip(ftype);
         }
         break;
+      case 2:
+        if (ftype == ::apache::thrift::protocol::T_MAP) {
+          {
+            this->datacenters.clear();
+            uint32_t _size21;
+            ::apache::thrift::protocol::TType _ktype22;
+            ::apache::thrift::protocol::TType _vtype23;
+            xfer += iprot->readMapBegin(_ktype22, _vtype23, _size21);
+            uint32_t _i25;
+            for (_i25 = 0; _i25 < _size21; ++_i25)
+            {
+              std::string _key26;
+              xfer += iprot->readString(_key26);
+              int32_t& _val27 = this->datacenters[_key26];
+              xfer += iprot->readI32(_val27);
+            }
+            xfer += iprot->readMapEnd();
+          }
+          this->__isset.datacenters = true;
+        } else {
+          xfer += iprot->skip(ftype);
+        }
+        break;
+      case 3:
+        if (ftype == ::apache::thrift::protocol::T_I32) {
+          xfer += iprot->readI32(this->replicationFactor);
+          this->__isset.replicationFactor = true;
+        } else {
+          xfer += iprot->skip(ftype);
+        }
+        break;
+      case 4:
+        if (ftype == ::apache::thrift::protocol::T_I32) {
+          int32_t ecast28;
+          xfer += iprot->readI32(ecast28);
+          this->writeConsistency = static_cast<ConsistencyLevel::type>(ecast28);
+          this->__isset.writeConsistency = true;
+        } else {
+          xfer += iprot->skip(ftype);
+        }
+        break;
+      case 5:
+        if (ftype == ::apache::thrift::protocol::T_I32) {
+          int32_t ecast29;
+          xfer += iprot->readI32(ecast29);
+          this->readConsistency = static_cast<ConsistencyLevel::type>(ecast29);
+          this->__isset.readConsistency = true;
+        } else {
+          xfer += iprot->skip(ftype);
+        }
+        break;
       default:
         xfer += iprot->skip(ftype);
         break;
@@ -951,6 +1137,35 @@ uint32_t CollectionUpdate::write(::apache::thrift::protocol::TProtocol* oprot) c
     xfer += oprot->writeI32(this->virtualNodes);
     xfer += oprot->writeFieldEnd();
   }
+  if (this->__isset.datacenters) {
+    xfer += oprot->writeFieldBegin("datacenters", ::apache::thrift::protocol::T_MAP, 2);
+    {
+      xfer += oprot->writeMapBegin(::apache::thrift::protocol::T_STRING, ::apache::thrift::protocol::T_I32, static_cast<uint32_t>(this->datacenters.size()));
+      std::map<std::string, int32_t> ::const_iterator _iter30;
+      for (_iter30 = this->datacenters.begin(); _iter30 != this->datacenters.end(); ++_iter30)
+      {
+        xfer += oprot->writeString(_iter30->first);
+        xfer += oprot->writeI32(_iter30->second);
+      }
+      xfer += oprot->writeMapEnd();
+    }
+    xfer += oprot->writeFieldEnd();
+  }
+  if (this->__isset.replicationFactor) {
+    xfer += oprot->writeFieldBegin("replicationFactor", ::apache::thrift::protocol::T_I32, 3);
+    xfer += oprot->writeI32(this->replicationFactor);
+    xfer += oprot->writeFieldEnd();
+  }
+  if (this->__isset.writeConsistency) {
+    xfer += oprot->writeFieldBegin("writeConsistency", ::apache::thrift::protocol::T_I32, 4);
+    xfer += oprot->writeI32(static_cast<int32_t>(this->writeConsistency));
+    xfer += oprot->writeFieldEnd();
+  }
+  if (this->__isset.readConsistency) {
+    xfer += oprot->writeFieldBegin("readConsistency", ::apache::thrift::protocol::T_I32, 5);
+    xfer += oprot->writeI32(static_cast<int32_t>(this->readConsistency));
+    xfer += oprot->writeFieldEnd();
+  }
   xfer += oprot->writeFieldStop();
   xfer += oprot->writeStructEnd();
   return xfer;
@@ -959,6 +1174,10 @@ uint32_t CollectionUpdate::write(::apache::thrift::protocol::TProtocol* oprot) c
 void swap(CollectionUpdate &a, CollectionUpdate &b) noexcept {
   using ::std::swap;
   swap(a.virtualNodes, b.virtualNodes);
+  swap(a.datacenters, b.datacenters);
+  swap(a.replicationFactor, b.replicationFactor);
+  swap(a.writeConsistency, b.writeConsistency);
+  swap(a.readConsistency, b.readConsistency);
   swap(a.__isset, b.__isset);
 }
 
@@ -968,22 +1187,50 @@ bool CollectionUpdate::operator==(const CollectionUpdate & rhs) const
     return false;
   else if (__isset.virtualNodes && !(virtualNodes == rhs.virtualNodes))
     return false;
+  if (__isset.datacenters != rhs.__isset.datacenters)
+    return false;
+  else if (__isset.datacenters && !(datacenters == rhs.datacenters))
+    return false;
+  if (__isset.replicationFactor != rhs.__isset.replicationFactor)
+    return false;
+  else if (__isset.replicationFactor && !(replicationFactor == rhs.replicationFactor))
+    return false;
+  if (__isset.writeConsistency != rhs.__isset.writeConsistency)
+    return false;
+  else if (__isset.writeConsistency && !(writeConsistency == rhs.writeConsistency))
+    return false;
+  if (__isset.readConsistency != rhs.__isset.readConsistency)
+    return false;
+  else if (__isset.readConsistency && !(readConsistency == rhs.readConsistency))
+    return false;
   return true;
 }
 
-CollectionUpdate::CollectionUpdate(const CollectionUpdate& other11) noexcept {
-  virtualNodes = other11.virtualNodes;
-  __isset = other11.__isset;
+CollectionUpdate::CollectionUpdate(const CollectionUpdate& other31) {
+  virtualNodes = other31.virtualNodes;
+  datacenters = other31.datacenters;
+  replicationFactor = other31.replicationFactor;
+  writeConsistency = other31.writeConsistency;
+  readConsistency = other31.readConsistency;
+  __isset = other31.__isset;
 }
-CollectionUpdate& CollectionUpdate::operator=(const CollectionUpdate& other12) noexcept {
-  virtualNodes = other12.virtualNodes;
-  __isset = other12.__isset;
+CollectionUpdate& CollectionUpdate::operator=(const CollectionUpdate& other32) {
+  virtualNodes = other32.virtualNodes;
+  datacenters = other32.datacenters;
+  replicationFactor = other32.replicationFactor;
+  writeConsistency = other32.writeConsistency;
+  readConsistency = other32.readConsistency;
+  __isset = other32.__isset;
   return *this;
 }
 void CollectionUpdate::printTo(std::ostream& out) const {
   using ::apache::thrift::to_string;
   out << "CollectionUpdate(";
   out << "virtualNodes="; (__isset.virtualNodes ? (out << to_string(virtualNodes)) : (out << "<null>"));
+  out << ", " << "datacenters="; (__isset.datacenters ? (out << to_string(datacenters)) : (out << "<null>"));
+  out << ", " << "replicationFactor="; (__isset.replicationFactor ? (out << to_string(replicationFactor)) : (out << "<null>"));
+  out << ", " << "writeConsistency="; (__isset.writeConsistency ? (out << to_string(writeConsistency)) : (out << "<null>"));
+  out << ", " << "readConsistency="; (__isset.readConsistency ? (out << to_string(readConsistency)) : (out << "<null>"));
   out << ")";
 }
 
@@ -994,7 +1241,10 @@ CollectionDescription::~CollectionDescription() noexcept {
 CollectionDescription::CollectionDescription() noexcept
    : name(),
      virtualNodes(0),
-     resizingTo(0) {
+     resizingTo(0),
+     replicationFactor(0),
+     writeConsistency(static_cast<ConsistencyLevel::type>(0)),
+     readConsistency(static_cast<ConsistencyLevel::type>(0)) {
 }
 
 void CollectionDescription::__set_name(const std::string& val) {
@@ -1008,6 +1258,26 @@ void CollectionDescription::__set_virtualNodes(const int32_t val) {
 void CollectionDescription::__set_resizingTo(const int32_t val) {
   this->resizingTo = val;
 __isset.resizingTo = true;
+}
+
+void CollectionDescription::__set_datacenters(const std::map<std::string, int32_t> & val) {
+  this->datacenters = val;
+__isset.datacenters = true;
+}
+
+void CollectionDescription::__set_replicationFactor(const int32_t val) {
+  this->replicationFactor = val;
+__isset.replicationFactor = true;
+}
+
+void CollectionDescription::__set_writeConsistency(const ConsistencyLevel::type val) {
+  this->writeConsistency = val;
+__isset.writeConsistency = true;
+}
+
+void CollectionDescription::__set_readConsistency(const ConsistencyLevel::type val) {
+  this->readConsistency = val;
+__isset.readConsistency = true;
 }
 std::ostream& operator<<(std::ostream& out, const CollectionDescription& obj)
 {
@@ -1063,6 +1333,57 @@ uint32_t CollectionDescription::read(::apache::thrift::protocol::TProtocol* ipro
           xfer += iprot->skip(ftype);
         }
         break;
+      case 4:
+        if (ftype == ::apache::thrift::protocol::T_MAP) {
+          {
+            this->datacenters.clear();
+            uint32_t _size33;
+            ::apache::thrift::protocol::TType _ktype34;
+            ::apache::thrift::protocol::TType _vtype35;
+            xfer += iprot->readMapBegin(_ktype34, _vtype35, _size33);
+            uint32_t _i37;
+            for (_i37 = 0; _i37 < _size33; ++_i37)
+            {
+              std::string _key38;
+              xfer += iprot->readString(_key38);
+              int32_t& _val39 = this->datacenters[_key38];
+              xfer += iprot->readI32(_val39);
+            }
+            xfer += iprot->readMapEnd();
+          }
+          this->__isset.datacenters = true;
+        } else {
+          xfer += iprot->skip(ftype);
+        }
+        break;
+      case 5:
+        if (ftype == ::apache::thrift::protocol::T_I32) {
+          xfer += iprot->readI32(this->replicationFactor);
+          this->__isset.replicationFactor = true;
+        } else {
+          xfer += iprot->skip(ftype);
+        }
+        break;
+      case 6:
+        if (ftype == ::apache::thrift::protocol::T_I32) {
+          int32_t ecast40;
+          xfer += iprot->readI32(ecast40);
+          this->writeConsistency = static_cast<ConsistencyLevel::type>(ecast40);
+          this->__isset.writeConsistency = true;
+        } else {
+          xfer += iprot->skip(ftype);
+        }
+        break;
+      case 7:
+        if (ftype == ::apache::thrift::protocol::T_I32) {
+          int32_t ecast41;
+          xfer += iprot->readI32(ecast41);
+          this->readConsistency = static_cast<ConsistencyLevel::type>(ecast41);
+          this->__isset.readConsistency = true;
+        } else {
+          xfer += iprot->skip(ftype);
+        }
+        break;
       default:
         xfer += iprot->skip(ftype);
         break;
@@ -1097,6 +1418,35 @@ uint32_t CollectionDescription::write(::apache::thrift::protocol::TProtocol* opr
     xfer += oprot->writeI32(this->resizingTo);
     xfer += oprot->writeFieldEnd();
   }
+  if (this->__isset.datacenters) {
+    xfer += oprot->writeFieldBegin("datacenters", ::apache::thrift::protocol::T_MAP, 4);
+    {
+      xfer += oprot->writeMapBegin(::apache::thrift::protocol::T_STRING, ::apache::thrift::protocol::T_I32, static_cast<uint32_t>(this->datacenters.size()));
+      std::map<std::string, int32_t> ::const_iterator _iter42;
+      for (_iter42 = this->datacenters.begin(); _iter42 != this->datacenters.end(); ++_iter42)
+      {
+        xfer += oprot->writeString(_iter42->first);
+        xfer += oprot->writeI32(_iter42->second);
+      }
+      xfer += oprot->writeMapEnd();
+    }
+    xfer += oprot->writeFieldEnd();
+  }
+  if (this->__isset.replicationFactor) {
+    xfer += oprot->writeFieldBegin("replicationFactor", ::apache::thrift::protocol::T_I32, 5);
+    xfer += oprot->writeI32(this->replicationFactor);
+    xfer += oprot->writeFieldEnd();
+  }
+  if (this->__isset.writeConsistency) {
+    xfer += oprot->writeFieldBegin("writeConsistency", ::apache::thrift::protocol::T_I32, 6);
+    xfer += oprot->writeI32(static_cast<int32_t>(this->writeConsistency));
+    xfer += oprot->writeFieldEnd();
+  }
+  if (this->__isset.readConsistency) {
+    xfer += oprot->writeFieldBegin("readConsistency", ::apache::thrift::protocol::T_I32, 7);
+    xfer += oprot->writeI32(static_cast<int32_t>(this->readConsistency));
+    xfer += oprot->writeFieldEnd();
+  }
   xfer += oprot->writeFieldStop();
   xfer += oprot->writeStructEnd();
   return xfer;
@@ -1107,6 +1457,10 @@ void swap(CollectionDescription &a, CollectionDescription &b) noexcept {
   swap(a.name, b.name);
   swap(a.virtualNodes, b.virtualNodes);
   swap(a.resizingTo, b.resizingTo);
+  swap(a.datacenters, b.datacenters);
+  swap(a.replicationFactor, b.replicationFactor);
+  swap(a.writeConsistency, b.writeConsistency);
+  swap(a.readConsistency, b.readConsistency);
   swap(a.__isset, b.__isset);
 }
 
@@ -1120,20 +1474,44 @@ bool CollectionDescription::operator==(const CollectionDescription & rhs) const
     return false;
   else if (__isset.resizingTo && !(resizingTo == rhs.resizingTo))
     return false;
+  if (__isset.datacenters != rhs.__isset.datacenters)
+    return false;
+  else if (__isset.datacenters && !(datacenters == rhs.datacenters))
+    return false;
+  if (__isset.replicationFactor != rhs.__isset.replicationFactor)
+    return false;
+  else if (__isset.replicationFactor && !(replicationFactor == rhs.replicationFactor))
+    return false;
+  if (__isset.writeConsistency != rhs.__isset.writeConsistency)
+    return false;
+  else if (__isset.writeConsistency && !(writeConsistency == rhs.writeConsistency))
+    return false;
+  if (__isset.readConsistency != rhs.__isset.readConsistency)
+    return false;
+  else if (__isset.readConsistency && !(readConsistency == rhs.readConsistency))
+    return false;
   return true;
 }
 
-CollectionDescription::CollectionDescription(const CollectionDescription& other13) {
-  name = other13.name;
-  virtualNodes = other13.virtualNodes;
-  resizingTo = other13.resizingTo;
-  __isset = other13.__isset;
+CollectionDescription::CollectionDescription(const CollectionDescription& other43) {
+  name = other43.name;
+  virtualNodes = other43.virtualNodes;
+  resizingTo = other43.resizingTo;
+  datacenters = other43.datacenters;
+  replicationFactor = other43.replicationFactor;
+  writeConsistency = other43.writeConsistency;
+  readConsistency = other43.readConsistency;
+  __isset = other43.__isset;
 }
-CollectionDescription& CollectionDescription::operator=(const CollectionDescription& other14) {
-  name = other14.name;
-  virtualNodes = other14.virtualNodes;
-  resizingTo = other14.resizingTo;
-  __isset = other14.__isset;
+CollectionDescription& CollectionDescription::operator=(const CollectionDescription& other44) {
+  name = other44.name;
+  virtualNodes = other44.virtualNodes;
+  resizingTo = other44.resizingTo;
+  datacenters = other44.datacenters;
+  replicationFactor = other44.replicationFactor;
+  writeConsistency = other44.writeConsistency;
+  readConsistency = other44.readConsistency;
+  __isset = other44.__isset;
   return *this;
 }
 void CollectionDescription::printTo(std::ostream& out) const {
@@ -1142,6 +1520,10 @@ void CollectionDescription::printTo(std::ostream& out) const {
   out << "name=" << to_string(name);
   out << ", " << "virtualNodes=" << to_string(virtualNodes);
   out << ", " << "resizingTo="; (__isset.resizingTo ? (out << to_string(resizingTo)) : (out << "<null>"));
+  out << ", " << "datacenters="; (__isset.datacenters ? (out << to_string(datacenters)) : (out << "<null>"));
+  out << ", " << "replicationFactor="; (__isset.replicationFactor ? (out << to_string(replicationFactor)) : (out << "<null>"));
+  out << ", " << "writeConsistency="; (__isset.writeConsistency ? (out << to_string(writeConsistency)) : (out << "<null>"));
+  out << ", " << "readConsistency="; (__isset.readConsistency ? (out << to_string(readConsistency)) : (out << "<null>"));
   out << ")";
 }
 
@@ -1236,15 +1618,15 @@ uint32_t Document::read(::apache::thrift::protocol::TProtocol* iprot) {
         if (ftype == ::apache::thrift::protocol::T_SET) {
           {
             this->tags.clear();
-            uint32_t _size15;
-            ::apache::thrift::protocol::TType _etype18;
-            xfer += iprot->readSetBegin(_etype18, _size15);
-            uint32_t _i19;
-            for (_i19 = 0; _i19 < _size15; ++_i19)
+            uint32_t _size45;
+            ::apache::thrift::protocol::TType _etype48;
+            xfer += iprot->readSetBegin(_etype48, _size45);
+            uint32_t _i49;
+            for (_i49 = 0; _i49 < _size45; ++_i49)
             {
-              std::string _elem20;
-              xfer += iprot->readString(_elem20);
-              this->tags.insert(_elem20);
+              std::string _elem50;
+              xfer += iprot->readString(_elem50);
+              this->tags.insert(_elem50);
             }
             xfer += iprot->readSetEnd();
           }
@@ -1299,10 +1681,10 @@ uint32_t Document::write(::apache::thrift::protocol::TProtocol* oprot) const {
     xfer += oprot->writeFieldBegin("tags", ::apache::thrift::protocol::T_SET, 4);
     {
       xfer += oprot->writeSetBegin(::apache::thrift::protocol::T_STRING, static_cast<uint32_t>(this->tags.size()));
-      std::set<std::string> ::const_iterator _iter21;
-      for (_iter21 = this->tags.begin(); _iter21 != this->tags.end(); ++_iter21)
+      std::set<std::string> ::const_iterator _iter51;
+      for (_iter51 = this->tags.begin(); _iter51 != this->tags.end(); ++_iter51)
       {
-        xfer += oprot->writeString((*_iter21));
+        xfer += oprot->writeString((*_iter51));
       }
       xfer += oprot->writeSetEnd();
     }
@@ -1349,21 +1731,21 @@ bool Document::operator==(const Document & rhs) const
   return true;
 }
 
-Document::Document(const Document& other22) {
-  id = other22.id;
-  vector = other22.vector;
-  metadata = other22.metadata;
-  tags = other22.tags;
-  timestampMicros = other22.timestampMicros;
-  __isset = other22.__isset;
+Document::Document(const Document& other52) {
+  id = other52.id;
+  vector = other52.vector;
+  metadata = other52.metadata;
+  tags = other52.tags;
+  timestampMicros = other52.timestampMicros;
+  __isset = other52.__isset;
 }
-Document& Document::operator=(const Document& other23) {
-  id = other23.id;
-  vector = other23.vector;
-  metadata = other23.metadata;
-  tags = other23.tags;
-  timestampMicros = other23.timestampMicros;
-  __isset = other23.__isset;
+Document& Document::operator=(const Document& other53) {
+  id = other53.id;
+  vector = other53.vector;
+  metadata = other53.metadata;
+  tags = other53.tags;
+  timestampMicros = other53.timestampMicros;
+  __isset = other53.__isset;
   return *this;
 }
 void Document::printTo(std::ostream& out) const {
@@ -1482,15 +1864,15 @@ uint32_t SearchRequest::read(::apache::thrift::protocol::TProtocol* iprot) {
         if (ftype == ::apache::thrift::protocol::T_SET) {
           {
             this->tags.clear();
-            uint32_t _size24;
-            ::apache::thrift::protocol::TType _etype27;
-            xfer += iprot->readSetBegin(_etype27, _size24);
-            uint32_t _i28;
-            for (_i28 = 0; _i28 < _size24; ++_i28)
+            uint32_t _size54;
+            ::apache::thrift::protocol::TType _etype57;
+            xfer += iprot->readSetBegin(_etype57, _size54);
+            uint32_t _i58;
+            for (_i58 = 0; _i58 < _size54; ++_i58)
             {
-              std::string _elem29;
-              xfer += iprot->readString(_elem29);
-              this->tags.insert(_elem29);
+              std::string _elem59;
+              xfer += iprot->readString(_elem59);
+              this->tags.insert(_elem59);
             }
             xfer += iprot->readSetEnd();
           }
@@ -1501,9 +1883,9 @@ uint32_t SearchRequest::read(::apache::thrift::protocol::TProtocol* iprot) {
         break;
       case 6:
         if (ftype == ::apache::thrift::protocol::T_I32) {
-          int32_t ecast30;
-          xfer += iprot->readI32(ecast30);
-          this->consistency = static_cast<ConsistencyLevel::type>(ecast30);
+          int32_t ecast60;
+          xfer += iprot->readI32(ecast60);
+          this->consistency = static_cast<ConsistencyLevel::type>(ecast60);
           this->__isset.consistency = true;
         } else {
           xfer += iprot->skip(ftype);
@@ -1552,10 +1934,10 @@ uint32_t SearchRequest::write(::apache::thrift::protocol::TProtocol* oprot) cons
     xfer += oprot->writeFieldBegin("tags", ::apache::thrift::protocol::T_SET, 5);
     {
       xfer += oprot->writeSetBegin(::apache::thrift::protocol::T_STRING, static_cast<uint32_t>(this->tags.size()));
-      std::set<std::string> ::const_iterator _iter31;
-      for (_iter31 = this->tags.begin(); _iter31 != this->tags.end(); ++_iter31)
+      std::set<std::string> ::const_iterator _iter61;
+      for (_iter61 = this->tags.begin(); _iter61 != this->tags.end(); ++_iter61)
       {
-        xfer += oprot->writeString((*_iter31));
+        xfer += oprot->writeString((*_iter61));
       }
       xfer += oprot->writeSetEnd();
     }
@@ -1607,23 +1989,23 @@ bool SearchRequest::operator==(const SearchRequest & rhs) const
   return true;
 }
 
-SearchRequest::SearchRequest(const SearchRequest& other32) {
-  collection = other32.collection;
-  vector = other32.vector;
-  topK = other32.topK;
-  efSearch = other32.efSearch;
-  tags = other32.tags;
-  consistency = other32.consistency;
-  __isset = other32.__isset;
+SearchRequest::SearchRequest(const SearchRequest& other62) {
+  collection = other62.collection;
+  vector = other62.vector;
+  topK = other62.topK;
+  efSearch = other62.efSearch;
+  tags = other62.tags;
+  consistency = other62.consistency;
+  __isset = other62.__isset;
 }
-SearchRequest& SearchRequest::operator=(const SearchRequest& other33) {
-  collection = other33.collection;
-  vector = other33.vector;
-  topK = other33.topK;
-  efSearch = other33.efSearch;
-  tags = other33.tags;
-  consistency = other33.consistency;
-  __isset = other33.__isset;
+SearchRequest& SearchRequest::operator=(const SearchRequest& other63) {
+  collection = other63.collection;
+  vector = other63.vector;
+  topK = other63.topK;
+  efSearch = other63.efSearch;
+  tags = other63.tags;
+  consistency = other63.consistency;
+  __isset = other63.__isset;
   return *this;
 }
 void SearchRequest::printTo(std::ostream& out) const {
@@ -1774,17 +2156,17 @@ bool SearchHit::operator==(const SearchHit & rhs) const
   return true;
 }
 
-SearchHit::SearchHit(const SearchHit& other34) {
-  id = other34.id;
-  score = other34.score;
-  metadata = other34.metadata;
-  __isset = other34.__isset;
+SearchHit::SearchHit(const SearchHit& other64) {
+  id = other64.id;
+  score = other64.score;
+  metadata = other64.metadata;
+  __isset = other64.__isset;
 }
-SearchHit& SearchHit::operator=(const SearchHit& other35) {
-  id = other35.id;
-  score = other35.score;
-  metadata = other35.metadata;
-  __isset = other35.__isset;
+SearchHit& SearchHit::operator=(const SearchHit& other65) {
+  id = other65.id;
+  score = other65.score;
+  metadata = other65.metadata;
+  __isset = other65.__isset;
   return *this;
 }
 void SearchHit::printTo(std::ostream& out) const {
@@ -1839,14 +2221,14 @@ uint32_t SearchResponse::read(::apache::thrift::protocol::TProtocol* iprot) {
         if (ftype == ::apache::thrift::protocol::T_LIST) {
           {
             this->hits.clear();
-            uint32_t _size36;
-            ::apache::thrift::protocol::TType _etype39;
-            xfer += iprot->readListBegin(_etype39, _size36);
-            this->hits.resize(_size36);
-            uint32_t _i40;
-            for (_i40 = 0; _i40 < _size36; ++_i40)
+            uint32_t _size66;
+            ::apache::thrift::protocol::TType _etype69;
+            xfer += iprot->readListBegin(_etype69, _size66);
+            this->hits.resize(_size66);
+            uint32_t _i70;
+            for (_i70 = 0; _i70 < _size66; ++_i70)
             {
-              xfer += this->hits[_i40].read(iprot);
+              xfer += this->hits[_i70].read(iprot);
             }
             xfer += iprot->readListEnd();
           }
@@ -1877,10 +2259,10 @@ uint32_t SearchResponse::write(::apache::thrift::protocol::TProtocol* oprot) con
   xfer += oprot->writeFieldBegin("hits", ::apache::thrift::protocol::T_LIST, 1);
   {
     xfer += oprot->writeListBegin(::apache::thrift::protocol::T_STRUCT, static_cast<uint32_t>(this->hits.size()));
-    std::vector<SearchHit> ::const_iterator _iter41;
-    for (_iter41 = this->hits.begin(); _iter41 != this->hits.end(); ++_iter41)
+    std::vector<SearchHit> ::const_iterator _iter71;
+    for (_iter71 = this->hits.begin(); _iter71 != this->hits.end(); ++_iter71)
     {
-      xfer += (*_iter41).write(oprot);
+      xfer += (*_iter71).write(oprot);
     }
     xfer += oprot->writeListEnd();
   }
@@ -1903,11 +2285,11 @@ bool SearchResponse::operator==(const SearchResponse & rhs) const
   return true;
 }
 
-SearchResponse::SearchResponse(const SearchResponse& other42) {
-  hits = other42.hits;
+SearchResponse::SearchResponse(const SearchResponse& other72) {
+  hits = other72.hits;
 }
-SearchResponse& SearchResponse::operator=(const SearchResponse& other43) {
-  hits = other43.hits;
+SearchResponse& SearchResponse::operator=(const SearchResponse& other73) {
+  hits = other73.hits;
   return *this;
 }
 void SearchResponse::printTo(std::ostream& out) const {
@@ -2028,13 +2410,13 @@ bool AsterError::operator==(const AsterError & rhs) const
   return true;
 }
 
-AsterError::AsterError(const AsterError& other44) : TException() {
-  code = other44.code;
-  message = other44.message;
+AsterError::AsterError(const AsterError& other74) : TException() {
+  code = other74.code;
+  message = other74.message;
 }
-AsterError& AsterError::operator=(const AsterError& other45) {
-  code = other45.code;
-  message = other45.message;
+AsterError& AsterError::operator=(const AsterError& other75) {
+  code = other75.code;
+  message = other75.message;
   return *this;
 }
 void AsterError::printTo(std::ostream& out) const {

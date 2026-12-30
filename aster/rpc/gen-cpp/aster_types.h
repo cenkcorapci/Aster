@@ -40,7 +40,9 @@ struct ConsistencyLevel {
     ONE = 0,
     LOCAL_ONE = 1,
     QUORUM = 2,
-    ALL = 3
+    ALL = 3,
+    LOCAL_QUORUM = 4,
+    EACH_QUORUM = 5
   };
 };
 
@@ -237,11 +239,14 @@ void swap(ResourceLimits &a, ResourceLimits &b) noexcept;
 std::ostream& operator<<(std::ostream& out, const ResourceLimits& obj);
 
 typedef struct _CollectionConfig__isset {
-  _CollectionConfig__isset() : hnsw(false), replicationFactor(true), storageMode(true), resourceLimits(false) {}
+  _CollectionConfig__isset() : hnsw(false), replicationFactor(true), storageMode(true), resourceLimits(false), datacenters(false), writeConsistency(false), readConsistency(false) {}
   bool hnsw :1;
   bool replicationFactor :1;
   bool storageMode :1;
   bool resourceLimits :1;
+  bool datacenters :1;
+  bool writeConsistency :1;
+  bool readConsistency :1;
 } _CollectionConfig__isset;
 
 class CollectionConfig : public virtual ::apache::thrift::TBase {
@@ -262,6 +267,17 @@ class CollectionConfig : public virtual ::apache::thrift::TBase {
    */
   StorageMode::type storageMode;
   ResourceLimits resourceLimits;
+  std::map<std::string, int32_t>  datacenters;
+  /**
+   *
+   * @see ConsistencyLevel
+   */
+  ConsistencyLevel::type writeConsistency;
+  /**
+   *
+   * @see ConsistencyLevel
+   */
+  ConsistencyLevel::type readConsistency;
 
   _CollectionConfig__isset __isset;
 
@@ -276,6 +292,12 @@ class CollectionConfig : public virtual ::apache::thrift::TBase {
   void __set_storageMode(const StorageMode::type val);
 
   void __set_resourceLimits(const ResourceLimits& val);
+
+  void __set_datacenters(const std::map<std::string, int32_t> & val);
+
+  void __set_writeConsistency(const ConsistencyLevel::type val);
+
+  void __set_readConsistency(const ConsistencyLevel::type val);
 
   bool operator == (const CollectionConfig & rhs) const;
   bool operator != (const CollectionConfig &rhs) const {
@@ -295,23 +317,47 @@ void swap(CollectionConfig &a, CollectionConfig &b) noexcept;
 std::ostream& operator<<(std::ostream& out, const CollectionConfig& obj);
 
 typedef struct _CollectionUpdate__isset {
-  _CollectionUpdate__isset() : virtualNodes(false) {}
+  _CollectionUpdate__isset() : virtualNodes(false), datacenters(false), replicationFactor(false), writeConsistency(false), readConsistency(false) {}
   bool virtualNodes :1;
+  bool datacenters :1;
+  bool replicationFactor :1;
+  bool writeConsistency :1;
+  bool readConsistency :1;
 } _CollectionUpdate__isset;
 
 class CollectionUpdate : public virtual ::apache::thrift::TBase {
  public:
 
-  CollectionUpdate(const CollectionUpdate&) noexcept;
-  CollectionUpdate& operator=(const CollectionUpdate&) noexcept;
+  CollectionUpdate(const CollectionUpdate&);
+  CollectionUpdate& operator=(const CollectionUpdate&);
   CollectionUpdate() noexcept;
 
   virtual ~CollectionUpdate() noexcept;
   int32_t virtualNodes;
+  std::map<std::string, int32_t>  datacenters;
+  int32_t replicationFactor;
+  /**
+   *
+   * @see ConsistencyLevel
+   */
+  ConsistencyLevel::type writeConsistency;
+  /**
+   *
+   * @see ConsistencyLevel
+   */
+  ConsistencyLevel::type readConsistency;
 
   _CollectionUpdate__isset __isset;
 
   void __set_virtualNodes(const int32_t val);
+
+  void __set_datacenters(const std::map<std::string, int32_t> & val);
+
+  void __set_replicationFactor(const int32_t val);
+
+  void __set_writeConsistency(const ConsistencyLevel::type val);
+
+  void __set_readConsistency(const ConsistencyLevel::type val);
 
   bool operator == (const CollectionUpdate & rhs) const;
   bool operator != (const CollectionUpdate &rhs) const {
@@ -331,8 +377,12 @@ void swap(CollectionUpdate &a, CollectionUpdate &b) noexcept;
 std::ostream& operator<<(std::ostream& out, const CollectionUpdate& obj);
 
 typedef struct _CollectionDescription__isset {
-  _CollectionDescription__isset() : resizingTo(false) {}
+  _CollectionDescription__isset() : resizingTo(false), datacenters(false), replicationFactor(false), writeConsistency(false), readConsistency(false) {}
   bool resizingTo :1;
+  bool datacenters :1;
+  bool replicationFactor :1;
+  bool writeConsistency :1;
+  bool readConsistency :1;
 } _CollectionDescription__isset;
 
 class CollectionDescription : public virtual ::apache::thrift::TBase {
@@ -346,6 +396,18 @@ class CollectionDescription : public virtual ::apache::thrift::TBase {
   std::string name;
   int32_t virtualNodes;
   int32_t resizingTo;
+  std::map<std::string, int32_t>  datacenters;
+  int32_t replicationFactor;
+  /**
+   *
+   * @see ConsistencyLevel
+   */
+  ConsistencyLevel::type writeConsistency;
+  /**
+   *
+   * @see ConsistencyLevel
+   */
+  ConsistencyLevel::type readConsistency;
 
   _CollectionDescription__isset __isset;
 
@@ -354,6 +416,14 @@ class CollectionDescription : public virtual ::apache::thrift::TBase {
   void __set_virtualNodes(const int32_t val);
 
   void __set_resizingTo(const int32_t val);
+
+  void __set_datacenters(const std::map<std::string, int32_t> & val);
+
+  void __set_replicationFactor(const int32_t val);
+
+  void __set_writeConsistency(const ConsistencyLevel::type val);
+
+  void __set_readConsistency(const ConsistencyLevel::type val);
 
   bool operator == (const CollectionDescription & rhs) const;
   bool operator != (const CollectionDescription &rhs) const {

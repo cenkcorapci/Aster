@@ -104,6 +104,18 @@ std::optional<HttpResponse> ParseChanges(const json::Object& body,
                    &changes->replication_factor)) {
     return BadSetting("replication_factor", 1, kMaxReplicas);
   }
+  if (body.Has("datacenters")) {
+    const auto datacenters = body.GetObject("datacenters");
+    if (!datacenters) return JsonStatus(400, "datacenters must be an object");
+    changes->datacenters.emplace();
+    for (const auto& [name, _] : datacenters->members()) {
+      const auto count = datacenters->GetInt(name);
+      if (!count || *count < 1 || *count > kMaxReplicas) {
+        return JsonStatus(400, "datacenter copies must be between 1 and 64");
+      }
+      changes->datacenters->emplace(name, static_cast<uint32_t>(*count));
+    }
+  }
   for (const auto& [key, level] :
        {std::pair{"write_consistency", &changes->write_consistency},
         std::pair{"read_consistency", &changes->read_consistency}}) {
@@ -111,15 +123,17 @@ std::optional<HttpResponse> ParseChanges(const json::Object& body,
     const auto parsed =
         Catalog::ConsistencyFromString(body.GetString(key).value_or(""));
     if (!parsed.ok()) {
-      return JsonStatus(400, std::string(key) + " must be one, quorum or all");
+      return JsonStatus(400,
+                        std::string(key) + ": " + parsed.status().message());
     }
     *level = parsed.value();
   }
   bool found = changes->ttl_seconds || changes->replication_factor ||
-               changes->write_consistency || changes->read_consistency ||
-               changes->max_vectors || changes->memory_budget_bytes ||
-               changes->max_qps || changes->storage_quota_bytes ||
-               changes->isolation || changes->ivf_probes;
+               changes->datacenters || changes->write_consistency ||
+               changes->read_consistency || changes->max_vectors ||
+               changes->memory_budget_bytes || changes->max_qps ||
+               changes->storage_quota_bytes || changes->isolation ||
+               changes->ivf_probes;
 #if ASTER_ENABLE_HNSW
   // Two names for the same setting; if both are given, the second wins.
   for (const char* key : {"hnsw_ef_search", "hnsw_ef_search_default"}) {
@@ -406,7 +420,6 @@ std::optional<HttpResponse> ParseUpdate(const json::Object& body,
                                         CollectionChanges* changes) {
   for (const char* key :
        {"dimension", "metric", "encoding", "index", "vectors", "columns",
-        "replication_factor", "write_consistency", "read_consistency",
         "storage_mode", "hnsw_m", "hnsw_ef_construction", "ivf_lists"}) {
     if (body.Has(key)) {
       return JsonStatus(
@@ -514,6 +527,16 @@ std::string DescribeCollection(const CollectionInfo& info) {
       os << (i > 0 ? "," : "") << '"' << json::Escape(info.replicas[i]) << '"';
     }
     os << "],\"moving\":" << (info.moving ? "true" : "false");
+    if (!info.replication.datacenters.empty()) {
+      os << ",\"datacenters\":{";
+      bool first = true;
+      for (const auto& [name, copies] : info.replication.datacenters) {
+        if (!first) os << ',';
+        first = false;
+        os << '"' << json::Escape(name) << "\":" << copies;
+      }
+      os << '}';
+    }
   }
   os << '}';
   return os.str();

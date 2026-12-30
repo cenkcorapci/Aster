@@ -192,5 +192,50 @@ TEST(ManualGossipClock, IgnoresBackwardTime) {
   EXPECT_EQ(clock.NowMs(), 200);
 }
 
+TEST(Gossip, RemoveForgetsAPeerAndLeavesSelf) {
+  ManualGossipClock clock;
+  Gossiper a("a", &clock, TestFdConfig());
+  Gossiper b("b", &clock, TestFdConfig());
+  a.Start();
+  b.Start();
+  a.GossipWith(b);
+  ASSERT_TRUE(a.Has("b"));
+  a.Remove("a");
+  EXPECT_TRUE(a.Has("a"));
+  a.Remove("b");
+  EXPECT_FALSE(a.Has("b"));
+  EXPECT_FALSE(a.failure_detector().Seen("b"));
+  a.failure_detector().Remove("missing");
+  a.failure_detector().Clear();
+  EXPECT_FALSE(a.failure_detector().Seen("a"));
+}
+
+TEST(Gossip, ALaterGenerationOfSelfIsTakenPast) {
+  ManualGossipClock clock;
+  Gossiper a("a", &clock, TestFdConfig());
+  a.Start(1);
+  GossipMessage heard;
+  heard.from = "b";
+  EndpointState self;
+  self.heartbeat.generation = 4;
+  self.heartbeat.version = 1;
+  self.status = MemberStatus::kAlive;
+  heard.states["a"] = self;
+  a.Ingest(heard);
+  EXPECT_EQ(a.endpoint_states().at("a").heartbeat.generation, 5);
+
+  Gossiper b("b", &clock, TestFdConfig());
+  b.Start();
+  EndpointState left;
+  left.heartbeat.generation = 1;
+  left.heartbeat.version = 1;
+  left.status = MemberStatus::kLeft;
+  GossipMessage leave;
+  leave.from = "c";
+  leave.states["c"] = left;
+  b.Ingest(leave);
+  EXPECT_TRUE(b.IsLeft("c"));
+}
+
 }  // namespace
 }  // namespace aster

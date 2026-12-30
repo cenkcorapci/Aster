@@ -49,6 +49,11 @@ void Encode(const Record& record, Writer* out) {
   out->Bool(record.dropped);
   EncodeNames(record.replicas, out);
   EncodeNames(record.target, out);
+  out->U32(static_cast<uint32_t>(record.replica_datacenters.size()));
+  for (const auto& [node, datacenter] : record.replica_datacenters) {
+    out->Bytes(node);
+    out->Bytes(datacenter);
+  }
   if (record.is_topology()) {
     out->U32(static_cast<uint32_t>(record.topology.size()));
     for (const Member& member : record.topology) {
@@ -67,6 +72,11 @@ void Encode(const Record& record, Writer* out) {
       static_cast<uint8_t>(replication.write.value_or(Consistency::kQuorum)));
   out->U8(
       static_cast<uint8_t>(replication.read.value_or(Consistency::kQuorum)));
+  out->U32(static_cast<uint32_t>(replication.datacenters.size()));
+  for (const auto& [datacenter, copies] : replication.datacenters) {
+    out->Bytes(datacenter);
+    out->U32(copies);
+  }
   // The topology has no collection info.
   out->Bytes(record.dropped || record.seq == 0 || record.is_topology()
                  ? std::string()
@@ -84,6 +94,15 @@ Result<Record> DecodeRecord(Reader* in) {
   record.replicas = DecodeNames(in);
   record.target = DecodeNames(in);
   bool members_ok = true;
+  for (uint32_t count = in->Count(8); count > 0 && in->ok(); --count) {
+    std::string node = in->String();
+    std::string datacenter = in->String();
+    members_ok &= record.Has(node) && Catalog::ValidateName(datacenter).ok() &&
+                  record.replica_datacenters
+                      .emplace(std::move(node), std::move(datacenter))
+                      .second;
+  }
+  members_ok &= record.replica_datacenters.size() == record.Members().size();
   if (record.is_topology()) {
     // Three lengths, the state and the flag.
     record.topology.resize(in->Count(14));
@@ -119,9 +138,17 @@ Result<Record> DecodeRecord(Reader* in) {
   replication.factor = in->U32();
   const uint8_t write = in->U8();
   const uint8_t read = in->U8();
+  bool datacenters_ok = true;
+  for (uint32_t count = in->Count(8); count > 0 && in->ok(); --count) {
+    std::string datacenter = in->String();
+    const uint32_t copies = in->U32();
+    datacenters_ok &=
+        replication.datacenters.emplace(std::move(datacenter), copies).second;
+  }
   const std::string line = in->String();
-  // 2 is the highest value of Consistency.
-  if (!in->ok() || write > 2 || read > 2 || !members_ok ||
+  constexpr auto kLast = static_cast<uint8_t>(Consistency::kEachQuorum);
+  if (!in->ok() || write > kLast || read > kLast || !members_ok ||
+      !datacenters_ok || !Catalog::CheckReplication(&replication).ok() ||
       (!record.is_topology() && !Catalog::ValidateName(record.name).ok())) {
     return Status::Corruption("malformed collection record");
   }

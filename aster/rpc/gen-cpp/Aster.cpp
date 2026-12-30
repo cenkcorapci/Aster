@@ -1071,9 +1071,9 @@ uint32_t Aster_upsert_args::read(::apache::thrift::protocol::TProtocol* iprot) {
         break;
       case 3:
         if (ftype == ::apache::thrift::protocol::T_I32) {
-          int32_t ecast46;
-          xfer += iprot->readI32(ecast46);
-          this->consistency = static_cast<ConsistencyLevel::type>(ecast46);
+          int32_t ecast76;
+          xfer += iprot->readI32(ecast76);
+          this->consistency = static_cast<ConsistencyLevel::type>(ecast76);
           this->__isset.consistency = true;
         } else {
           xfer += iprot->skip(ftype);
@@ -1299,9 +1299,9 @@ uint32_t Aster_get_args::read(::apache::thrift::protocol::TProtocol* iprot) {
         break;
       case 3:
         if (ftype == ::apache::thrift::protocol::T_I32) {
-          int32_t ecast47;
-          xfer += iprot->readI32(ecast47);
-          this->consistency = static_cast<ConsistencyLevel::type>(ecast47);
+          int32_t ecast77;
+          xfer += iprot->readI32(ecast77);
+          this->consistency = static_cast<ConsistencyLevel::type>(ecast77);
           this->__isset.consistency = true;
         } else {
           xfer += iprot->skip(ftype);
@@ -1547,9 +1547,9 @@ uint32_t Aster_remove_args::read(::apache::thrift::protocol::TProtocol* iprot) {
         break;
       case 3:
         if (ftype == ::apache::thrift::protocol::T_I32) {
-          int32_t ecast48;
-          xfer += iprot->readI32(ecast48);
-          this->consistency = static_cast<ConsistencyLevel::type>(ecast48);
+          int32_t ecast78;
+          xfer += iprot->readI32(ecast78);
+          this->consistency = static_cast<ConsistencyLevel::type>(ecast78);
           this->__isset.consistency = true;
         } else {
           xfer += iprot->skip(ftype);

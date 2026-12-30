@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -39,7 +40,16 @@ struct VectorInfo {
 };
 
 // How many replicas must take part before a request is answered.
-enum class Consistency : uint8_t { kOne, kQuorum, kAll };
+enum class Consistency : uint8_t {
+  kOne,
+  kQuorum,
+  kAll,
+  kLocalOne,
+  kLocalQuorum,
+  kEachQuorum
+};
+
+using DatacenterCopies = std::map<std::string, uint32_t>;
 
 // How a collection is spread over the nodes of a cluster (docs/cluster.md).
 struct Replication {
@@ -47,6 +57,7 @@ struct Replication {
   // Used by requests that do not name a level; unset = the server's default.
   std::optional<Consistency> write;
   std::optional<Consistency> read;
+  DatacenterCopies datacenters = {};
 };
 
 // Where the change of a collection's number of virtual nodes is; see
@@ -148,6 +159,7 @@ struct CollectionChanges {
   std::optional<uint64_t> ttl_seconds;  // of documents written from then on
   // Clusters only.
   std::optional<uint32_t> replication_factor;
+  std::optional<DatacenterCopies> datacenters;
   std::optional<Consistency> write_consistency;
   std::optional<Consistency> read_consistency;
   // Through PartitionedStore: begins to change the number of virtual nodes, or

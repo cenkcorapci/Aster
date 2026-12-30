@@ -20,7 +20,7 @@ Result<NodeAddress> ParseAddress(const std::string& text) {
   if (colon == std::string::npos) return bad("expected host:port");
   NodeAddress address;
   address.host = text.substr(0, colon);
-  if (address.host.size() > 2 && address.host.front() == '[' &&
+  if (address.host.size() >= 2 && address.host.front() == '[' &&
       address.host.back() == ']') {  // IPv6
     address.host = address.host.substr(1, address.host.size() - 2);
   }
@@ -305,7 +305,8 @@ Result<GossipWire> DecodeGossip(Reader* in) {
 
 Result<std::vector<std::string>> PlaceCopies(
     const std::string& name, uint32_t factor,
-    const std::vector<PlaceNode>& nodes, const std::vector<std::string>* keep) {
+    const std::vector<PlaceNode>& nodes, const std::vector<std::string>* keep,
+    const DatacenterCopies& requested) {
   if (nodes.empty()) {
     return Status::InvalidArgument("all nodes are leaving the cluster");
   }
@@ -358,7 +359,17 @@ Result<std::vector<std::string>> PlaceCopies(
               return std::tie(a.weight, a.name) > std::tie(b.weight, b.name);
             });
   std::vector<std::string> chosen;
-  for (size_t round = 0; chosen.size() < factor; ++round) {
+  for (const auto& [name, copies] : requested) {
+    const auto dc = std::ranges::find(ranked, name, &Datacenter::name);
+    if (dc == ranked.end() || copies > dc->ranked.size()) {
+      return Status::InvalidArgument("data center " + name +
+                                     " needs at least " +
+                                     std::to_string(copies) + " nodes");
+    }
+    for (size_t i = 0; i < copies; ++i)
+      chosen.push_back(dc->ranked[i].node->id);
+  }
+  for (size_t round = 0; requested.empty() && chosen.size() < factor; ++round) {
     for (const auto& dc : ranked) {
       if (round >= dc.ranked.size()) continue;
       chosen.push_back(dc.ranked[round].node->id);

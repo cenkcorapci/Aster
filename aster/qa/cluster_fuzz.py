@@ -3,8 +3,8 @@
     python3 aster/qa/cluster_fuzz.py BINARY [--seed 1] [--seconds 45] [--nodes 3]
 
 Clients write, delete, read and search through any node while nodes are killed,
-frozen, wiped and restarted and told that one of them is leaving, which moves
-collections. Some documents expire. Every document belongs to
+frozen, wiped and restarted and the collection changes its virtual-node count.
+Some documents expire. Every document belongs to
 one client, which therefore knows what it may read: the last value that was
 acknowledged, or one whose write failed later and may still take effect. A write
 that was given up without an answer may do so at any time, as its node may have
@@ -13,6 +13,7 @@ end all copies must be the same. Prints the seed and exits with 1 otherwise.
 """
 
 import argparse
+import atexit
 import http.client
 import json
 import os
@@ -35,6 +36,8 @@ parser.add_argument("--virtual-nodes", type=int, default=1)
 parser.add_argument("--clients", type=int, default=6)
 parser.add_argument("--keys", type=int, default=25, help="per client")
 args = parser.parse_args()
+if args.nodes < 1:
+    parser.error("--nodes must be at least one")
 
 KEY = "fuzz-secret"
 root = tempfile.mkdtemp(prefix=f"aster-cluster-{args.seed}-")
@@ -66,9 +69,9 @@ def free_ports(n):
 
 ports = free_ports(2 * args.nodes)
 ids = [f"n{i + 1}" for i in range(args.nodes)]
-cluster = ",".join(f"{n}=127.0.0.1:{ports[i]}" for i, n in enumerate(ids))
+addresses = [f"127.0.0.1:{port}" for port in ports[: args.nodes]]
+seeds = ",".join(addresses[:3])
 http_ports = ports[args.nodes :]
-leaving = []  # nodes that collections should move away from
 
 
 def write_config(i):
@@ -77,7 +80,6 @@ def write_config(i):
         f.write(
             "[catalog]\nmemtable_flush_bytes = 20000\nidle_compaction_ms = 300\n"
             "[cluster]\nrequest_timeout_ms = 3000\nrepair_interval_seconds = 3\n"
-            f"leaving = {json.dumps(leaving)}\n"
         )
     return path
 
@@ -88,29 +90,31 @@ class Node:
         self.dir = os.path.join(root, ids[i])
         self.process = None
         self.frozen = False
-        self.leaving = []  # as it was told when it started
 
     def start(self):
-        log = open(self.dir + ".log", "ab")
         env = dict(
-            os.environ, ASTER_API_KEY=KEY, ASTER_NODE_ID=ids[self.i], ASTER_CLUSTER_NODES=cluster
+            os.environ,
+            ASTER_API_KEY=KEY,
+            ASTER_NODE_ID=ids[self.i],
+            ASTER_CLUSTER_ADDRESS=addresses[self.i],
+            ASTER_CLUSTER_SEEDS=seeds,
         )
-        self.leaving = list(leaving)
-        self.process = subprocess.Popen(
-            [
-                args.binary,
-                "serve",
-                "--data-dir",
-                self.dir,
-                "--port",
-                str(http_ports[self.i]),
-                "--config",
-                write_config(self.i),
-            ],
-            env=env,
-            stdout=log,
-            stderr=log,
-        )
+        with open(self.dir + ".log", "ab") as log:
+            self.process = subprocess.Popen(
+                [
+                    args.binary,
+                    "serve",
+                    "--data-dir",
+                    self.dir,
+                    "--port",
+                    str(http_ports[self.i]),
+                    "--config",
+                    write_config(self.i),
+                ],
+                env=env,
+                stdout=log,
+                stderr=log,
+            )
 
     def kill(self):
         self.process.send_signal(signal.SIGKILL)
@@ -124,6 +128,13 @@ class Node:
 
 
 nodes = [Node(i) for i in range(args.nodes)]
+
+
+@atexit.register
+def stop_nodes():
+    for node in nodes:
+        if node.process is not None:
+            node.kill()
 
 
 class Connections:
@@ -375,13 +386,38 @@ def ready(connections, i):
     return status == 200
 
 
-def wait_ready(connections, who, seconds=40):
+def wait_ready(connections, who, seconds=90):
     end = time.time() + seconds
     while time.time() < end:
-        if all(ready(connections, i) for i in who):
+        status, view = connections.call(0, "GET", "/v1/cluster")
+        if (
+            status == 200
+            and {n["id"] for n in view["nodes"] if n["state"] == "normal"} == set(ids)
+            and view["settled"]
+            and all(ready(connections, i) for i in who)
+        ):
             return True
         time.sleep(0.05)
     return False
+
+
+def create_collection(connections):
+    settings = {
+        "dimension": 3,
+        "metric": "l2",
+        "index": "flat",
+        "columns": {"v": "int", "word": {"type": "string", "search": True}},
+        "virtual_nodes": args.virtual_nodes,
+        "replication_factor": min(args.nodes, 3),
+    }
+    end = time.time() + 40
+    while True:
+        status, answer = connections.call(0, "PUT", NAME, settings)
+        if status == 201 or connections.call(0, "GET", NAME)[0] == 200:
+            return
+        if status not in (0, 503) or time.time() >= end:
+            sys.exit(f"create: {status} {answer}; logs and data: {root}")
+        time.sleep(0.1)
 
 
 def trouble():
@@ -409,9 +445,14 @@ def trouble():
             node.signal(signal.SIGSTOP)
             count("freeze")
         elif what < 0.75:
-            # Nodes learn of it when they start again, one after the other.
-            leaving[:] = [] if leaving or args.nodes < 3 else [ids[rng.randrange(args.nodes)]]
-            count("leave" if leaving else "stay")
+            status, info = http_.call(node.i, "GET", NAME)
+            if status != 200 or info["moving"] or info.get("resizing_to") is not None:
+                continue
+            parts = rng.choice([n for n in (1, 2, 4) if n != info["virtual_nodes"]])
+            status, answer = http_.call(node.i, "PATCH", NAME, {"virtual_nodes": parts})
+            count(f"resize {status}")
+            if status not in (0, 200, 409, 503):
+                fail(f"resize answered {status} {answer}")
         elif what < 0.85 and wiped is None:
             # Losing one disk at a time is what replication is for: only while
             # every other copy is whole and there are at least two.
@@ -421,7 +462,12 @@ def trouble():
             if not all(ready(http_, n.i) for n in nodes):
                 continue
             status, info = http_.call(others[0].i, "GET", NAME)
-            if status != 200 or info["moving"] or len(info["replicas"]) < 3:
+            if (
+                status != 200
+                or info["moving"]
+                or info.get("resizing_to") is not None
+                or len(info["replicas"]) < 3
+            ):
                 continue
             node.kill()
             shutil.rmtree(node.dir)
@@ -436,21 +482,7 @@ for n in nodes:
 control = Connections(timeout=10)
 if not wait_ready(control, range(args.nodes)):
     sys.exit(f"the cluster did not start, see {root}")
-status, answer = control.call(
-    0,
-    "PUT",
-    NAME,
-    {
-        "dimension": 3,
-        "metric": "l2",
-        "index": "flat",
-        "columns": {"v": "int", "word": {"type": "string", "search": True}},
-        "virtual_nodes": args.virtual_nodes,
-        "replication_factor": min(args.nodes, 3),
-    },
-)
-if status != 201:
-    sys.exit(f"create: {status} {answer}")
+create_collection(control)
 threads = [threading.Thread(target=client, args=(i,)) for i in range(args.clients)]
 for t in threads:
     t.start()
@@ -465,13 +497,6 @@ for n in nodes:
         n.signal(signal.SIGCONT)
 if not failures and not wait_ready(control, range(args.nodes)):
     fail("not every node became ready again: " + str(control.call(0, "GET", "/v1/cluster")))
-leaving[:] = []
-for n in nodes:
-    if not failures and n.leaving:
-        n.kill()
-        n.start()
-        if not wait_ready(control, range(args.nodes)):
-            fail("not ready after the last restart")
 if not failures:
     end = time.time() + 40
     while time.time() < end:
@@ -479,7 +504,8 @@ if not failures:
         if (
             status == 200
             and not info["moving"]
-            and (args.virtual_nodes > 1 or len(info["replicas"]) == min(args.nodes, 3))
+            and info.get("resizing_to") is None
+            and (info["virtual_nodes"] > 1 or len(info["replicas"]) == min(args.nodes, 3))
         ):
             break
         time.sleep(0.1)
@@ -513,10 +539,7 @@ if not failures:
     if different:
         fail(different)
 
-for n in nodes:
-    if n.process is not None:
-        n.process.kill()
-        n.process.wait()
+stop_nodes()
 print(f"seed {args.seed}, {args.nodes} nodes:", dict(sorted(counts.items())))
 if failures:
     print(f"FAILED: {failures[0]}\nlogs and data: {root}")

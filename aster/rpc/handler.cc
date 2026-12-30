@@ -46,12 +46,17 @@ Metric ToMetric(DistanceMetric::type m) {
 Consistency ToConsistency(ConsistencyLevel::type level) {
   switch (level) {
     case ConsistencyLevel::ONE:
-    case ConsistencyLevel::LOCAL_ONE:
       return Consistency::kOne;
+    case ConsistencyLevel::LOCAL_ONE:
+      return Consistency::kLocalOne;
     case ConsistencyLevel::QUORUM:
       return Consistency::kQuorum;
     case ConsistencyLevel::ALL:
       return Consistency::kAll;
+    case ConsistencyLevel::LOCAL_QUORUM:
+      return Consistency::kLocalQuorum;
+    case ConsistencyLevel::EACH_QUORUM:
+      return Consistency::kEachQuorum;
   }
   ThrowStatus(Status::InvalidArgument("unknown consistency level"));
 }
@@ -85,6 +90,35 @@ Timestamp NowMicros() {
           .count());
 }
 
+ConsistencyLevel::type FromConsistency(Consistency level) {
+  switch (level) {
+    case Consistency::kOne:
+      return ConsistencyLevel::ONE;
+    case Consistency::kQuorum:
+      return ConsistencyLevel::QUORUM;
+    case Consistency::kAll:
+      return ConsistencyLevel::ALL;
+    case Consistency::kLocalOne:
+      return ConsistencyLevel::LOCAL_ONE;
+    case Consistency::kLocalQuorum:
+      return ConsistencyLevel::LOCAL_QUORUM;
+    case Consistency::kEachQuorum:
+      return ConsistencyLevel::EACH_QUORUM;
+  }
+  return ConsistencyLevel::QUORUM;
+}
+
+DatacenterCopies ReadDatacenters(const std::map<std::string, int32_t>& copies) {
+  DatacenterCopies result;
+  for (const auto& [datacenter, count] : copies) {
+    if (count < 1 || count > 64) {
+      ThrowStatus(Status::InvalidArgument("datacenter copies out of range"));
+    }
+    result.emplace(datacenter, static_cast<uint32_t>(count));
+  }
+  return result;
+}
+
 void Describe(const CollectionInfo& info, CollectionDescription* out) {
   const bool switched = info.resize_phase == ResizePhase::kSwitched ||
                         info.resize_phase == ResizePhase::kRetiring;
@@ -94,6 +128,19 @@ void Describe(const CollectionInfo& info, CollectionDescription* out) {
   if (switched || info.resize_phase == ResizePhase::kCopying) {
     out->__set_resizingTo(static_cast<int32_t>(info.next_nodes));
   }
+  if (info.replication.factor != 0) {
+    out->__set_replicationFactor(static_cast<int32_t>(info.replication.factor));
+  }
+  if (!info.replication.datacenters.empty()) {
+    std::map<std::string, int32_t> datacenters(
+        info.replication.datacenters.begin(),
+        info.replication.datacenters.end());
+    out->__set_datacenters(datacenters);
+  }
+  if (info.replication.write)
+    out->__set_writeConsistency(FromConsistency(*info.replication.write));
+  if (info.replication.read)
+    out->__set_readConsistency(FromConsistency(*info.replication.read));
 }
 
 }  // namespace
@@ -133,6 +180,12 @@ void AsterHandler::configureCollection(const CollectionConfig& config) {
     }
     info.replication.factor = static_cast<uint32_t>(config.replicationFactor);
   }
+  if (config.__isset.datacenters)
+    info.replication.datacenters = ReadDatacenters(config.datacenters);
+  if (config.__isset.writeConsistency)
+    info.replication.write = ToConsistency(config.writeConsistency);
+  if (config.__isset.readConsistency)
+    info.replication.read = ToConsistency(config.readConsistency);
   if (config.__isset.resourceLimits) {
     const auto& lim = config.resourceLimits;
     if (lim.__isset.maxVectors) {
@@ -190,7 +243,23 @@ void AsterHandler::updateCollection(CollectionDescription& _return,
       ThrowStatus(Status::InvalidArgument("virtualNodes must be >= 1"));
     }
     settings.virtual_nodes = static_cast<uint32_t>(changes.virtualNodes);
-  } else {
+  }
+  if (changes.__isset.datacenters)
+    settings.datacenters = ReadDatacenters(changes.datacenters);
+  if (changes.__isset.replicationFactor) {
+    if (changes.replicationFactor < 1 || changes.replicationFactor > 64) {
+      ThrowStatus(Status::InvalidArgument("replicationFactor out of range"));
+    }
+    settings.replication_factor =
+        static_cast<uint32_t>(changes.replicationFactor);
+  }
+  if (changes.__isset.writeConsistency)
+    settings.write_consistency = ToConsistency(changes.writeConsistency);
+  if (changes.__isset.readConsistency)
+    settings.read_consistency = ToConsistency(changes.readConsistency);
+  if (!settings.virtual_nodes && !settings.datacenters &&
+      !settings.replication_factor && !settings.write_consistency &&
+      !settings.read_consistency) {
     ThrowStatus(Status::InvalidArgument("no setting to change"));
   }
   const auto updated = catalog_->UpdateCollection(name, settings);

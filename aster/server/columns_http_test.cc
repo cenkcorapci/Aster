@@ -418,7 +418,8 @@ TEST_F(ColumnsHttp, ReplicationIsFixed) {
   Ok("PUT", "c", R"({"dimension":1})");
   for (const char* key :
        {R"("replication_factor":1)", R"("write_consistency":"one")",
-        R"("read_consistency":"one")", R"("columns":{})"}) {
+        R"("read_consistency":"one")", R"("datacenters":{"dc1":1})",
+        R"("columns":{})"}) {
     Refused("PATCH", "c", std::string("{") + key + "}", "is fixed");
   }
 }

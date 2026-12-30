@@ -6,6 +6,7 @@
 // docs/consistency.md, "Why collections can move while in use".
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -55,6 +56,9 @@ struct Record {
   CollectionInfo info;
   std::vector<std::string> replicas;  // nodes that have it
   std::vector<std::string> target;    // where it is being copied to, if it is
+  // Locations are part of the placement. In particular a node removed from the
+  // topology still counts in its data center until a replica move ends.
+  std::map<std::string, std::string> replica_datacenters;
   // Of the topology record only, where `stage` is the epoch: +1 whenever the
   // set of voters changes. See membership.h for the rules.
   std::vector<Member> topology;              // sorted by id

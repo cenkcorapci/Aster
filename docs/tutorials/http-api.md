@@ -68,7 +68,8 @@ fit a 32-bit float; `float16` ends at ±65,504.
 | `max_qps` | 0 | Most searches per second |
 | `storage_quota_bytes` | 0 | Largest size of the vectors (count × dimension × 4 bytes) and the stored columns |
 | `replication_factor` | the server's, normally 3 | In a cluster: how many nodes have a copy |
-| `write_consistency` | `quorum` | In a cluster: copies a write waits for, `one`, `quorum` or `all` |
+| `datacenters` | automatic | In a cluster: an object of copy counts by data center |
+| `write_consistency` | `quorum` | In a cluster: copies a write waits for, using a [consistency level](../cluster.md#settings-of-a-collection) |
 | `read_consistency` | `quorum` | In a cluster: copies a read or a search asks |
 | `virtual_nodes` | 1 | Parts, 1 to 64, that each find [their own nodes](../cluster.md#virtual-nodes); changed with `PATCH` |
 
@@ -78,7 +79,8 @@ If the collection exists, the request returns `"status":"exists"` and changes no
 
 `index`, `encoding`, `vectors`, the `ivf_` fields and the metrics after `dot` need
 1.7.0 or newer; `columns`, `ttl_seconds` and `virtual_nodes` need 1.9.0. The settings for replication
-need 1.8.0 and a [cluster](../cluster.md): a single server refuses a `replication_factor` above 1, and takes the levels without effect.
+need a [cluster](../cluster.md). A single server refuses `replication_factor` above 1
+and nonempty `datacenters`, and accepts request consistency levels without effect.
 
 ### Metrics
 
@@ -133,8 +135,11 @@ curl -s "${KEY[@]}" -X PATCH "$BASE/v1/collections/products" \
 #  "memory_budget_bytes":0,"max_qps":0,"storage_quota_bytes":0,"isolation":"shared"}
 ```
 
-Everything else is fixed when a collection is created: vectors, metric, encoding, index, columns,
-and since 1.9.0 also replication and consistency levels. To change them, create a new collection.
+In a cluster, `PATCH` also accepts `replication_factor`, `datacenters`,
+`write_consistency` and `read_consistency`. A placement change makes or removes
+copies in the background. Send an empty `datacenters` object to return to
+automatic placement. Vectors, metric, encoding, index and columns are fixed
+when a collection is created.
 
 ## Example
 

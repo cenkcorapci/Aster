@@ -72,11 +72,17 @@ curl -s -H 'X-Api-Key: secret' -X PUT http://10.0.0.1:8080/v1/collections/produc
   -d '{"dimension":384,"replication_factor":3,"write_consistency":"quorum","read_consistency":"one"}'
 ```
 
-A single request can ask for another level with `?consistency=one|quorum|all`.
+A single request can override the default with `?consistency=local_quorum` or any level below.
 
 - **`replication_factor`** is how many nodes have every document. When [nodes come or go](#change-the-nodes),
   copies are made or removed in the background, and reads and writes go on meanwhile. `GET` on the
   collection shows `"moving":true` until that is done, and in `replicas` who has a copy.
+- **`datacenters`** pins the number of copies in each data center. For example,
+  `"datacenters":{"west":3,"east":2}` sets the replication factor to 5.
+  Each data center must have enough nodes. If you also send `replication_factor`,
+  it must equal the sum. Without this setting, copies are spread across data centers
+  as evenly as possible. Within each data center, each rack gets one copy before
+  any rack gets another.
 - **`virtual_nodes`** splits the collection, see [below](#virtual-nodes).
 - **`write_consistency`** and **`read_consistency`** say how many copies must answer:
 
@@ -86,9 +92,18 @@ A single request can ask for another level with `?consistency=one|quorum|all`.
 | `quorum` | 2 | 2 | With 3 copies one may be down, with 5 two; with 2 copies none |
 | `all` | 3 | 2 | No |
 
-Until 1.8.1 the first three could be changed later. Since 1.9.0 they are fixed, because a wrong
-moment for such a change is a way to lose guarantees that nobody needs. Every request can still
-ask for another level.
+The scoped levels use the data center of the node that handles the request.
+
+| Scoped level | Copies needed |
+| --- | --- |
+| `local_one` | One in the local data center, or any copy if the collection has none there |
+| `local_quorum` | A majority in the local data center, or a global quorum if the collection has none there |
+| `each_quorum` | A majority in every data center that has copies |
+
+A cluster accepts changes to these defaults and placement through
+`PATCH /v1/collections/{name}`. Send `"datacenters":{}` to return to automatic
+placement. Changing the replica layout can take time. Reads and writes at
+scoped quorum levels use the old and new placement while copies move.
 
 ### Virtual nodes
 
@@ -131,7 +146,13 @@ while it changes, and the old parts are removed when it is done. See the quorum 
 | `one` | `one` | The fastest and least safe: a write that only one node has is lost with that node |
 
 The rule: when the copies written plus the copies read are more than the replication factor,
-reads see every acknowledged write.
+reads see every acknowledged write. For scoped levels, the sets must overlap
+in a data center. In particular, a `local_quorum` read sees writes acknowledged
+at `local_quorum` in the same data center, or at `each_quorum` or `all`.
+A remote data center sees a locally acknowledged write after it receives or
+repairs the write. A data center with a single copy cannot tolerate that copy
+losing its disk. Replica moves and resizes wait for enough copies in each data
+center to recover writes acknowledged there.
 
 Three nodes with three copies are the smallest cluster that survives a failure without losing
 a guarantee. Two nodes do not: a majority of two is two.
@@ -190,7 +211,8 @@ To remove a node, send `DELETE /v1/cluster/nodes/{id}` to a ready node. The serv
 returns HTTP 202 after agreeing to drain the node. Its state becomes `leaving`, and
 copies move away before the node disappears from the topology. Keep it running until
 that move completes. The request returns an error if too few nodes would remain for a
-collection’s replication factor.
+collection’s replication factor or the count it requires in that data center.
+To move a server to another data center, drain it and join it with a new node ID.
 
 For a node that is already lost, add `?force=true` to skip draining. This still requires
 a voter majority. Data that only the lost node held cannot be recovered.

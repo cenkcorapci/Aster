@@ -90,6 +90,7 @@ class Catalog : public CollectionStore {
   // Checks the vectors and columns. Fills in the total dimension and the
   // encodings that follow from metrics.
   static Status Check(CollectionInfo* info);
+  static Status CheckReplication(Replication* replication);
   // Letters, digits, '_' and '-', at most 128. Also accepts the longer
   // names, with '~', of parts of split collections.
   static Status ValidateName(const std::string& name);

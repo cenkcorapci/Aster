@@ -570,26 +570,34 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
       continue;
     }
 
-    // Phase 3: tell everybody. Once a majority knows, no quorum works with the
-    // old record any more. Give the rest a moment, so that later requests find
-    // it everywhere.
+    // Send the decision to all known members. Wait for a majority of voters
+    // and enough data replicas to overlap any quorum using the old placement.
+    // Other members learn asynchronously, or refresh from the voters on demand.
+    const Need fence(current.exists() ? current : next,
+                     Consistency::kEachQuorum);
+    const Judge learned_enough = [&](const std::vector<Answer>& got) {
+      size_t voters_learned = 0;
+      std::vector<std::string> learners;
+      for (const Answer& answer : got) {
+        if (!answer.reply.ok()) continue;
+        voters_learned += Contains(voters, answer.node);
+        learners.push_back(answer.node);
+      }
+      return voters_learned >= majority &&
+             (next.is_topology() ||
+              fence.Intersects(learners, /*include_target=*/true));
+    };
     std::vector<std::string> nodes = MemberIds(*topology);
     for (const Member& member : next.topology) {
       if (!Contains(nodes, member.id)) nodes.push_back(member.id);
     }
-    std::vector<Answer> learned =
+    const auto learned =
         AskAll(kLearn, Encoded(next), nodes, nodes.size(),
                std::min(deadline, Clock::now() + std::chrono::seconds(5)),
-               [&](const std::vector<Answer>& got) {
-                 return got.size() == nodes.size();
-               });
+               learned_enough);
     if (auto st = Learn(next); !st.ok()) return st;
     if (!refused.ok()) return refused;
-    if (next.is_topology()) return Known(name);
-    if (static_cast<size_t>(
-            std::count_if(learned.begin(), learned.end(), [](const Answer& a) {
-              return a.reply.ok();
-            })) < Quorum(nodes.size())) {
+    if (!next.is_topology() && !learned_enough(learned)) {
       return Status::Unavailable("the change takes effect with a delay");
     }
     return Known(name);
@@ -602,15 +610,15 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
 // ---------------------------------------------------------------------------
 
 Result<std::vector<std::string>> ClusterCatalog::Place(
-    const std::string& name, uint32_t factor,
-    const std::vector<std::string>* keep) const {
-  const RecordPtr topology = Topology();
+    const Record& topology, const std::string& name, uint32_t factor,
+    const std::vector<std::string>* keep,
+    const DatacenterCopies& requested) const {
   std::vector<PlaceNode> nodes;
-  for (const Member& member : topology->topology) {
+  for (const Member& member : topology.topology) {
     if (member.state == MemberState::kLeaving) continue;
     nodes.push_back({member.id, member.datacenter, member.rack, Up(member.id)});
   }
-  return PlaceCopies(name, factor, nodes, keep);
+  return PlaceCopies(name, factor, nodes, keep, requested);
 }
 
 uint32_t ClusterCatalog::Places() const {
@@ -630,7 +638,9 @@ Status ClusterCatalog::Rearrange(Record* record) const {
   // As many as it should have, or as there are places for now.
   const uint32_t factor =
       std::min<uint32_t>(record->info.replication.factor, Places());
-  auto nodes = Place(record->name, factor, nullptr);
+  const auto& datacenters = record->info.replication.datacenters;
+  const RecordPtr topology = Topology();
+  auto nodes = Place(*topology, record->name, factor, nullptr, datacenters);
   if (!nodes.ok()) return nodes.status();
   const bool all_up =
       std::all_of(nodes.value().begin(), nodes.value().end(),
@@ -639,19 +649,22 @@ Status ClusterCatalog::Rearrange(Record* record) const {
     // Where it belongs is not possible now. What it has will do if it is as
     // many as it should be, even if some of them are down: they may be back
     // soon.
-    const RecordPtr topology = Topology();
     const bool fits =
         now.size() == nodes.value().size() &&
         std::all_of(now.begin(), now.end(), [&](const std::string& node) {
           const Member* const member = FindMember(*topology, node);
           return member != nullptr && member->state != MemberState::kLeaving;
         });
-    if (fits) return Status::Ok();
-    nodes = Place(record->name, factor, &now);
+    if (fits && datacenters.empty()) return Status::Ok();
+    nodes = Place(*topology, record->name, factor, &now, datacenters);
     if (!nodes.ok()) return nodes.status();
   }
   if (nodes.value() == record->replicas) return Status::Ok();
   record->target = std::move(nodes).value();
+  for (const std::string& node : record->target) {
+    record->replica_datacenters.try_emplace(
+        node, FindMember(*topology, node)->datacenter);
+  }
   ++record->stage;
   return Status::Ok();
 }
@@ -712,7 +725,9 @@ Status ClusterCatalog::Create(const CollectionInfo& requested,
                                       : replication.factor;
           // Keeps nothing, but prefers nodes that are up.
           const std::vector<std::string> none;
-          const auto nodes = Place(info.name, copies, &none);
+          const RecordPtr topology = Topology();
+          const auto nodes = Place(*topology, info.name, copies, &none,
+                                   replication.datacenters);
           if (!nodes.ok()) return nodes.status();
           Record next;
           // Tells it apart from an earlier collection of the same name, whose
@@ -721,6 +736,10 @@ Status ClusterCatalog::Create(const CollectionInfo& requested,
           next.stage = 1;
           next.info = info;
           next.replicas = nodes.value();
+          for (const std::string& node : next.replicas) {
+            next.replica_datacenters.emplace(
+                node, FindMember(*topology, node)->datacenter);
+          }
           return next;
         });
     return made.ok() ? Status::Ok() : made.status();
@@ -771,7 +790,18 @@ Result<CollectionInfo> ClusterCatalog::UpdateCollection(
         }
         Record next = current;
         changes.ApplyTo(&next.info);
-        if (changes.replication_factor) {
+        if (changes.replication_factor || changes.datacenters) {
+          if (auto st = Catalog::CheckReplication(&next.info.replication);
+              !st.ok()) {
+            return st;
+          }
+          if (changes.datacenters &&
+              !next.info.replication.datacenters.empty()) {
+            const auto admitted =
+                Place(*Topology(), name, next.info.replication.factor, nullptr,
+                      next.info.replication.datacenters);
+            if (!admitted.ok()) return admitted.status();
+          }
           if (auto st = Rearrange(&next); !st.ok()) return st;
         }
         return next;

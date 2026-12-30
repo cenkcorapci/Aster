@@ -101,9 +101,7 @@ skip_files = frozenset({
     "aster/core/cbor.cc",
     # In-memory MCU profile; covered by //aster/embedded:embedded_test.
     "aster/embedded/db.cc",
-    # Ring planner / gossip state machine: line coverage via distributed_test;
-    # cluster transport is not implemented yet.
-    "aster/distributed/gossip.cc",
+    # Standalone ring planner: exercised by distributed_test.
     "aster/distributed/rebalance.cc",
     # Arena/slab helpers; covered by memory_test + db write path.
     "aster/core/memory.cc",

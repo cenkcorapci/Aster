@@ -1446,6 +1446,153 @@ TEST(ApiHandler, ASingleServerSaysThatItIsNoCluster) {
       400);
   EXPECT_EQ(call("GET", "/v1/collections/c").body.find("replicas"),
             std::string::npos);
+  EXPECT_EQ(call("DELETE", "/v1/cluster/nodes/n1").status, 404);
+  EXPECT_EQ(call("PATCH", "/v1/collections/c", R"({"datacenters":{"east":0}})")
+                .status,
+            400);
+  EXPECT_EQ(call("PATCH", "/v1/collections/c", R"({"datacenters":{"east":65}})")
+                .status,
+            400);
+}
+
+TEST(Catalog, LayoutAndPartsFollowTheHead) {
+  Catalog::Options opt;
+  opt.data_dir = TempDir("aster_catalog_layout");
+  opt.wal_sync = SyncPolicy::kNever;
+  auto opened = Catalog::Open(opt);
+  ASSERT_TRUE(opened.ok());
+  std::unique_ptr<Catalog> catalog = std::move(opened).value();
+  CollectionInfo info;
+  info.name = "c";
+  info.dimension = 2;
+  info.metric = Metric::kL2;
+  ASSERT_TRUE(catalog->CreateCollection(info).ok());
+
+  const std::string line = Catalog::ToLine(catalog->Describe("c").value());
+  const auto parsed = Catalog::FromLine(line);
+  ASSERT_TRUE(parsed.ok()) << parsed.status().message();
+  EXPECT_EQ(parsed.value().layout, 1u);
+  EXPECT_TRUE(catalog->Read("c", "missing", std::nullopt, 1).ok());
+
+  CollectionInfo datacenters = info;
+  datacenters.name = "d";
+  datacenters.replication.datacenters = {{"east", 1}};
+  EXPECT_EQ(catalog->CreateCollection(datacenters).code(),
+            StatusCode::kInvalidArgument);
+
+  CollectionInfo part = info;
+  part.name = "c~ep~0";
+  part.epoch = "ep";
+  part.layout = 9;
+  EXPECT_EQ(catalog->CreatePart("c", part).code(), StatusCode::kAborted);
+  EXPECT_EQ(catalog->CreatePart("missing", part).code(), StatusCode::kAborted);
+
+  CollectionChanges fence;
+  fence.expected_layout = 99;
+  fence.ttl_seconds = 1;
+  EXPECT_EQ(catalog->UpdateCollection("c", fence).status().code(),
+            StatusCode::kAborted);
+
+  fence = {};
+  fence.layout = 2;
+  ASSERT_TRUE(catalog->UpdateCollection("c", fence).ok());
+  std::string catalog_line = Catalog::ToLine(catalog->Describe("c").value());
+  if (!catalog_line.empty() && catalog_line.back() == '\n') {
+    catalog_line.pop_back();
+  }
+  const auto layout_at = catalog_line.find("\t+layout=");
+  ASSERT_NE(layout_at, std::string::npos);
+  const std::string prefix = catalog_line.substr(0, layout_at);
+  EXPECT_FALSE(Catalog::FromLine(prefix + "\t+layout=0:0:0:").ok());
+  EXPECT_FALSE(Catalog::FromLine(prefix + "\t+layout=1:9:0:").ok());
+  EXPECT_FALSE(Catalog::FromLine(prefix + "\t+layout=1:0").ok());
+  EXPECT_FALSE(Catalog::FromLine(prefix + "\t+layout=1:0:0:bad name").ok());
+  EXPECT_TRUE(Catalog::FromLine(prefix + "\t+layout=2:0:0:").ok());
+  EXPECT_EQ(catalog->Read("c", "x", std::nullopt, 1).status().code(),
+            StatusCode::kAborted);
+  EXPECT_EQ(
+      catalog
+          ->Export("c", 0, 1, 3, [](std::vector<Row>) { return Status::Ok(); })
+          .code(),
+      StatusCode::kAborted);
+  EXPECT_EQ(
+      catalog
+          ->Export("c", 1, 1, 2, [](std::vector<Row>) { return Status::Ok(); })
+          .code(),
+      StatusCode::kInvalidArgument);
+
+  const std::string big(3 << 20, 'm');
+  std::vector<Row> rows;
+  for (int i = 0; i < 3; ++i) {
+    Row row;
+    row.id = "r" + std::to_string(i);
+    row.vector = {1, 0};
+    row.metadata = big;
+    row.timestamp = i + 1;
+    rows.push_back(std::move(row));
+  }
+  ASSERT_TRUE(catalog->Write("c", std::move(rows), {}).ok());
+  int batches = 0;
+  const Status exported = catalog->Export("c", 0, 1, 2, [&](std::vector<Row>) {
+    ++batches;
+    if (batches == 1) {
+      CollectionChanges bump;
+      bump.layout = 3;
+      EXPECT_TRUE(catalog->UpdateCollection("c", bump).ok());
+    }
+    return Status::Ok();
+  });
+  EXPECT_GE(batches, 1);
+  EXPECT_EQ(exported.code(), StatusCode::kAborted);
+}
+
+TEST(Catalog, ExportBatchesRowsOfTheCurrentLayout) {
+  Catalog::Options opt;
+  opt.data_dir = TempDir("aster_catalog_export_batch");
+  opt.wal_sync = SyncPolicy::kNever;
+  auto opened = Catalog::Open(opt);
+  ASSERT_TRUE(opened.ok());
+  std::unique_ptr<Catalog> catalog = std::move(opened).value();
+  CollectionInfo info;
+  info.name = "c";
+  info.dimension = 2;
+  info.metric = Metric::kL2;
+  ASSERT_TRUE(catalog->CreateCollection(info).ok());
+  CollectionChanges fence;
+  fence.layout = 2;
+  ASSERT_TRUE(catalog->UpdateCollection("c", fence).ok());
+
+  const std::string big(3 << 20, 'm');
+  std::vector<Row> rows;
+  for (int i = 0; i < 3; ++i) {
+    Row row;
+    row.id = "r" + std::to_string(i);
+    row.vector = {1, 0};
+    row.metadata = big;
+    row.timestamp = i + 1;
+    rows.push_back(std::move(row));
+  }
+  ASSERT_TRUE(catalog->Write("c", std::move(rows), {}).ok());
+  int batches = 0;
+  size_t exported_rows = 0;
+  ASSERT_TRUE(catalog
+                  ->Export("c", 0, 1, 2,
+                           [&](std::vector<Row> got) {
+                             ++batches;
+                             exported_rows += got.size();
+                             return Status::Ok();
+                           })
+                  .ok());
+  EXPECT_GE(batches, 2);
+  EXPECT_EQ(exported_rows, 3u);
+
+  catalog.reset();
+  {
+    std::ofstream out(opt.data_dir + "/CATALOG", std::ios::app);
+    out << "bad line\n";
+  }
+  const auto corrupt = Catalog::Open(opt);
+  EXPECT_FALSE(corrupt.ok());
 }
 
 // Every number a client may set: the ends of its range are taken, what is

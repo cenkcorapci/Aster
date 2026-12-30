@@ -9,7 +9,8 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 - Nodes discover each other through gossip. Configure each node's advertised address and seed
   addresses, and use the cluster API to drain and remove nodes. A small set of voters agrees on
   membership and collection changes.
-- Nodes record a rack and a data center, and copies are placed across them.
+- Replicas can span racks and data centers. Collections can specify the replica count per data
+  center and use `local_one`, `local_quorum`, or `each_quorum` consistency.
 - Change a collection's virtual-node count online. The server copies rows and tombstones in the
   background, tracks progress in `resizing_to`, and keeps quorum operations available while both
   layouts have enough ready replicas.

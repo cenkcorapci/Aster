@@ -43,6 +43,8 @@ enum ConsistencyLevel {
   LOCAL_ONE = 1,
   QUORUM = 2,
   ALL = 3,
+  LOCAL_QUORUM = 4,
+  EACH_QUORUM = 5,
 }
 
 // Collection storage cache mode (docs/design.md). Safe online switch.
@@ -87,6 +89,9 @@ struct CollectionConfig {
   5: optional StorageMode storageMode = StorageMode.HOT,
   // Optional per-collection resource limits + isolation.
   6: optional ResourceLimits resourceLimits,
+  7: optional map<string, i32> datacenters,
+  8: optional ConsistencyLevel writeConsistency,
+  9: optional ConsistencyLevel readConsistency,
 }
 
 // Settings that can change while a collection is in use. Absent fields stay
@@ -94,6 +99,10 @@ struct CollectionConfig {
 struct CollectionUpdate {
   // 1 to 64. The change goes on after the call returns (docs/cluster.md).
   1: optional i32 virtualNodes,
+  2: optional map<string, i32> datacenters,
+  3: optional i32 replicationFactor,
+  4: optional ConsistencyLevel writeConsistency,
+  5: optional ConsistencyLevel readConsistency,
 }
 
 struct CollectionDescription {
@@ -102,6 +111,10 @@ struct CollectionDescription {
   2: required i32 virtualNodes,
   // Set while the number changes: what it changes to.
   3: optional i32 resizingTo,
+  4: optional map<string, i32> datacenters,
+  5: optional i32 replicationFactor,
+  6: optional ConsistencyLevel writeConsistency,
+  7: optional ConsistencyLevel readConsistency,
 }
 
 struct Document {

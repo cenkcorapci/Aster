@@ -70,6 +70,64 @@ bool Whole(const Reply& reply) {
 
 }  // namespace
 
+ClusterCatalog::Need::Need(const Record& record, Consistency level,
+                           std::string_view local)
+    : old_(record.replicas), next_(record.next()), level_(level) {
+  if (level != Consistency::kLocalOne && level != Consistency::kLocalQuorum &&
+      level != Consistency::kEachQuorum)
+    return;
+  const auto group = [&](const std::vector<std::string>& nodes) {
+    std::map<std::string_view, std::vector<std::string>> by_dc;
+    for (const std::string& node : nodes) {
+      by_dc[record.replica_datacenters.at(node)].push_back(node);
+    }
+    return by_dc;
+  };
+  if (level_ == Consistency::kEachQuorum) {
+    for (auto& [_, nodes] : group(old_))
+      old_datacenters_.push_back(std::move(nodes));
+    for (auto& [_, nodes] : group(next_))
+      next_datacenters_.push_back(std::move(nodes));
+  } else {
+    const auto select = [&](std::vector<std::string>* nodes) {
+      auto by_dc = group(*nodes);
+      const auto it = by_dc.find(local);
+      if (it != by_dc.end()) *nodes = std::move(it->second);
+    };
+    select(&old_);
+    select(&next_);
+  }
+}
+
+ClusterCatalog::Need ClusterCatalog::Required(const Record& record,
+                                              Consistency level) const {
+  return Need(record, level, options_.datacenter);
+}
+
+bool ClusterCatalog::Need::Uses(const std::string& node) const {
+  return Contains(old_, node) || Contains(next_, node);
+}
+
+bool ClusterCatalog::Need::One() const {
+  return level_ == Consistency::kOne || level_ == Consistency::kLocalOne;
+}
+
+bool ClusterCatalog::Need::TakesOneFrom(const std::string& node) const {
+  return Contains(old_, node);
+}
+
+bool ClusterCatalog::Need::Intersects(const std::vector<std::string>& sources,
+                                      bool include_target) const {
+  const auto covers = [&](const auto& nodes, const Groups& datacenters) {
+    return CountOf(nodes, sources) >= Quota(nodes.size()) &&
+           std::ranges::all_of(datacenters, [&](const auto& dc) {
+             return CountOf(dc, sources) >= Quota(dc.size());
+           });
+  };
+  return covers(old_, old_datacenters_) &&
+         (!include_target || covers(next_, next_datacenters_));
+}
+
 bool ClusterCatalog::Need::Met(const std::vector<std::string>& whole,
                                const std::vector<std::string>& any) const {
   // During a move, a majority of the old copies and of the new ones must take
@@ -79,9 +137,21 @@ bool ClusterCatalog::Need::Met(const std::vector<std::string>& whole,
   switch (level_) {
     case Consistency::kOne:
       return old_whole >= 1;
+    case Consistency::kLocalOne:
+      return old_whole >= 1 && CountOf(next_, any) >= 1;
     case Consistency::kQuorum:
+    case Consistency::kLocalQuorum:
       return old_whole >= Quorum(old_.size()) &&
              CountOf(next_, any) >= Quorum(next_.size());
+    case Consistency::kEachQuorum: {
+      const auto met = [](const Groups& groups, const auto& answers) {
+        return std::ranges::all_of(groups, [&](const auto& dc) {
+          return CountOf(dc, answers) >= Quorum(dc.size());
+        });
+      };
+      return !old_datacenters_.empty() && met(old_datacenters_, whole) &&
+             met(next_datacenters_, any);
+    }
     case Consistency::kAll:
       return old_whole == old_.size() && CountOf(next_, any) == next_.size();
   }
@@ -90,6 +160,39 @@ bool ClusterCatalog::Need::Met(const std::vector<std::string>& whole,
 
 Clock::time_point ClusterCatalog::Deadline() const {
   return Clock::now() + std::chrono::milliseconds(options_.request_timeout_ms);
+}
+
+void ClusterCatalog::MarkSilentSlow(const std::vector<std::string>& nodes,
+                                    size_t sent,
+                                    const std::vector<Answer>& answers) const {
+  for (size_t i = 0; i < sent; ++i) {
+    if (std::none_of(answers.begin(), answers.end(),
+                     [&](const Answer& a) { return a.node == nodes[i]; })) {
+      if (const auto peer = FindPeer(nodes[i])) peer->set_slow();
+    }
+  }
+}
+
+void ClusterCatalog::MarkMissingStatesSlow(
+    const std::vector<std::string>& nodes,
+    const std::vector<Answer>& states) const {
+  for (const std::string& node : nodes) {
+    const auto peer = FindPeer(node);
+    if (peer != nullptr &&
+        std::none_of(states.begin(), states.end(),
+                     [&](const Answer& a) { return a.node == node; })) {
+      peer->set_slow();
+    }
+  }
+}
+
+Status ClusterCatalog::RepairFailed(const std::string& node,
+                                    const Status& status) const {
+  if (const auto peer = FindPeer(node);
+      peer != nullptr && status.code() == StatusCode::kUnavailable) {
+    peer->set_slow();
+  }
+  return status;
 }
 
 Reply ClusterCatalog::Ask(const std::string& node, uint8_t op,
@@ -164,13 +267,7 @@ std::vector<ClusterCatalog::Answer> ClusterCatalog::AskAll(
                       Clock::now() >= patience)) {
       failures = gathered->failures;
       if (Clock::now() >= patience) {
-        for (size_t i = 0; i < sent; ++i) {
-          if (std::none_of(
-                  gathered->answers.begin(), gathered->answers.end(),
-                  [&](const Answer& a) { return a.node == nodes[i]; })) {
-            if (const auto peer = FindPeer(nodes[i])) peer->set_slow();
-          }
-        }
+        MarkSilentSlow(nodes, sent, gathered->answers);
       }
       lock.unlock();
       send_until(sent + 1);
@@ -194,6 +291,7 @@ std::pair<std::vector<std::string>, size_t> ClusterCatalog::ReadOrder(
   // down.
   struct Candidate {
     int rank;
+    int distance;
     uint64_t order;
     std::string node;
   };
@@ -205,7 +303,9 @@ std::pair<std::vector<std::string>, size_t> ClusterCatalog::ReadOrder(
     }
   }
   std::vector<Candidate> candidates;
+  const RecordPtr topology = Topology();
   for (const std::string& node : record.Members()) {
+    if (!need.Uses(node)) continue;
     int rank = 1;
     if (node == self_) {
       rank = complete ? 0 : 3;
@@ -217,12 +317,18 @@ std::pair<std::vector<std::string>, size_t> ClusterCatalog::ReadOrder(
     } else if (!Contains(record.replicas, node)) {
       rank = 2;
     }
-    // Spreads the load over the others.
-    candidates.push_back({rank, RandomBits(), node});
+    const Member* member = FindMember(*topology, node);
+    const int distance =
+        member == nullptr || member->datacenter != options_.datacenter ? 2
+        : member->rack == options_.rack                                ? 0
+                                                                       : 1;
+    // Spreads the load over replicas at the same distance.
+    candidates.push_back({rank, distance, RandomBits(), node});
   }
   std::sort(candidates.begin(), candidates.end(),
             [](const Candidate& a, const Candidate& b) {
-              return a.rank != b.rank ? a.rank < b.rank : a.order < b.order;
+              return std::tie(a.rank, a.distance, a.order) <
+                     std::tie(b.rank, b.distance, b.order);
             });
   std::vector<std::string> nodes;
   size_t initial = 0;
@@ -325,7 +431,7 @@ Status ClusterCatalog::WriteRows(const std::string& name, std::vector<Row> rows,
     if (!record->info.configured()) {
       return Status::Unavailable("collection not configured");
     }
-    const Need need(
+    const Need need = Required(
         *record,
         options.consistency.value_or(
             record->info.replication.write.value_or(Consistency::kQuorum)));
@@ -466,11 +572,7 @@ Status ClusterCatalog::Repair(
                                         std::chrono::milliseconds(rows));
   };
   const auto failed = [&](const std::string& node, const Status& status) {
-    if (const auto peer = FindPeer(node);
-        peer != nullptr && status.code() == StatusCode::kUnavailable) {
-      peer->set_slow();
-    }
-    return status;
+    return RepairFailed(node, status);
   };
   // Gets every row once from a node that has it, then gives each node what it
   // lacks.
@@ -527,7 +629,7 @@ Result<Row> ClusterCatalog::ReadRow(const std::string& name, const RowId& id,
     }
     const Consistency level = consistency.value_or(
         record->info.replication.read.value_or(Consistency::kQuorum));
-    const Need need(*record, level);
+    const Need need = Required(*record, level);
     const auto met = [&](const std::vector<Answer>& answers) {
       std::vector<std::string> whole, any;
       for (const Answer& answer : answers) {
@@ -553,7 +655,8 @@ Result<Row> ClusterCatalog::ReadRow(const std::string& name, const RowId& id,
     std::vector<std::pair<std::string, RowStamp>> had;
     for (const Answer& answer : answers) {
       if (!answer.reply.ok() ||
-          (level == Consistency::kOne && !Whole(answer.reply))) {
+          (need.One() &&
+           (!Whole(answer.reply) || !need.TakesOneFrom(answer.node)))) {
         continue;
       }
       Reader in(answer.reply.body);
@@ -571,7 +674,7 @@ Result<Row> ClusterCatalog::ReadRow(const std::string& name, const RowId& id,
         holder = answer.node;
       }
     }
-    if (level == Consistency::kOne || holder.empty()) return newest;
+    if (need.One() || holder.empty()) return newest;
     // Whoever reads after this must not get an older version, so a quorum has
     // to have this one before anybody hears of it.
     Behind behind;
@@ -674,14 +777,7 @@ Result<bool> ClusterCatalog::MergeHits(const KnownRecord& record,
     if (!in.Done()) return Status::Internal("malformed answer");
   }
   if (states.size() != nodes.size()) {
-    for (const std::string& node : nodes) {
-      const auto peer = FindPeer(node);
-      if (peer != nullptr &&
-          std::none_of(states.begin(), states.end(),
-                       [&](const Answer& a) { return a.node == node; })) {
-        peer->set_slow();
-      }
-    }
+    MarkMissingStatesSlow(nodes, states);
     return Failure(states);
   }
 
@@ -773,7 +869,7 @@ Result<std::vector<SearchHit>> ClusterCatalog::Find(
     }
     const Consistency level = consistency.value_or(
         record->info.replication.read.value_or(Consistency::kQuorum));
-    const Need need(*record, level);
+    const Need need = Required(*record, level);
     const auto met = [&](const std::vector<Answer>& answers) {
       std::vector<std::string> whole, any;
       for (const Answer& answer : answers) {
@@ -796,8 +892,10 @@ Result<std::vector<SearchHit>> ClusterCatalog::Find(
     if (LearnFrom(answers)) continue;
     if (!met(answers)) return Failure(answers);
     // One complete copy decides alone; there is nothing to compare.
-    if (level == Consistency::kOne) {
-      std::erase_if(answers, [](const Answer& a) { return !Whole(a.reply); });
+    if (need.One()) {
+      std::erase_if(answers, [&](const Answer& a) {
+        return !Whole(a.reply) || !need.TakesOneFrom(a.node);
+      });
       answers.resize(1);
     }
     std::vector<SearchHit> hits;
@@ -891,7 +989,7 @@ Status ClusterCatalog::ConfirmLayout(const std::string& collection,
       if (auto st = Refresh(); !st.ok()) return st;
       continue;
     }
-    const Need need(*record, Consistency::kQuorum);
+    const Need need = Required(*record, Consistency::kEachQuorum);
     const auto enough = [&](const std::vector<Answer>& answers) {
       std::vector<std::string> confirmed;
       for (const Answer& answer : answers) {
@@ -974,8 +1072,9 @@ Status ClusterCatalog::Export(const std::string& collection, uint32_t piece,
       }
       if (!in.Done()) return Status::Internal("malformed answer");
     }
-    // Every write that a quorum acknowledged is on one of so many.
-    if (CountOf(record->replicas, whole) < Quota(record->replicas.size())) {
+    // Intersect both global and per-data-center quorums so copying retains
+    // writes acknowledged at either level.
+    if (!Required(*record, Consistency::kEachQuorum).Intersects(whole)) {
       return Failure(answers);
     }
     std::map<std::string, std::vector<RowId>> wanted;  // holder -> ids

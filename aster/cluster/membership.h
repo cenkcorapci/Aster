@@ -132,6 +132,7 @@ struct PlaceNode {
 // then nodes that are up; without, `up` does not count.
 Result<std::vector<std::string>> PlaceCopies(
     const std::string& name, uint32_t factor,
-    const std::vector<PlaceNode>& nodes, const std::vector<std::string>* keep);
+    const std::vector<PlaceNode>& nodes, const std::vector<std::string>* keep,
+    const DatacenterCopies& requested = {});
 
 }  // namespace aster::cluster

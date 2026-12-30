@@ -152,6 +152,11 @@ Status ClusterCatalog::Start(Catalog::Options local) {
   local_ = std::move(opened).value();
   if (auto st = Load(); !st.ok()) return st;
   topology_ = GetEntry(kTopologyName);
+  if (const auto* member = FindMember(*topology_->known, self_);
+      member != nullptr && member->datacenter != options_.datacenter) {
+    return Status::InvalidArgument("this node belongs to data center " +
+                                   member->datacenter);
+  }
   // From its first start, the directory belongs to this node.
   if (auto st = Save(); !st.ok()) return st;
   {
@@ -330,15 +335,17 @@ bool ClusterCatalog::MaintainCollection(const EntryPtr& entry) {
         waiting = true;
       }
     }
-    const size_t quota = Quota(record->replicas.size());
+    const Need need(*record, Consistency::kEachQuorum);
+    std::vector<std::string> sources(pulled.begin(), pulled.end());
+    const bool covered = need.Intersects(sources);
     {
       std::lock_guard lock(mu_);
       if (!same_stage()) return true;
       entry->pulled = pulled;
-      const size_t own = entry->copy.complete ? 1 : 0;
-      if (waiting || pulled.size() + own < quota) return false;
+      if (entry->copy.complete) sources.push_back(self_);
+      if (waiting || !need.Intersects(sources)) return false;
       if (record->moving()) entry->copy.ready = true;
-      if (Contains(record->replicas, self_) && pulled.size() >= quota) {
+      if (Contains(record->replicas, self_) && covered) {
         entry->copy.complete = true;
       }
     }
@@ -370,6 +377,10 @@ bool ClusterCatalog::MaintainCollection(const EntryPtr& entry) {
                        Record next = current;
                        if (!give_up) next.replicas = std::move(next.target);
                        next.target.clear();
+                       std::erase_if(
+                           next.replica_datacenters, [&](const auto& copy) {
+                             return !Contains(next.replicas, copy.first);
+                           });
                        ++next.stage;
                        return next;
                      })

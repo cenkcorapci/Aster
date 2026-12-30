@@ -320,7 +320,8 @@ Result<CollectionInfo> PartitionedStore::UpdateCollection(
              settings.max_qps || settings.storage_quota_bytes ||
              settings.isolation || settings.ivf_probes ||
              settings.ttl_seconds || settings.replication_factor ||
-             settings.write_consistency || settings.read_consistency;
+             settings.datacenters || settings.write_consistency ||
+             settings.read_consistency;
 #if ASTER_ENABLE_HNSW
   any = any || settings.hnsw_ef_search_default;
 #endif
@@ -935,7 +936,7 @@ Status PartitionedStore::Copy(const std::string& name, const Layout& from,
   WriteOptions raw;
   raw.raw = true;
   raw.layout = generation;
-  raw.consistency = Consistency::kQuorum;
+  raw.consistency = Consistency::kEachQuorum;
   const RowSink sink = [&](std::vector<Row> rows) {
     if (stopping_) return Status::Cancelled("shutting down");
     std::vector<std::vector<Row>> by_part(to.nodes);
@@ -978,7 +979,7 @@ Status PartitionedStore::EmptyHead(const std::string& name,
   WriteOptions raw;
   raw.raw = true;
   raw.layout = generation;
-  raw.consistency = Consistency::kQuorum;
+  raw.consistency = Consistency::kEachQuorum;
   const RowSink sink = [&](std::vector<Row> rows) {
     if (stopping_) return Status::Cancelled("shutting down");
     std::vector<Row> deletes;

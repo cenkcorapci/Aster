@@ -141,6 +141,8 @@ class Shared : public CollectionStore {
 
  private:
   Status Before(const std::string& op, const std::string& collection) const {
+    // Parts of a layout are written side by side, so the hook must not race.
+    std::lock_guard lock(hook_mu_);
     return hook_ ? hook_(op, collection) : Status::Ok();
   }
 
@@ -148,6 +150,7 @@ class Shared : public CollectionStore {
   const bool keep_shapes_;
   const Hook hook_;
   mutable std::mutex mu_;
+  mutable std::mutex hook_mu_;
   mutable std::map<std::string, std::shared_ptr<const CollectionShape>> shapes_;
 };
 
@@ -1106,6 +1109,31 @@ TEST_F(ResizeTest, HttpApi) {
       has(served.Handle(request), R"("virtual_nodes":1,"max_vectors")"));
   EXPECT_TRUE(has(call("POST", "c/search", R"({"vector":[7],"top_k":1})"),
                   R"("id":"7")"));
+}
+
+TEST_F(ResizeTest, GivesUpAfterRepeatedAborts) {
+  auto store = Store(false, [](const std::string& op, const std::string&) {
+    return op == "write" ? Status::Aborted("busy") : Status::Ok();
+  });
+  ASSERT_TRUE(catalog_->CreateCollection(Info("c", 1)).ok());
+  Row row = MakeRow("r1");
+  EXPECT_EQ(store->Write("c", {row}, {}).code(), StatusCode::kUnavailable);
+
+  int updates = 0;
+  auto changing = Store(false, [&](const std::string& op, const std::string&) {
+    if (op != "update") return Status::Ok();
+    return ++updates == 1 ? Status::Ok() : Status::Aborted("busy");
+  });
+  CollectionChanges both;
+  both.ttl_seconds = 30;
+  both.virtual_nodes = 2;
+  EXPECT_EQ(changing->UpdateCollection("c", both).status().code(),
+            StatusCode::kAborted);
+
+  auto blocked = Store(false, [](const std::string& op, const std::string&) {
+    return op == "update" ? Status::Aborted("busy") : Status::Ok();
+  });
+  EXPECT_EQ(Resize(*blocked, 2).code(), StatusCode::kAborted);
 }
 
 }  // namespace
