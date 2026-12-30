@@ -1369,6 +1369,70 @@ TEST_F(ClusterTest, MalformedGossipAndNonMembersAreRefused) {
       << state.status.message();
 }
 
+TEST_F(ClusterTest, StrangersCannotPushRecords) {
+  StartAll(3);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
+  const NodeAddress node = ParseAddress(addresses_[0]).value();
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  Peer stranger({"n4", "n1", node.host, node.port, "secret"});
+
+  Record collection;
+  collection.name = "c";
+  collection.seq = 99;
+  collection.incarnation = 1;
+  collection.stage = 1;
+  collection.replicas = {"n1"};
+  collection.replica_datacenters.emplace("n1", "dc1");
+  collection.info = Plain("c", 1);
+  Writer drop;
+  Encode(collection, &drop);
+  EXPECT_EQ(stranger.Call(5, drop.str(), deadline, true).status.code(),
+            StatusCode::kUnavailable);
+  EXPECT_TRUE(At(0).Describe("c").ok());
+
+  Record topology = FirstTopology({"n4", "dc1", "rack1"}, 1);
+  topology.seq = 99;
+  Writer steal;
+  Encode(topology, &steal);
+  EXPECT_FALSE(stranger.Call(5, steal.str(), deadline, true).status.ok());
+  EXPECT_EQ(SeenBy(At(0)).size(), 3u);
+
+  Record illegal = FirstTopology({"n1", "dc1", "rack1"}, 1);
+  // A member may catch up, but the next seq has to be a legal step.
+  const uint64_t seq = [&] {
+    Writer payload;
+    payload.U64(0);
+    payload.Bool(false);
+    Peer peer({"n2", "n1", node.host, node.port, "secret"});
+    const Reply records = peer.Call(2, payload.str(), deadline, true);
+    Reader in(records.body);
+    (void)in.Bool();
+    (void)in.U64();
+    const uint32_t n = in.U32();
+    for (uint32_t i = 0; i < n; ++i) {
+      auto known = DecodeRecord(&in);
+      for (int vote = 0; vote < 2; ++vote) {
+        (void)in.U64();
+        (void)in.String();
+      }
+      if (in.Bool()) (void)DecodeRecord(&in);
+      if (known.ok() && known.value().is_topology()) return known.value().seq;
+    }
+    return uint64_t{0};
+  }();
+  ASSERT_GT(seq, 0u);
+  illegal.seq = seq + 1;
+  illegal.stage = 1;
+  illegal.settled = true;
+  illegal.topology = {{"n1", "dc1", "rack1", MemberState::kNormal, true}};
+  Writer step;
+  Encode(illegal, &step);
+  Peer member({"n2", "n1", node.host, node.port, "secret"});
+  EXPECT_EQ(member.Call(5, step.str(), deadline, true).status.code(),
+            StatusCode::kInvalidArgument);
+  EXPECT_EQ(SeenBy(At(0)).size(), 3u);
+}
+
 TEST(ClusterTransport, DownNoAnswerAndOverload) {
   std::mutex mu;
   std::condition_variable cv;

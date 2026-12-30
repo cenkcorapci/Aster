@@ -312,6 +312,8 @@ class ClusterCatalog : public CollectionStore {
   void LearnAll(std::string_view records) const;
   // Takes note of a chosen record and makes the copy here follow it.
   Status Learn(const Record& record, bool sync_topology = false) const;
+  // Whether `from` may push `record` with kLearn.
+  Status AllowPushedLearn(const Record& record, const std::string& from) const;
   Status Apply(Entry& entry) const;  // needs the gate closed
   // Compare-and-set. `change` gets the current record, and gives the next one
   // or an error.

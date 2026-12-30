@@ -91,6 +91,9 @@ Reply ClusterCatalog::Handle(uint8_t op, std::string_view payload,
       Reader in(payload);
       const auto record = DecodeRecord(&in);
       if (!record.ok() || !in.Done()) return Malformed();
+      if (auto st = AllowPushedLearn(record.value(), from); !st.ok()) {
+        return Refuse(st);
+      }
       return Refuse(Learn(record.value(), /*sync_topology=*/true));
     }
     default:

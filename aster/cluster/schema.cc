@@ -213,12 +213,62 @@ Status ClusterCatalog::RefreshFromVoters() const {
   return Status::Ok();
 }
 
+Status ClusterCatalog::AllowPushedLearn(const Record& record,
+                                        const std::string& from) const {
+  if (from.empty()) return Status::InvalidArgument("malformed request");
+  const RecordPtr topology = Topology();
+  const bool member = from == self_ || FindMember(*topology, from) != nullptr;
+  if (!record.is_topology()) {
+    // A node that is not in the cluster yet must not take collection records:
+    // that would create them here, and joining would then refuse the node.
+    if (!member || FindMember(*topology, self_) == nullptr) {
+      return Status::Unavailable("node " + from +
+                                 " is not a member of the cluster");
+    }
+    return Status::Ok();
+  }
+  if (VotersOf(record).empty()) {
+    return Status::InvalidArgument("malformed request");
+  }
+  if (topology->seq == 0 || member) return Status::Ok();
+  // A node that is joining may tell the others the topology that adds it.
+  if (FindMember(record, from) == nullptr || record.seq != topology->seq + 1 ||
+      record.topology.size() != topology->topology.size() + 1) {
+    return Status::Unavailable("node " + from +
+                               " is not a member of the cluster");
+  }
+  if (auto st = CheckTopologyChange(*topology, record); !st.ok()) return st;
+  for (const Member& old : topology->topology) {
+    const Member* now = FindMember(record, old.id);
+    if (now == nullptr || now->datacenter != old.datacenter ||
+        now->rack != old.rack || now->state != old.state ||
+        now->voter != old.voter) {
+      return Status::InvalidArgument("malformed request");
+    }
+  }
+  const Member* added = FindMember(record, from);
+  if (added->voter || added->state != MemberState::kNormal) {
+    return Status::InvalidArgument("malformed request");
+  }
+  return Status::Ok();
+}
+
 Status ClusterCatalog::Learn(const Record& record, bool sync_topology) const {
   const EntryPtr entry = GetEntry(record.name);
   bool topology_changed = false;
   {
     std::lock_guard lock(mu_);
     if (record.seq > entry->known->seq && record.is_topology()) {
+      if (VotersOf(record).empty()) {
+        return Status::InvalidArgument("topology: the last voter cannot go");
+      }
+      // A jump of more than one seq is how a node that missed changes catches
+      // up. The next seq has to be a legal step.
+      if (entry->known->seq > 0 && record.seq == entry->known->seq + 1) {
+        if (auto st = CheckTopologyChange(*entry->known, record); !st.ok()) {
+          return st;
+        }
+      }
       // The topology has no files representing a collection.
       entry->known = std::make_shared<KnownRecord>(record);
       topology_changed = true;
