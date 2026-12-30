@@ -14,7 +14,6 @@ from . import services, workloads
 from .datasets import recall
 from .stats import percentile
 
-CLIENT_IMAGE = "python:3.12-slim"
 
 
 def sh(*cmd, check=True):
@@ -22,6 +21,20 @@ def sh(*cmd, check=True):
     if check and p.returncode != 0:
         raise RuntimeError(f"{' '.join(cmd[:4])}...: {p.stderr.strip()[-500:]}")
     return p.stdout.strip()
+
+
+CLIENT_IMAGE = "python:3.12-slim"
+FORGET = """
+import os, sys
+os.sync()
+for folder, _, names in os.walk(sys.argv[1]):
+    for name in names:
+        path = os.path.join(folder, name)
+        if os.path.isfile(path):
+            fd = os.open(path, os.O_RDONLY)
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+            os.close(fd)
+"""
 
 
 class Server:
@@ -60,9 +73,26 @@ class Server:
         if self.data:
             shutil.rmtree(self.data, ignore_errors=True)
 
+    def stop(self):
+        """Stops the server and takes its files out of the page cache. What a
+        stopped container had cached stays there otherwise, and is not counted
+        as memory of the next one."""
+        sh("docker", "stop", "-t", "60", self.name)
+        sh("docker", "run", "--rm", "--label", "aster-lab=1", "--user", "0:0",
+           "--volumes-from", self.name, CLIENT_IMAGE, "python3", "-c", FORGET,
+           self.adapter.data_dir)
+
     def restart(self, client):
         """Stops and starts the server; returns the seconds until it answers."""
-        sh("docker", "stop", "-t", "60", self.name)
+        self.stop()
+        self.started = time.time()
+        sh("docker", "start", self.name)
+        return client.wait_healthy(self)
+
+    def limit(self, memory, client):
+        """Restarts the server with this much memory, and nothing cached."""
+        self.stop()
+        sh("docker", "update", f"--memory={memory}", f"--memory-swap={memory}", self.name)
         self.started = time.time()
         sh("docker", "start", self.name)
         return client.wait_healthy(self)
@@ -205,6 +235,18 @@ def run_one(system, ds, profile, cfg, client, network, raw_path):
             res["settled_cpu_s"] = (srv.cgroup()["cpu_usec"] - c0["cpu_usec"]) / 1e6
             res["segments"] = a.segments(body)
             res["disk_bytes"] = srv.disk_bytes()
+
+            # Data larger than memory: loaded with enough of it, then served
+            # with less.
+            if "search_memory" in profile:
+                res["cgroup_loaded"] = srv.cgroup()
+                res["restart_s"] = srv.limit(profile["search_memory"], client)
+                body = client.call(srv, a.status())
+                while not (a.is_ready(body, len(ds.base)) and a.is_settled(body)):
+                    if time.time() - srv.started > cfg["ready_timeout_s"]:
+                        raise RuntimeError(f"not ready after the restart: {body[:300]}")
+                    time.sleep(0.25)
+                    body = client.call(srv, a.status())
 
             # Choose ef on the tuning queries only.
             curve = []

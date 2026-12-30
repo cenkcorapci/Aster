@@ -289,7 +289,8 @@ def service_chart(run, path):
              key=lambda i: cfg["loads"][i]["concurrency"])
     p = run["manifest"]["profile"]
     fig, axes = _figure(len(data), "Service, recall@10 ≥ 0.95, "
-                        f"{load_name(cfg['loads'][li])}, {p['cores']} cores, {p['memory']}")
+                        f"{load_name(cfg['loads'][li])}, {p['cores']} cores, "
+                        f"{p.get('search_memory', p['memory'])}")
     for ax, systems in zip(axes, data.values()):
         top = 0
         for i, (name, reps) in enumerate(systems.items()):

@@ -95,6 +95,8 @@ class Qdrant:
     durability = "wait=true; WAL flushed on Qdrant's default 5 s interval"
     command = []
     ready_path = "/readyz"
+    # Grey: after a restart, until the next write. Nothing runs then.
+    at_rest = ("green", "grey")
 
     def __init__(self, on_disk=False):
         self.on_disk = on_disk  # its setting for data larger than memory
@@ -127,13 +129,13 @@ class Qdrant:
     def is_ready(self, body, n):
         s = json.loads(body)["result"]
         # The last, still appendable segment may stay unindexed for good.
-        done = s["status"] == "green" and s["indexed_vectors_count"] >= 0.95 * n
+        done = s["status"] in self.at_rest and s["indexed_vectors_count"] >= 0.95 * n
         if done and s["points_count"] != n:
             raise RuntimeError(f"row count {s['points_count']} != {n}")
         return done
 
     def is_settled(self, body):
-        return json.loads(body)["result"]["status"] == "green"
+        return json.loads(body)["result"]["status"] in self.at_rest
 
     def segments(self, body):
         return json.loads(body)["result"]["segments_count"]

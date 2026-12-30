@@ -9,7 +9,8 @@
     "server_cpuset": "0-3",
     "client_cpuset": "4-7",
     "cores": 4,
-    "memory": "512m"
+    "memory": "4g",
+    "search_memory": "512m"
   },
   "datasets": [
     {
