@@ -97,7 +97,8 @@ Result<Record> DecodeRecord(Reader* in) {
   for (uint32_t count = in->Count(8); count > 0 && in->ok(); --count) {
     std::string node = in->String();
     std::string datacenter = in->String();
-    members_ok &= record.Has(node) && Catalog::ValidateName(datacenter).ok() &&
+    members_ok &= record.Has(node) && Catalog::ValidateName(node).ok() &&
+                  Catalog::ValidateName(datacenter).ok() &&
                   record.replica_datacenters
                       .emplace(std::move(node), std::move(datacenter))
                       .second;
@@ -117,7 +118,9 @@ Result<Record> DecodeRecord(Reader* in) {
       const uint8_t state = in->U8();
       member.voter = in->Bool();
       members_ok = members_ok && state >= 1 && state <= 2 &&
-                   Catalog::ValidateName(member.id).ok();
+                   Catalog::ValidateName(member.id).ok() &&
+                   Catalog::ValidateName(member.datacenter).ok() &&
+                   Catalog::ValidateName(member.rack).ok();
       member.state = static_cast<MemberState>(state);
     }
     record.settled = in->Bool();
@@ -147,6 +150,16 @@ Result<Record> DecodeRecord(Reader* in) {
   }
   const std::string line = in->String();
   constexpr auto kLast = static_cast<uint8_t>(Consistency::kEachQuorum);
+  for (const std::string& id : record.replicas) {
+    members_ok = members_ok && Catalog::ValidateName(id).ok();
+  }
+  for (const std::string& id : record.target) {
+    members_ok = members_ok && Catalog::ValidateName(id).ok();
+  }
+  for (const auto& [datacenter, copies] : replication.datacenters) {
+    datacenters_ok =
+        datacenters_ok && Catalog::ValidateName(datacenter).ok() && copies > 0;
+  }
   if (!in->ok() || write > kLast || read > kLast || !members_ok ||
       !datacenters_ok || !Catalog::CheckReplication(&replication).ok() ||
       (!record.is_topology() && !Catalog::ValidateName(record.name).ok())) {

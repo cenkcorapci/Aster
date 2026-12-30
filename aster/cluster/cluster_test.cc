@@ -387,6 +387,12 @@ TEST(ClusterWireTest, RecordsSurviveAndGarbageIsRefused) {
   EXPECT_EQ(got.value().info.replication.datacenters,
             record.info.replication.datacenters);
   EXPECT_EQ(got.value().target, record.target);
+  Record bad = record;
+  bad.replicas[0] = "a/b";
+  Writer invalid;
+  Encode(bad, &invalid);
+  Reader broken(invalid.str());
+  EXPECT_FALSE(DecodeRecord(&broken).ok());
   for (size_t cut = 0; cut < out.size(); ++cut) {
     Reader part(std::string_view(out.str()).substr(0, cut));
     EXPECT_FALSE(DecodeRecord(&part).ok()) << cut;
@@ -1443,6 +1449,42 @@ TEST_F(ClusterTest, StrangersCannotPushRecords) {
   EXPECT_EQ(member.Call(5, step.str(), deadline, true).status.code(),
             StatusCode::kInvalidArgument);
   EXPECT_EQ(SeenBy(At(0)).size(), 3u);
+
+  collection.seq = 40;
+  Writer jumped;
+  Encode(collection, &jumped);
+  EXPECT_EQ(member.Call(5, jumped.str(), deadline, true).status.code(),
+            StatusCode::kInvalidArgument);
+  EXPECT_TRUE(At(0).Describe("c").ok());
+}
+
+TEST_F(ClusterTest, StrangersCannotRewriteAMembersAddress) {
+  StartAll(3);
+  const NodeAddress node = ParseAddress(addresses_[0]).value();
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  Peer stranger({"n4", "n1", node.host, node.port, "secret"});
+  GossipWire forged;
+  forged.from = "n4";
+  EndpointState self;
+  self.heartbeat.generation = 1;
+  self.heartbeat.version = 1;
+  self.app.address = "127.0.0.1:1";
+  forged.states["n4"] = self;
+  EndpointState other;
+  other.heartbeat.generation = 1'000'000;
+  other.heartbeat.version = 1'000'000;
+  other.app.address = "127.0.0.1:1";
+  forged.states["n2"] = other;
+  Writer payload;
+  Encode(forged, &payload);
+  EXPECT_TRUE(stranger.Call(1, payload.str(), deadline, true).status.ok());
+  const auto seen = SeenBy(At(0));
+  const auto n2 =
+      std::find_if(seen.begin(), seen.end(),
+                   [](const NodeState& state) { return state.id == "n2"; });
+  ASSERT_NE(n2, seen.end());
+  EXPECT_EQ(n2->address, addresses_[1]);
+  EXPECT_TRUE(AllReady());
 }
 
 TEST_F(ClusterTest, VotesBindTheSenderAndRefuseIllegalTopology) {

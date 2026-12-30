@@ -225,12 +225,24 @@ Status ClusterCatalog::AllowPushedLearn(const Record& record,
       return Status::Unavailable("node " + from +
                                  " is not a member of the cluster");
     }
+    const RecordPtr known = Known(record.name);
+    if (known != nullptr && known->seq > 0 && record.seq > known->seq + 1) {
+      return Status::InvalidArgument("malformed request");
+    }
     return Status::Ok();
   }
   if (VotersOf(record).empty()) {
     return Status::InvalidArgument("malformed request");
   }
-  if (topology->seq == 0 || member) return Status::Ok();
+  if (topology->seq == 0 || member) {
+    if (member && topology->seq > 0 && record.seq > topology->seq + 1) {
+      return Status::InvalidArgument("malformed request");
+    }
+    if (member && topology->seq > 0 && record.seq == topology->seq + 1) {
+      if (auto st = CheckTopologyChange(*topology, record); !st.ok()) return st;
+    }
+    return Status::Ok();
+  }
   // A node that is joining may tell the others the topology that adds it.
   if (FindMember(record, from) == nullptr || record.seq != topology->seq + 1 ||
       record.topology.size() != topology->topology.size() + 1) {
@@ -494,6 +506,18 @@ Reply ClusterCatalog::Accept(std::string_view payload,
                         CheckTopologyChange(known, next).ok();
       if (VotersOf(next).empty() || (!same && !step)) {
         return {Status::InvalidArgument("malformed request"), false, {}};
+      }
+      const bool member = from == self_ || FindMember(known, from) != nullptr;
+      if (!member && !same) {
+        const Member* const added = FindMember(next, from);
+        if (added == nullptr || next.seq != known.seq + 1 ||
+            next.topology.size() != known.topology.size() + 1 || added->voter ||
+            added->state != MemberState::kNormal) {
+          return {Status::Unavailable("node " + from +
+                                      " is not a member of the cluster"),
+                  false,
+                  {}};
+        }
       }
     }
     if (ballot < entry->promised) {

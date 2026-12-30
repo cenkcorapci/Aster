@@ -19,6 +19,9 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 - Internode greetings name a valid node id, gossip and votes are bound to that id, and pushed
   records follow membership and topology rules. Cluster addresses accept letters, digits and
   the characters used by host names and IPv6.
+- A topology change adds, drains or removes one node, moves one node to another rack, or
+  settles the current epoch. A node that is not a member cannot rewrite another node's
+  address through gossip, and a pushed record that skips a sequence is refused.
 
 ### Docs
 - Cluster docs describe seed discovery, racks, data centers and online virtual-node changes.

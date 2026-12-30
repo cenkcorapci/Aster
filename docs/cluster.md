@@ -246,9 +246,10 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   name as the id. Give each pod a service of its own with `publishNotReadyAddresses: true`, and
   use those as seed and advertised addresses. A headless service is not enough: the pods get new
   addresses when they restart, and the cluster's DNS can give out the old ones for half a minute.
-- **Security.** The nodes check the API key of each other, and a greeting must name a valid
-  node id, but their traffic is not encrypted. Keep their port inside a private network, or
-  use WireGuard or the like.
+- **Security.** The nodes check the API key of each other, a greeting must name a valid
+  node id, and gossip, votes and pushed records follow that id and the topology rules. A
+  node that is not a member cannot rewrite another node's address. The traffic is not
+  encrypted. Keep their port inside a private network, or use WireGuard or the like.
 - **Limits of a collection** are checked by each copy. `max_qps` therefore counts the searches
   that reach a copy, not all of them.
 - **Updates.** This release changes the internode protocol and the cluster state format.
