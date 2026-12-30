@@ -10,15 +10,18 @@
 #include <chrono>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 
+#include "aster/core/disk_reads.h"
 #include "aster/core/features.h"
 #include "aster/core/hash.h"
 #include "aster/core/memory.h"
 #include "aster/core/resources.h"
 #include "aster/core/thread_pool.h"
 #include "aster/db/db_impl.h"
+#include "aster/platform/mapped_file.h"
 #include "aster/storage/compaction.h"
 #include "aster/storage/sstable.h"
 
@@ -172,6 +175,8 @@ Status Db::Impl::FlushStage(const std::shared_ptr<Stage>& stage) {
       view.segments = std::move(segments);
     });
   }
+  // First, so that no graph is built for a segment that is merged at once.
+  if (!PickCompaction(*CurrentView()).empty()) RequestCompaction();
   RequestIndexBuild();
   if (!durable()) return Status::Ok();
   DeleteAfterPublish(stage->wal_files);
@@ -376,6 +381,21 @@ std::unique_lock<std::mutex> Db::Impl::LockCompaction() {
 }
 
 Status Db::Impl::RunCompactions() {
+  {
+    std::lock_guard lock(background_mu_);
+    ++compactions_running_;
+  }
+  struct Finish {
+    Impl* impl;
+    ~Finish() {
+      {
+        std::lock_guard lock(impl->background_mu_);
+        --impl->compactions_running_;
+      }
+      // For what was left to a merge that did not happen.
+      impl->RequestIndexBuild();
+    }
+  } finish{this};
   // Cascades: a merged segment may fill the next tier.
   constexpr int kMaxRounds = 64;
   for (int round = 0; round < kMaxRounds; ++round) {
@@ -390,16 +410,41 @@ Status Db::Impl::RunCompactions() {
   return Status::Ok();
 }
 
+namespace {
+
+// What building a graph takes per vector.
+uint64_t GraphBuildBytes(const HnswParams& params) {
+  return (HnswLayer0MaxDegree(params) + 5) * sizeof(uint32_t);
+}
+
+}  // namespace
+
 uint64_t Db::Impl::max_segment_bytes() const {
   // Leave room below the format limit for ids, metadata and tags, which are
   // only estimated.
-  constexpr uint64_t kLimit = kMaxSstableFileBytes / 8 * 7;
-  return options_.max_segment_bytes == 0
-             ? kLimit
-             : std::min(options_.max_segment_bytes, kLimit);
+  uint64_t limit = kMaxSstableFileBytes / 8 * 7;
+  if (options_.max_segment_bytes > 0) {
+    limit = std::min(limit, options_.max_segment_bytes);
+  }
+  // A graph is built in memory, all of it. Two segments take longer to search
+  // than one, but a process that runs out of memory answers nobody.
+  if (const uint64_t memory = UsableMemory(); memory > 0) {
+    uint64_t per_row = 0;
+    for (const VectorField& field : schema_.fields()) {
+      if (field.index == IndexKind::kHnsw) {
+        per_row = std::max(per_row, GraphBuildBytes(field.hnsw));
+      }
+    }
+    const uint64_t row_bytes = schema_.LayoutFor(options_.dimension).stride();
+    if (per_row > 0 && row_bytes > 0) {
+      limit = std::min(limit, memory / 3 / per_row * row_bytes);
+    }
+  }
+  return limit;
 }
 
-std::vector<size_t> Db::Impl::PickCompaction(const View& view) const {
+std::vector<size_t> Db::Impl::PickCompaction(
+    const View& view, const std::vector<uint64_t>& busy) const {
   // Expired rows take up room until a merge drops them.
   if (expiry_pending()) {
     const Timestamp now = Now();
@@ -418,6 +463,9 @@ std::vector<size_t> Db::Impl::PickCompaction(const View& view) const {
   for (size_t i = 0; i < view.segments.size(); ++i) {
     const Segment& segment = *view.segments[i].segment;
     if (SegmentBytes(segment) > max_segment_bytes() / 2) continue;
+    if (std::find(busy.begin(), busy.end(), segment.id()) != busy.end()) {
+      continue;
+    }
     eligible.push_back(i);
     sizes.push_back(segment.row_count());
   }
@@ -429,7 +477,32 @@ std::vector<size_t> Db::Impl::PickCompaction(const View& view) const {
                                    options_.compaction_bucket_ratio);
     if (pick.has_value() && pick->input_indices.size() >= 2) {
       std::vector<size_t> inputs;
-      for (size_t i : pick->input_indices) inputs.push_back(eligible[i]);
+      size_t rows = 0;
+      for (size_t i : pick->input_indices) {
+        inputs.push_back(eligible[i]);
+        rows += sizes[i];
+      }
+      // A segment with a graph that is not larger than all of these together
+      // joins them. The merge then adds the rows to that graph, instead of
+      // building one that the next merge would replace.
+      std::vector<size_t> others;
+      for (size_t i = 0; i < eligible.size(); ++i) {
+        const VectorIndex* index =
+            view.segments[eligible[i]].segment->hnsw_index();
+        if (index != nullptr && index->graph() != nullptr &&
+            std::find(inputs.begin(), inputs.end(), eligible[i]) ==
+                inputs.end()) {
+          others.push_back(i);
+        }
+      }
+      std::sort(others.begin(), others.end(),
+                [&](size_t a, size_t b) { return sizes[a] < sizes[b]; });
+      for (size_t i : others) {
+        if (sizes[i] > rows) break;
+        inputs.push_back(eligible[i]);
+        rows += sizes[i];
+      }
+      std::sort(inputs.begin(), inputs.end());
       return inputs;
     }
   }
@@ -730,6 +803,7 @@ void Db::Impl::CompactionLoop() {
     }
     if (stopping_) return;
     compaction_requested_ = false;
+    if (requested) ++compactions_running_;  // without a gap after the request
     lock.unlock();
     if (requested) {
       {
@@ -737,6 +811,11 @@ void Db::Impl::CompactionLoop() {
         std::lock_guard compaction_lock(compaction_mu_);
         (void)RunCompactions();
       }
+      {
+        std::lock_guard count_lock(background_mu_);
+        --compactions_running_;
+      }
+      RequestIndexBuild();
       seen = writes_.load();
       watch = idle_merge_pending();
     } else {
@@ -803,6 +882,52 @@ Status Db::Impl::StoreIndex(
   return MirrorObject(name);
 }
 
+Result<std::shared_ptr<const CompactVectorStore>> Db::Impl::CopyForBuild(
+    const CompactVectorStore& vectors, Metric metric, uint64_t lists,
+    const std::string& name) const {
+  const std::shared_ptr<const CompactVectorStore> none;
+  const VectorEncoding encoding = vectors.encoding();
+  const uint64_t memory = UsableMemory();
+  if (!vectors.is_file_backed() || memory == 0 ||
+      vectors.BytesUsed() + lists <= memory / 2 ||
+      (encoding != VectorEncoding::kFloat32 &&
+       encoding != VectorEncoding::kFloat16) ||
+      (metric != Metric::kL2 && metric != Metric::kDot &&
+       metric != Metric::kCosine)) {
+    return none;
+  }
+  const VectorLayout layout(VectorEncoding::kInt8Sq, vectors.dimension());
+  if (layout.stride() * 3 / 2 > vectors.stride()) return none;
+
+  const std::string path = PathTo(name + ".codes");
+  auto file = AtomicFile::Create(path);
+  if (!file.ok()) return file.status();
+  std::vector<float> row(vectors.dimension());
+  std::string codes(layout.stride(), '\0');
+  PassAhead ahead(vectors.data(), vectors.BytesUsed());
+  for (size_t i = 0; i < vectors.size(); ++i) {
+    ahead.At(i * vectors.stride());
+    if (auto st = vectors.Decode(i, row); !st.ok()) return st;
+    if (auto st = layout.Encode(row, reinterpret_cast<uint8_t*>(codes.data()));
+        !st.ok()) {
+      return st;
+    }
+    if (auto st = file.value().Append(codes); !st.ok()) return st;
+  }
+  if (auto st = file.value().Commit(/*sync=*/false); !st.ok()) return st;
+  auto mapped = MappedFile::Open(path);
+  std::remove(path.c_str());  // the mapping stays
+  if (!mapped.ok()) return mapped.status();
+  const std::shared_ptr<MappedFile> bytes = std::move(mapped).value();
+  // Not AdviseRandom(): Linux does not notice then which pages are in use, and
+  // gives up those as readily as any other.
+  DropPages(vectors.data(), vectors.BytesUsed());
+  auto store = CompactVectorStore::FromMappedPayload(layout, vectors.size(),
+                                                     bytes->bytes(), bytes);
+  if (!store.ok()) return store.status();
+  return std::make_shared<const CompactVectorStore>(std::move(store).value());
+}
+
 Result<std::unique_ptr<VectorIndex>> Db::Impl::MakeIndex(
     const Segment& segment, size_t index, const BuildGraph& build_graph,
     const std::atomic<bool>& cancel) const {
@@ -818,8 +943,7 @@ Result<std::unique_ptr<VectorIndex>> Db::Impl::MakeIndex(
   const uint64_t rows_to_index = segment.live_row_count();
   uint64_t bytes = rows_to_index * 16;
   if (field.index == IndexKind::kHnsw) {
-    bytes = rows_to_index * (HnswLayer0MaxDegree(field.hnsw) + 5) *
-            sizeof(uint32_t);
+    bytes = rows_to_index * GraphBuildBytes(field.hnsw);
     if (field.metric == Metric::kL1 &&
         field.encoding != VectorEncoding::kFloat32) {
       bytes += rows_to_index * field.dimension * sizeof(float);
@@ -858,6 +982,18 @@ Result<std::unique_ptr<VectorIndex>> Db::Impl::MakeIndex(
     }
   } else {
     HnswBuilder builder = NewBuilder(field, cancel);
+    std::shared_ptr<const CompactVectorStore> copy;
+    std::optional<RepeatedReads> reads;
+    if (vectors != nullptr) {
+      if (vectors->is_file_backed() &&
+          options_.storage_policy.vectors == Residency::kCold) {
+        reads.emplace(vectors->data(), vectors->BytesUsed());
+      }
+      auto made = CopyForBuild(*vectors, field.metric, bytes, name);
+      if (!made.ok()) return made.status();
+      copy = std::move(made).value();
+      builder.set_compared(copy.get());
+    }
     auto graph = build_graph(index, builder);
     if (!graph.ok()) return graph.status();
     graph.value().set_segment_id(segment.id());
@@ -957,6 +1093,28 @@ Status Db::Impl::BuildIndex(const std::shared_ptr<const Segment>& segment) {
   return PublishManifest();
 }
 
+std::vector<uint64_t> Db::Impl::SoonMerged() const {
+  if (!compaction_requested_ && compactions_running_ == 0) return {};
+  const std::shared_ptr<const View> view = CurrentView();
+  uint64_t rows = 0;
+  std::vector<uint64_t> ids;
+  for (size_t i : PickCompaction(*view, compacting_)) {
+    ids.push_back(view->segments[i].segment->id());
+    rows += view->segments[i].segment->row_count();
+  }
+  uint64_t before = 0;  // rows of the merge they have to wait for
+  for (const LiveSegment& s : view->segments) {
+    if (std::find(compacting_.begin(), compacting_.end(), s.segment->id()) !=
+        compacting_.end()) {
+      before += s.segment->row_count();
+    }
+  }
+  // Searches scan them meanwhile, so that must not take much longer than their
+  // graphs would.
+  if (before > 2 * rows) return {};
+  return ids;
+}
+
 void Db::Impl::IndexLoop() {
   ThreadPool::EnterBackground();
   std::unique_lock lock(background_mu_);
@@ -967,12 +1125,13 @@ void Db::Impl::IndexLoop() {
     std::vector<uint64_t> failed;  // not tried again until the next request
     for (;;) {
       std::shared_ptr<const Segment> next;
+      const std::vector<uint64_t> soon = SoonMerged();
       for (const auto& segment : segments()) {
         const auto listed = [&](const std::vector<uint64_t>& ids) {
           return std::find(ids.begin(), ids.end(), segment->id()) != ids.end();
         };
         if (segment->index_state() != SegState::kPending ||
-            listed(compacting_) || listed(failed) ||
+            listed(compacting_) || listed(soon) || listed(failed) ||
             !segment->TryBeginIndexBuild()) {
           continue;
         }
@@ -998,11 +1157,20 @@ Status Db::Impl::BuildPendingIndexes() {
     std::shared_ptr<const Segment> target;
     bool building = false;
     bool gave_up = false;
+    std::vector<uint64_t> merged;
+    {
+      std::lock_guard lock(background_mu_);
+      merged = SoonMerged();
+      merged.insert(merged.end(), compacting_.begin(), compacting_.end());
+    }
     for (const auto& segment : segments()) {
       const SegState state = segment->index_state();
       if (state == SegState::kReady) continue;
-      if (state == SegState::kPending &&
-          attempts[segment->id()] >= kMaxAttempts) {
+      if (std::find(merged.begin(), merged.end(), segment->id()) !=
+          merged.end()) {
+        building = true;  // as part of a larger one
+      } else if (state == SegState::kPending &&
+                 attempts[segment->id()] >= kMaxAttempts) {
         gave_up = true;
       } else if (segment->TryBeginIndexBuild()) {
         target = segment;
@@ -1051,8 +1219,8 @@ void Db::Impl::StartThreads() {
   // them.
   flush_thread_ = std::thread([this] { FlushLoop(); });
   if (segment_count() > 0) {
-    RequestIndexBuild();
     RequestCompaction();
+    RequestIndexBuild();
   }
   if (wal_.has_value() && options_.wal_sync == SyncPolicy::kEveryMs) {
     wal_->DeferPeriodicSync();

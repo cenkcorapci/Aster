@@ -10,6 +10,7 @@
 #include <limits>
 #include <utility>
 
+#include "aster/core/disk_reads.h"
 #include "aster/vector/code_kernels.h"
 #include "aster/vector/distance.h"
 
@@ -614,7 +615,9 @@ const std::vector<float>& CompactVectorStore::InverseNorms() const {
   std::call_once(norms_->once, [this] {
     std::vector<float> inverse(count_);
     std::vector<float> scratch(dim_);
+    PassAhead ahead(payload_ptr_, count_ * stride_);
     for (size_t i = 0; i < count_; ++i) {
+      ahead.At(i * stride_);
       if (!Decode(i, scratch).ok()) continue;
       const float n2 = Dot(scratch, scratch);
       inverse[i] = n2 > 0.0f ? 1.0f / std::sqrt(n2) : 0.0f;

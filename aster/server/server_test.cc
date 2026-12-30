@@ -36,7 +36,7 @@ namespace {
 
 std::string TempDir(const char* name) {
   std::string path = std::string(::testing::TempDir()) + "/" + name;
-  ::remove((path + "/CATALOG").c_str());
+  std::filesystem::remove_all(path);
   return path;
 }
 
@@ -1446,6 +1446,131 @@ TEST(ApiHandler, ASingleServerSaysThatItIsNoCluster) {
       400);
   EXPECT_EQ(call("GET", "/v1/collections/c").body.find("replicas"),
             std::string::npos);
+}
+
+// Every number a client may set: the ends of its range are taken, what is
+// beyond them is refused, and a refusal changes nothing.
+TEST(HttpApi, SettingsHaveLimits) {
+  Catalog::Options opt;
+  opt.data_dir = TempDir("aster_http_limits");
+  opt.wal_sync = SyncPolicy::kNever;
+  auto cat = Catalog::Open(opt);
+  ASSERT_TRUE(cat.ok());
+  const auto call = [&](const char* method, const std::string& name,
+                        const std::string& body = "") {
+    return ApiHandler(cat.value().get())
+        .Handle(HttpRequest{method, "/v1/collections/" + name, "", body, ""});
+  };
+  const auto with = [](const std::string& key, const std::string& value) {
+    return "{\"dimension\":2,\"" + key + "\":" + value + "}";
+  };
+  struct Setting {
+    const char* key;
+    const char* lowest;
+    const char* highest;
+    const char* below;
+    const char* above;
+    bool changeable;
+  };
+  const Setting settings[] = {
+      {"max_vectors", "0", "9223372036854775807", "-1", nullptr, true},
+      {"memory_budget_bytes", "0", "9223372036854775807", "-1", nullptr, true},
+      {"storage_quota_bytes", "0", "9223372036854775807", "-1", nullptr, true},
+      {"max_qps", "0", "4294967295", "-1", "4294967296", true},
+      {"dimension", "1", "8192", "-1", "8193", false},
+#if ASTER_ENABLE_HNSW
+      {"hnsw_m", "2", nullptr, "1", "100000", false},
+      {"hnsw_ef_construction", "1", nullptr, "0", "4294967297", false},
+      {"hnsw_ef_search", "1", nullptr, "0", "4294967297", true},
+#endif
+  };
+  int n = 0;
+  for (const Setting& s : settings) {
+    SCOPED_TRACE(s.key);
+    const bool dimension = std::string(s.key) == "dimension";
+    const auto body = [&](const char* value) {
+      return dimension ? "{\"dimension\":" + std::string(value) + "}"
+                       : with(s.key, value);
+    };
+    for (const char* good : {s.lowest, s.highest}) {
+      if (good == nullptr) continue;
+      const std::string name = "ok" + std::to_string(++n);
+      const auto made = call("PUT", name, body(good));
+      EXPECT_EQ(made.status, 201) << good << made.body;
+      const std::string described = call("GET", name).body;
+      EXPECT_NE(described.find("\"" + std::string(s.key) + "\":" + good),
+                std::string::npos)
+          << described;
+    }
+    for (const char* bad : {s.below, s.above, "\"5\"", "1.5", "[]"}) {
+      if (bad == nullptr) continue;
+      const std::string name = "bad" + std::to_string(++n);
+      EXPECT_EQ(call("PUT", name, body(bad)).status, 400) << bad;
+      EXPECT_EQ(call("GET", name).status, 404) << bad;
+      if (!s.changeable) continue;
+      const std::string before = call("GET", "ok1").body;
+      EXPECT_EQ(
+          call("PATCH", "ok1", "{\"" + std::string(s.key) + "\":" + bad + "}")
+              .status,
+          400)
+          << bad;
+      EXPECT_EQ(call("GET", "ok1").body, before) << bad;
+    }
+  }
+  // Everything that was taken is read back after a restart.
+  const std::string list = call("GET", "").body;
+  cat.value().reset();
+  cat = Catalog::Open(opt);
+  ASSERT_TRUE(cat.ok()) << cat.status().message();
+  EXPECT_EQ(call("GET", "").body, list);
+}
+
+TEST(HttpServer, HeadersDecideOnKeysAndConnections) {
+  Catalog::Options opt;
+  opt.data_dir = TempDir("aster_http_headers");
+  opt.wal_sync = SyncPolicy::kNever;
+  auto catalog = Catalog::Open(opt);
+  ASSERT_TRUE(catalog.ok());
+  HttpServer::Options hop;
+  hop.port = 0;
+  HttpServer server(hop, ApiHandler(catalog.value().get(), "secret"));
+  ASSERT_TRUE(server.Listen().ok());
+  std::thread thread([&] { server.Serve(); });
+  const auto status = [&](const std::string& headers,
+                          const std::string& version = "1.1") {
+    const std::string got = RawHttpRequest(
+        server.port(), "GET /v1/collections HTTP/" + version + "\r\n" +
+                           headers + "Connection: close\r\n\r\n");
+    return got.size() > 12 ? std::atoi(got.c_str() + 9) : 0;
+  };
+  EXPECT_EQ(status(""), 401);
+  EXPECT_EQ(status("X-Api-Key: wrong\r\n"), 401);
+  EXPECT_EQ(status("X-Api-Key: secret2\r\n"), 401);
+  EXPECT_EQ(status("X-Api-Key: secre\r\n"), 401);
+  EXPECT_EQ(status("Authorization: Basic secret\r\n"), 401);
+  EXPECT_EQ(status("X-Api-Key: secret\r\n"), 200);
+  EXPECT_EQ(status("x-api-key:\t secret \t\r\n"), 200);
+  EXPECT_EQ(status("Authorization: Bearer secret\r\n"), 200);
+  EXPECT_EQ(status("X-Api-Key: " + std::string(513, 'k') + "\r\n"), 400);
+  EXPECT_EQ(status("X-Api-Key: secret\r\nX-Request-Id: " +
+                   std::string(257, 'r') + "\r\n"),
+            400);
+  EXPECT_EQ(status("X-Api-Key: secret\r\nX-Aster-Client: \xff\r\n"), 400);
+  EXPECT_EQ(status("X-Api-Key: secret\r\nno colon\r\n"), 400);
+  EXPECT_EQ(status("X-Api-Key: secret\r\n", "1.0"), 200);
+
+  // HTTP/1.0 closes unless asked not to.
+  PersistentClient client(server.port());
+  ASSERT_TRUE(client.ok());
+  client.Send(
+      "GET /health HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n"
+      "GET /health HTTP/1.0\r\n\r\n"
+      "GET /health HTTP/1.0\r\n\r\n");
+  EXPECT_NE(client.Receive().find(" 200 "), std::string::npos);
+  EXPECT_NE(client.Receive().find(" 200 "), std::string::npos);
+  EXPECT_EQ(client.Receive(), "");
+  server.Stop();
+  thread.join();
 }
 
 }  // namespace

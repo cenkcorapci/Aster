@@ -1,0 +1,56 @@
+{
+  "name": "collections",
+  "schema": 1,
+  "level": "L3",
+  "seed": 42,
+  "repetitions": 3,
+  "workload": "collections",
+  "profile": {
+    "name": "standard-4c-4g",
+    "server_cpuset": "0-3",
+    "client_cpuset": "4-7",
+    "cores": 4,
+    "memory": "4g"
+  },
+  "datasets": [
+    {
+      "name": "glove",
+      "n": 1000000
+    }
+  ],
+  "systems": [
+    {
+      "name": "Aster 1.10.2",
+      "adapter": "aster",
+      "image": "ghcr.io/cenkcorapci/aster:1.10.2"
+    },
+    {
+      "name": "Qdrant 1.21.0",
+      "adapter": "qdrant",
+      "image": "qdrant/qdrant:v1.21.0"
+    }
+  ],
+  "config": {
+    "top_k": 10,
+    "index": {
+      "m": 16,
+      "ef_construction": 200
+    },
+    "tuning_queries": 500,
+    "queries": 2000,
+    "ready_timeout_s": 1800,
+    "ingest": {
+      "batch": 250,
+      "concurrency": 4
+    },
+    "collections": 1000,
+    "ef": 64,
+    "loads": [
+      {
+        "mode": "closed",
+        "concurrency": 8,
+        "seconds": 8
+      }
+    ]
+  }
+}

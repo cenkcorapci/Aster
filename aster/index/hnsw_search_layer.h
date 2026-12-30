@@ -12,6 +12,7 @@
 #include <limits>
 #include <vector>
 
+#include "aster/core/disk_reads.h"
 #include "aster/index/hnsw_graph.h"
 #include "aster/vector/distance.h"
 #include "aster/vector/packed_scorer.h"
@@ -120,6 +121,16 @@ class CandidatePool {
     return IdOf(entries_[next_]);
   }
 
+  // Calls fn with the first unexplored nodes, up to `count`, best first.
+  template <typename Fn>
+  void ForUnexplored(size_t count, Fn&& fn) const {
+    for (size_t i = next_; i < size_ && count > 0; ++i) {
+      if ((entries_[i] & kExplored) != 0) continue;
+      fn(IdOf(entries_[i]));
+      --count;
+    }
+  }
+
   // Marks the best unexplored node explored and returns it; kNone when every
   // entry has been explored.
   uint32_t TakeNext() {
@@ -179,6 +190,16 @@ inline SearchScratch& ThreadScratch() {
   return scratch;
 }
 
+// Asks for the vectors of all `ids` at once if this thread has been waiting for
+// the disk.
+template <typename Scorer>
+void ReadAheadEach(const Scorer& scorer, const uint32_t* ids, size_t count) {
+  if constexpr (requires { scorer.ReadAhead(uint32_t{0}); }) {
+    if (!DiskReads::OfThread().active()) return;
+    for (size_t i = 0; i < count; ++i) scorer.ReadAhead(ids[i]);
+  }
+}
+
 // Moves to the best neighbor until none is better than the current node.
 template <typename Scorer, typename NeighborFn>
 ScoredNode GreedyDescent(const Scorer& scorer, const NeighborFn& neighbors,
@@ -209,6 +230,7 @@ void SearchLayer(const Scorer& scorer, const NeighborFn& neighbors,
     scratch.pool.Insert(second.score, second.id);
   }
 
+  DiskReads& reads = DiskReads::OfThread();
   // Ends when every node in the pool is explored. A node that dropped out of it
   // is worse than `ef` others, which is where the algorithm in the paper stops
   // too.
@@ -223,6 +245,15 @@ void SearchLayer(const Scorer& scorer, const NeighborFn& neighbors,
     for (uint32_t id : list) {
       fresh[count] = id;
       count += scratch.visited.Insert(id);
+    }
+    reads.Step();
+    if (reads.active()) {
+      ReadAheadEach(scorer, fresh, count);
+      // Some of these are explored next.
+      if constexpr (requires { neighbors.ReadAhead(node); }) {
+        scratch.pool.ForUnexplored(
+            4, [&](uint32_t next) { neighbors.ReadAhead(next); });
+      }
     }
     for (size_t i = 0; i < std::min(count, kPrefetchAhead); ++i) {
       scorer.Prefetch(fresh[i]);
@@ -254,6 +285,11 @@ struct BaseLayer {
     requires requires(const NeighborFn& fn) { fn.Prefetch(node); }
   {
     neighbors.Prefetch(node);
+  }
+  void ReadAhead(uint32_t node) const
+    requires requires(const NeighborFn& fn) { fn.ReadAhead(node); }
+  {
+    neighbors.ReadAhead(node);
   }
 };
 

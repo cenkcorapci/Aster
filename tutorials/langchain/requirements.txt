@@ -1,4 +1,4 @@
-aster-client==1.10.1
+aster-client==1.10.2
 fastembed==0.10.0
 langchain-core==1.9.8
 # For the tests

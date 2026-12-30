@@ -114,6 +114,54 @@ TEST(ExactIndex, PackedInt8ScoresMatchIndividualScoring) {
   }
 }
 
+// Scans of this size are split across threads.
+TEST(ExactIndex, LargeScansFindWhatASortFinds) {
+  constexpr uint32_t kRows = 40000, kDimension = 64;  // 10 MB of floats
+  std::mt19937 rng(3);
+  std::normal_distribution<float> normal;
+  std::vector<Row> rows(kRows);
+  std::vector<float> all;
+  for (uint32_t i = 0; i < kRows; ++i) {
+    rows[i].id = std::to_string(1000000 + i);
+    // Some equal vectors, so that ties cross the borders of the parts.
+    for (uint32_t d = 0; d < kDimension; ++d) {
+      all.push_back(i % 5000 == 4999 ? 0.25f : normal(rng));
+    }
+  }
+  auto table = RowTable::FromRows(std::move(rows));
+  ASSERT_TRUE(table.ok()) << table.status().message();
+  auto store = CompactVectorStore::Encode(VectorEncoding::kFloat32, kDimension,
+                                          all.data(), kRows);
+  ASSERT_TRUE(store.ok());
+  auto slots = std::make_shared<std::vector<uint32_t>>(kRows);
+  std::iota(slots->begin(), slots->end(), 0u);
+  const auto index = BuildExactIndex(
+      Metric::kL2, table.value(),
+      std::make_shared<CompactVectorStore>(std::move(store).value()), slots);
+  ASSERT_NE(index, nullptr);
+  for (int q = 0; q < 5; ++q) {
+    std::vector<float> query(kDimension, 0.25f);
+    if (q > 0) {
+      for (float& x : query) x = normal(rng);
+    }
+    std::vector<std::pair<float, uint32_t>> expected;
+    for (uint32_t i = 0; i < kRows; ++i) {
+      expected.push_back(
+          {-Score(Metric::kL2, query,
+                  VectorView(all.data() + size_t{i} * kDimension, kDimension)),
+           i});
+    }
+    std::partial_sort(expected.begin(), expected.begin() + 20, expected.end());
+    const auto hits = index->Search(query, 20, 0);
+    ASSERT_EQ(hits.size(), 20u);
+    for (size_t i = 0; i < hits.size(); ++i) {
+      EXPECT_NEAR(hits[i].score, -expected[i].first,
+                  1e-4f * std::abs(expected[i].first) + 1e-6f);
+      EXPECT_EQ(hits[i].id, std::to_string(1000000 + expected[i].second)) << i;
+    }
+  }
+}
+
 TEST(ExactIndex, TopKLargerThanIndex) {
   const std::vector<float> v = {1.0f};
   std::vector<IndexEntry> entries = {{"only", v}};

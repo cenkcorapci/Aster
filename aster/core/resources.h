@@ -19,6 +19,8 @@ unsigned UsableCpus();
 // Bytes of memory this process may use: those of the machine or the limit of
 // its control group. 0 when unknown.
 uint64_t UsableMemory();
+// For tests: pretend that it is this much. 0 goes back to the truth.
+void SetUsableMemory(uint64_t bytes);
 
 // Contents of the files cpu.max ("50000 100000", "max 100000") and memory.max
 // of a control group. Nothing when they set no limit or cannot be read.

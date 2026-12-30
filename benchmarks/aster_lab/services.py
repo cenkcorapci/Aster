@@ -4,6 +4,7 @@ loadgen.py does all timed I/O, so every system goes through the same client."""
 import hashlib
 import json
 import struct
+import time
 
 import numpy as np
 
@@ -27,6 +28,7 @@ def vec(v):
 
 
 class Aster:
+    name = "bench"  # of the collection
     port = 8080
     data_dir = "/data"
     durability = "WAL group-synced every few ms (wal_sync=every_ms)"
@@ -37,32 +39,37 @@ class Aster:
         self.batch_endpoint = batch_endpoint
 
     def create(self, dim, metric, index):
-        return [http("PUT", "/v1/collections/bench", {
+        return [http("PUT", f"/v1/collections/{self.name}", {
             "dimension": dim, "metric": metric, "hnsw_m": index["m"],
             "hnsw_ef_construction": index["ef_construction"]})]
 
     def ingest(self, base, batch):
         """Returns (requests, rows per request actually used)."""
         if not self.batch_endpoint:
-            return [http("PUT", f"/v1/collections/bench/docs/{i}",
+            return [http("PUT", f"/v1/collections/{self.name}/docs/{i}",
                          {"vector": vec(v)}) for i, v in enumerate(base)], 1
-        return [http("POST", "/v1/collections/bench/docs", {"docs": [
+        return [http("POST", f"/v1/collections/{self.name}/docs", {"docs": [
             {"id": str(i), "vector": vec(base[i])}
             for i in range(s, min(s + batch, len(base)))]})
             for s in range(0, len(base), batch)], batch
 
+    def upsert(self, ids, vectors):
+        return http("POST", f"/v1/collections/{self.name}/docs", {"docs": [
+            {"id": str(i), "vector": vec(v)} for i, v in zip(ids, vectors)]})
+
     def finalize(self):
         # Flush seals the memtable and returns once every graph is built.
-        return [http("POST", "/v1/collections/bench/flush")]
+        return [http("POST", f"/v1/collections/{self.name}/flush")]
 
     def status(self):
-        return http("GET", "/v1/collections/bench/stats")
+        return http("GET", f"/v1/collections/{self.name}/stats")
 
     def is_ready(self, body, n):
         s = json.loads(body)
         if "memtable_rows" not in s:
             raise RuntimeError(f"not the statistics of a collection: {body[:300]}")
-        if s["memtable_rows"] == 0 and s["vectors_estimate"] != n:
+        if s["memtable_rows"] == 0 and s["vectors_estimate"] < n:
+            # More is fine: replaced versions count until a merge drops them.
             raise RuntimeError(f"row count {s['vectors_estimate']} != {n}")
         return s["memtable_rows"] == 0
 
@@ -74,7 +81,7 @@ class Aster:
         return json.loads(body)["segment_count"]
 
     def search(self, q, k, ef):
-        return http("POST", "/v1/collections/bench/search",
+        return http("POST", f"/v1/collections/{self.name}/search",
                     {"vector": vec(q), "top_k": k, "ef_search": ef})
 
     def ids(self, body):
@@ -82,32 +89,40 @@ class Aster:
 
 
 class Qdrant:
+    name = "bench"
     port = 6333
     data_dir = "/qdrant/storage"
     durability = "wait=true; WAL flushed on Qdrant's default 5 s interval"
     command = []
     ready_path = "/readyz"
 
+    def __init__(self, on_disk=False):
+        self.on_disk = on_disk  # its setting for data larger than memory
+
     def create(self, dim, metric, index):
-        return [http("PUT", "/collections/bench", {
-            "vectors": {"size": dim,
+        return [http("PUT", f"/collections/{self.name}", {
+            "vectors": {"size": dim, "on_disk": self.on_disk,
                         "distance": {"l2": "Euclid", "cosine": "Cosine"}[metric]},
-            "hnsw_config": {"m": index["m"],
+            "hnsw_config": {"m": index["m"], "on_disk": self.on_disk,
                             "ef_construct": index["ef_construction"]},
             # Index every segment, however small, as Aster does.
             "optimizers_config": {"indexing_threshold": 1}})]
 
     def ingest(self, base, batch):
-        return [http("PUT", "/collections/bench/points?wait=true", {"points": [
+        return [http("PUT", f"/collections/{self.name}/points?wait=true", {"points": [
             {"id": i, "vector": vec(base[i])}
             for i in range(s, min(s + batch, len(base)))]})
             for s in range(0, len(base), batch)], batch
+
+    def upsert(self, ids, vectors):
+        return http("PUT", f"/collections/{self.name}/points?wait=true", {"points": [
+            {"id": int(i), "vector": vec(v)} for i, v in zip(ids, vectors)]})
 
     def finalize(self):
         return []
 
     def status(self):
-        return http("GET", "/collections/bench")
+        return http("GET", f"/collections/{self.name}")
 
     def is_ready(self, body, n):
         s = json.loads(body)["result"]
@@ -124,11 +139,97 @@ class Qdrant:
         return json.loads(body)["result"]["segments_count"]
 
     def search(self, q, k, ef):
-        return http("POST", "/collections/bench/points/query", {
+        return http("POST", f"/collections/{self.name}/points/query", {
             "query": vec(q), "limit": k, "params": {"hnsw_ef": ef}})
 
     def ids(self, body):
         return [p["id"] for p in json.loads(body)["result"]["points"]]
+
+
+class Milvus:
+    """Milvus standalone with etcd inside and local storage, as its script
+    standalone_embed.sh starts it."""
+
+    port = 19530
+    data_dir = "/var/lib/milvus"
+    durability = "write-ahead log (Milvus defaults)"
+    start_timeout_s = 180
+    # Errors come with status 200.
+    ok_body = '"code":0'
+    docker_args = ["--security-opt", "seccomp:unconfined", "--user", "0:0",
+                   "-e", "ETCD_USE_EMBED=true",
+                   "-e", "ETCD_DATA_DIR=/var/lib/milvus/etcd",
+                   "-e", "ETCD_CONFIG_PATH=/milvus/configs/embedEtcd.yaml",
+                   "-e", "COMMON_STORAGETYPE=local", "-e", "DEPLOY_MODE=STANDALONE"]
+    command = ["bash", "-c", (
+        "printf 'listen-client-urls: http://0.0.0.0:2379\\n"
+        "advertise-client-urls: http://0.0.0.0:2379\\n"
+        "quota-backend-bytes: 4294967296\\nauto-compaction-mode: revision\\n"
+        "auto-compaction-retention: \"1000\"\\n' > /milvus/configs/embedEtcd.yaml && "
+        "exec milvus run standalone")]
+    name = "bench"
+
+    def _post(self, path, **body):
+        return http("POST", f"/v2/vectordb/{path}",
+                    {"collectionName": self.name, **body})
+
+    @staticmethod
+    def probe():
+        return http("POST", "/v2/vectordb/collections/list", {})
+
+    def create(self, dim, metric, index):
+        return [self._post("collections/create", schema={
+            "autoId": False, "enabledDynamicField": False, "fields": [
+                {"fieldName": "id", "dataType": "Int64", "isPrimary": True},
+                {"fieldName": "v", "dataType": "FloatVector",
+                 "elementTypeParams": {"dim": str(dim)}}]}, indexParams=[{
+                    "fieldName": "v", "indexName": "v",
+                    "metricType": {"l2": "L2", "cosine": "COSINE"}[metric],
+                    "params": {"index_type": "HNSW", "M": index["m"],
+                               "efConstruction": index["ef_construction"]}}])]
+
+    def ingest(self, base, batch):
+        return [self._post("entities/upsert", data=[
+            {"id": i, "v": vec(base[i])} for i in range(s, min(s + batch, len(base)))])
+            for s in range(0, len(base), batch)], batch
+
+    def upsert(self, ids, vectors):
+        return self._post("entities/upsert", data=[
+            {"id": int(i), "v": vec(v)} for i, v in zip(ids, vectors)])
+
+    def finalize(self):
+        return [self._post("collections/flush")]
+
+    def reload(self):
+        """Once the index is built. Until a segment is loaded again, searches use
+        an interim index, whose recall does not depend on ef."""
+        self.reloaded = time.time()
+        return [self._post("collections/release"), self._post("collections/load")]
+
+    def status(self):
+        return self._post("indexes/describe", indexName="v")
+
+    def is_ready(self, body, n):
+        s = json.loads(body)["data"][0]
+        if s["indexState"] == "Failed":
+            raise RuntimeError(f"index failed: {body[:300]}")
+        return (s["indexState"] == "Finished" and s["pendingRows"] == 0
+                and s["indexedRows"] >= n)
+
+    def is_settled(self, body):
+        # Loading takes a moment, and searches may miss the writes of the last 5
+        # seconds (consistency level "Bounded", the default).
+        return time.time() - self.reloaded > 10
+
+    def segments(self, body):
+        return 0  # not in the answer
+
+    def search(self, q, k, ef):
+        return self._post("entities/search", data=[vec(q)], annsField="v", limit=k,
+                          outputFields=["id"], searchParams={"params": {"ef": ef}})
+
+    def ids(self, body):
+        return [int(h["id"]) for h in json.loads(body)["data"]]
 
 
 def cql(opcode, body, stream=0):
@@ -263,4 +364,8 @@ def make(kind):
         return Aster(batch_endpoint=True)
     if kind == "qdrant":
         return Qdrant()
+    if kind == "qdrant-disk":
+        return Qdrant(on_disk=True)
+    if kind == "milvus":
+        return Milvus()
     raise ValueError(f"unknown service adapter {kind}")

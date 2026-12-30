@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 
+#include <filesystem>
 #include <set>
 #include <string>
 #include <vector>
@@ -66,6 +67,7 @@ int CountFilesWithPrefix(const std::string& path, const std::string& prefix) {
 // End-to-end: write → flush → search → delete → compact → reopen.
 TEST(Integration, DurableLifecycleSearchAndRecovery) {
   const std::string dir = ::testing::TempDir() + "/aster_integ_life";
+  std::filesystem::remove_all(dir);
   Db::Options options;
   options.dimension = 4;
   options.metric = Metric::kCosine;
@@ -127,6 +129,7 @@ TEST(Integration, DurableLifecycleSearchAndRecovery) {
 // SSTable + manifest + posix layout used together.
 TEST(Integration, PosixLayoutWithSstableAndManifest) {
   const std::string root = ::testing::TempDir() + "/aster_integ_posix";
+  std::filesystem::remove_all(root);
   ::mkdir(root.c_str(), 0755);
   PosixStorage store(root);
 
@@ -217,6 +220,7 @@ TEST(Integration, MetricsAroundSearchWorkload) {
 // LWW across memtable + multiple durable segments with reopen.
 TEST(Integration, LwwAcrossSegmentsAfterReopen) {
   const std::string dir = ::testing::TempDir() + "/aster_integ_lww";
+  std::filesystem::remove_all(dir);
   Db::Options options;
   options.dimension = 2;
   options.metric = Metric::kDot;
@@ -247,6 +251,7 @@ TEST(Integration, StorageUsageSimulationUpdateDeleteCompactDrop) {
   constexpr int kDocs = 200;
   constexpr uint32_t kDim = 32;
   const std::string root = ::testing::TempDir() + "/aster_integ_storage_sim";
+  std::filesystem::remove_all(root);
   ::mkdir(root.c_str(), 0755);
 
   Catalog::Options cat_opt;
@@ -334,6 +339,7 @@ TEST(Integration, StorageUsageSimulationUpdateDeleteCompactDrop) {
 
 TEST(Integration, OpenRemovesOrphansAfterSimulatedCrashFlush) {
   const std::string dir = ::testing::TempDir() + "/aster_integ_orphan_crash";
+  std::filesystem::remove_all(dir);
   Db::Options options;
   options.dimension = 8;
   options.metric = Metric::kL2;
@@ -371,6 +377,7 @@ TEST(Integration, OpenRemovesOrphansAfterSimulatedCrashFlush) {
 
 TEST(Integration, HttpApiCatalogParity) {
   const std::string dir = ::testing::TempDir() + "/aster_integ_http";
+  std::filesystem::remove_all(dir);
   Catalog::Options opt;
   opt.data_dir = dir;
   opt.wal_sync = SyncPolicy::kNever;
@@ -414,6 +421,7 @@ TEST(Integration, HttpApiCatalogParity) {
 
 TEST(Integration, HnswSearchMatchesExactAfterFlush) {
   const std::string dir = ::testing::TempDir() + "/aster_integ_hnsw";
+  std::filesystem::remove_all(dir);
   Db::Options options;
   options.dimension = 8;
   options.metric = Metric::kCosine;
@@ -470,6 +478,7 @@ TEST(Integration, HnswSearchMatchesExactAfterFlush) {
 // Compact vector encodings: durable flush packs RAM + disk; reopen recovers.
 TEST(Integration, CompactEncodingInt8DiskAndMemory) {
   const std::string dir = ::testing::TempDir() + "/aster_integ_int8";
+  std::filesystem::remove_all(dir);
   constexpr uint32_t kDim = 512;
   constexpr size_t kN = 256;
 

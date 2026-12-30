@@ -26,7 +26,8 @@ TOML is parsed as a strict subset:
   - `[catalog]`
     - `data_dir` (string, required for durable mode)
     - `wal_sync` (string: `"always"`, `"every_ms"`, `"never"`)
-    - `memtable_flush_bytes` (integer, > 0)
+    - `memtable_flush_bytes` (integer, > 0): a collection writes its newest rows to a
+      segment once they take this much memory, or a sixteenth of what the process may use
     - `compaction_tier_threshold` (integer, > 0)
     - `max_segments_before_compact` (integer, > 0)
     - `idle_compaction_ms` (integer, default 5000; 0 disables): once no write

@@ -3,6 +3,36 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
+## [1.10.2] - 2026-12-30
+
+Made for large loads and small memory. The API and the clients work as in 1.10.1.
+
+### Performance
+- **Large loads are indexed with less work.** Merges take segments along that have an index already
+  and extend it, and segments that are about to be merged are not indexed before. Loading 1,000,000
+  GloVe vectors of 100 dimensions on an Apple M4 takes 119 s instead of 199 and 40% less CPU time,
+  with the same recall. See [compaction](docs/indexing.md#61-policy).
+- **Collections larger than the memory can be indexed.** 1,000,000 SIFT vectors, 632 MiB on disk, are
+  loaded and indexed in about a minute in a container of 512 MiB. Before, that did not finish. See
+  [data larger than memory](docs/indexing.md#106-data-larger-than-memory).
+- **Searches that read from the disk read ahead**, on Linux: 1.7 to 2.4 times as many searches per
+  second in the same container.
+
+### Changed
+- `hnsw_compaction_insert_into_largest` of the C++ library is on by default.
+- `GET /v1/collections` lists collections by name. The order used to change with every restart.
+
+### Fixed
+- Containers with little memory: new rows are written out at a sixteenth of the memory, and segments
+  stay small enough to be indexed in a third of it. Loading 1,000,000 vectors in 256 MiB used to end
+  the server.
+- The benchmark lab: reports of service runs, and the validation of unknown workloads.
+
+### Tests
+- Files that are damaged although their checksums fit, a disk that stops taking files while rows are
+  written, random requests to the HTTP API with restarts in between, the limits of all settings, and
+  two workloads of the benchmark lab.
+
 ## [1.10.1] - 2026-12-30
 
 Fixes in the C++ library. The HTTP server and the clients work as in 1.10.0.

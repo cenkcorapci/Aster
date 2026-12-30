@@ -18,6 +18,8 @@ def validate_manifest(m):
         errors.append(f"manifest: schema {m['schema']} unsupported")
     if m["level"] not in ("L1", "L3"):
         errors.append(f"manifest: level {m['level']} not implemented")
+    if m.get("workload") not in (None, "collections", "sustained"):
+        errors.append(f"manifest: unknown workload {m['workload']}")
     names = [s.get("name") for s in m["systems"]]
     if len(set(names)) != len(names):
         errors.append("manifest: duplicate system names")
@@ -35,6 +37,8 @@ def validate_run(run):
     if errors:
         return errors
     errors += validate_manifest(run["manifest"])
+    if errors:
+        return errors  # what follows is read the way the manifest says
     env = run["environment"]
     for k in ("git_commit", "git_dirty", "host"):
         if k not in env:
@@ -51,6 +55,13 @@ def validate_run(run):
         if groups.setdefault(ds.get("name"), ident) != ident:
             errors.append(f"{where}: corpus differs within its comparison group")
         if "failure" in r:
+            continue
+        workload = run["manifest"].get("workload")
+        if workload:
+            found = ([r["recall_before"], r["recall_after"]] if workload == "sustained"
+                     else [r["after_restart"]["recall"]])
+            if not all(0 <= x <= 1 for x in found):
+                errors.append(f"{where}: recall out of range")
             continue
         points = r["points"] if run["level"] == "L1" else [
             t for t in r["targets"] if t["attained"]]

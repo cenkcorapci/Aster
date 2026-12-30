@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "aster/core/disk_reads.h"
 #include "aster/core/types.h"
 #include "aster/vector/code_kernels.h"
 #include "aster/vector/distance.h"
@@ -45,6 +46,10 @@ inline void PrefetchBytes(const void* data, size_t bytes) {
     __builtin_prefetch(p + at);
   }
 }
+
+// Scorers have, besides Prefetch(slot) for the caches of the processor,
+// ReadAhead(slot, count) for vectors that may still be on the disk. The first
+// is a hint without a system call, the second is one: see disk_reads.h.
 
 // Calls fn(i, score of slot_of(i)) for i in [begin, end), in order, with four
 // vectors at a time where `scorer` can do that (it then has a method Four).
@@ -94,6 +99,9 @@ struct Float32Scorer {
   void Prefetch(uint32_t slot) const {
     PrefetchBytes(base + slot * stride, stride);
   }
+  void ReadAhead(uint32_t slot, size_t count = 1) const {
+    ReadPages(base + slot * stride, (count - 1) * stride + stride);
+  }
 };
 
 // Query against float16 codes. `inverse` as above.
@@ -126,6 +134,9 @@ struct Float16Scorer {
   }
   void Prefetch(uint32_t slot) const {
     PrefetchBytes(base + slot * stride, stride);
+  }
+  void ReadAhead(uint32_t slot, size_t count = 1) const {
+    ReadPages(base + slot * stride, (count - 1) * stride + stride);
   }
 };
 
@@ -197,6 +208,9 @@ struct Int8Scorer {
   void Prefetch(uint32_t slot) const {
     PrefetchBytes(base + slot * stride, stride);
   }
+  void ReadAhead(uint32_t slot, size_t count = 1) const {
+    ReadPages(base + slot * stride, (count - 1) * stride + stride);
+  }
 
  private:
   // The score from sums over codes. L2 as 2 q·v - |q|^2 - |v|^2.
@@ -254,6 +268,9 @@ struct Int8FloatScorer {
   void Prefetch(uint32_t slot) const {
     PrefetchBytes(base + slot * stride, stride);
   }
+  void ReadAhead(uint32_t slot, size_t count = 1) const {
+    ReadPages(base + slot * stride, (count - 1) * stride + stride);
+  }
 };
 
 // Float query against int10 codes with all of their bits.
@@ -269,6 +286,9 @@ struct Int10Scorer {
   float operator()(uint32_t slot) const;
   void Prefetch(uint32_t slot) const {
     PrefetchBytes(base + slot * stride, stride);
+  }
+  void ReadAhead(uint32_t slot, size_t count = 1) const {
+    ReadPages(base + slot * stride, (count - 1) * stride + stride);
   }
 };
 
@@ -319,6 +339,9 @@ struct BinaryScorer {
   void Prefetch(uint32_t slot) const {
     __builtin_prefetch(base + slot * stride);
   }
+  void ReadAhead(uint32_t slot, size_t count = 1) const {
+    ReadPages(base + slot * stride, (count - 1) * stride + stride);
+  }
 };
 
 // Bit query against bit codes.
@@ -344,6 +367,9 @@ struct BitScorer {
   }
   void Prefetch(uint32_t slot) const {
     PrefetchBytes(base + slot * stride, bytes);
+  }
+  void ReadAhead(uint32_t slot, size_t count = 1) const {
+    ReadPages(base + slot * stride, (count - 1) * stride + bytes);
   }
 };
 
@@ -491,6 +517,10 @@ class PackedPairs {
     void Prefetch(uint32_t b) const {
       packed_internal::PrefetchBytes(rows + b * stride, dim * sizeof(float));
     }
+    void ReadAhead(uint32_t b, size_t count = 1) const {
+      ReadPages(rows + b * stride,
+                (count - 1) * stride * sizeof(float) + dim * sizeof(float));
+    }
   };
 
   // int8 or binary codes. The dot product of the codes, times a weight per
@@ -522,6 +552,9 @@ class PackedPairs {
     void Prefetch(uint32_t b) const {
       packed_internal::PrefetchBytes(base + b * stride, stride);
     }
+    void ReadAhead(uint32_t b, size_t count = 1) const {
+      ReadPages(base + b * stride, (count - 1) * stride + stride);
+    }
   };
 
   struct BitPairs {
@@ -535,6 +568,9 @@ class PackedPairs {
     }
     void Prefetch(uint32_t b) const {
       packed_internal::PrefetchBytes(base + b * stride, bytes);
+    }
+    void ReadAhead(uint32_t b, size_t count = 1) const {
+      ReadPages(base + b * stride, (count - 1) * stride + bytes);
     }
   };
 
@@ -559,6 +595,9 @@ class PackedPairs {
     }
     void Prefetch(uint32_t b) const {
       packed_internal::PrefetchBytes(base + b * stride, stride);
+    }
+    void ReadAhead(uint32_t b, size_t count = 1) const {
+      ReadPages(base + b * stride, (count - 1) * stride + stride);
     }
 
    private:

@@ -46,6 +46,7 @@ struct GraphLinks {
     return graph.Neighbors(node, layer);
   }
   void Prefetch(uint32_t node) const { graph.PrefetchNeighbors(node); }
+  void ReadAhead(uint32_t node) const { graph.ReadAheadNeighbors(node); }
 };
 
 // Best `keep` nodes by `scorer`, best first. Scans small graphs, walks others.
@@ -90,6 +91,11 @@ struct NodeScorer {
     scorer.Four(at, out);
   }
   void Prefetch(uint32_t node) const { scorer.Prefetch(SlotOf(node)); }
+  void ReadAhead(uint32_t node) const
+    requires requires { scorer.ReadAhead(node); }
+  {
+    scorer.ReadAhead(SlotOf(node));
+  }
 };
 
 class HnswIndex final : public VectorIndex {

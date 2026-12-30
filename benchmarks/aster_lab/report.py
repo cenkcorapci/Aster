@@ -1,5 +1,6 @@
 """Deterministic Markdown and SVG from a results file."""
 
+import statistics
 from collections import defaultdict
 
 from .stats import (disk_bytes_per_vector, per_core, spread, vectors_per_gib)
@@ -154,7 +155,72 @@ def service_tables(run):
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _table(head, rows):
+    return ["| " + " | ".join(head) + " |", "| --- |" + " ---: |" * (len(head) - 1),
+            *("| " + " | ".join(r) + " |" for r in rows), ""]
+
+
+def workload_tables(run):
+    """One table for each dataset; a row for each system."""
+    cfg, lines = run["manifest"]["config"], []
+    many = run["manifest"]["workload"] == "collections"
+    mib = lambda reps, get: rng([get(r) / 2**20 for r in reps], 0)
+    for systems in grouped(run).values():
+        title, rows = _dataset_title(systems), []
+        if many:
+            n = next(iter(systems.values()))[0]["dataset"]["n"] // cfg["collections"]
+            head = ["System", "Create (s)", "Settled (s)", "Recall@10",
+                    *(f"QPS, {load_name(x)}" for x in cfg["loads"]),
+                    *(f"p99 (ms), {load_name(x)}" for x in cfg["loads"]),
+                    "Memory (MiB)", "of it anonymous", "Restart (s)", "Disk (MiB)"]
+            title += f", in {cfg['collections']:,} collections of {n:,}"
+        else:
+            w = cfg["writes"]
+            head = ["System", "ef", "Recall before", "Recall after", "Searches/s",
+                    "p50 (ms)", "p99 (ms)", "Worst p99 of a window (ms)",
+                    "Write p50 (ms)", "Write p99 (ms)", "Server CPU (cores)",
+                    "Peak memory (MiB)", "of it anonymous"]
+            title += (f", {cfg['initial_rows']:,} rows at the start; "
+                      f"{w['batches_per_s'] * w['batch']:,} upserts/s and "
+                      f"{cfg['search_clients']} search clients for {cfg['seconds']} s")
+        for name, reps in systems.items():
+            ok = [r for r in reps if "failure" not in r]
+            if not ok:
+                rows.append([name, f"failed: {reps[0]['failure'][:80]}",
+                             *["–"] * (len(head) - 2)])
+            elif many:
+                each = lambda k, d: [rng([r["loads"][i][k] for r in ok], d)
+                                     for i in range(len(cfg["loads"]))]
+                rows.append([
+                    name, rng([r["create_s"] for r in ok]),
+                    rng([r["settled_s"] for r in ok]),
+                    rng([r["after_restart"]["recall"] for r in ok], 3),
+                    *each("qps", 0), *each("p99_ms", 2),
+                    mib(ok, lambda r: r["cgroup"]["memory_current"]),
+                    mib(ok, lambda r: r["cgroup"]["memory_anon"]),
+                    rng([r["restart_s"] for r in ok]),
+                    mib(ok, lambda r: r["disk_bytes"])])
+            else:
+                rd = lambda k: rng([r["reads"][k] for r in ok], 2)
+                rows.append([
+                    name, "/".join(map(str, sorted({r["ef"] for r in ok}))),
+                    rng([r["recall_before"] for r in ok], 3),
+                    rng([r["recall_after"] for r in ok], 3),
+                    rng([r["reads"]["requests"] / cfg["seconds"] for r in ok], 0),
+                    rd("p50_ms"), rd("p99_ms"),
+                    rng([max(x["p99_ms"] for x in r["reads"]["windows"]) for r in ok], 2),
+                    rng([r["writes"]["p50_ms"] for r in ok], 2),
+                    rng([r["writes"]["p99_ms"] for r in ok], 2),
+                    rng([r["cpu_s"] / cfg["seconds"] for r in ok], 2),
+                    mib(ok, lambda r: max(m[0] for m in r["memory"])),
+                    mib(ok, lambda r: max(m[1] for m in r["memory"]))])
+        lines += [f"**{title}**", "", *_table(head, rows)]
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def tables(run):
+    if run["manifest"].get("workload"):
+        return workload_tables(run)
     return engine_tables(run) if run["level"] == "L1" else service_tables(run)
 
 
@@ -248,5 +314,50 @@ def service_chart(run, path):
     _save(fig, path)
 
 
+def sustained_chart(run, path):
+    """99th percentile of the searches in every window, over time."""
+    data, cfg = grouped(run), run["manifest"]["config"]
+    fig, axes = _figure(len(data), "Searches during steady writes: p99 of each "
+                        f"{cfg['window_s']} s, first run")
+    for ax, systems in zip(axes, data.values()):
+        for i, (name, reps) in enumerate(systems.items()):
+            if "failure" not in reps[0]:
+                w = reps[0]["reads"]["windows"]
+                ax.plot([(j + 1) * cfg["window_s"] for j in range(len(w))],
+                        [x["p99_ms"] for x in w], color=COLORS[i], lw=2, label=name)
+        ax.set_yscale("log")
+        ax.set_title(_dataset_title(systems), loc="left", fontsize=9)
+        ax.set_xlabel("seconds")
+        ax.set_ylabel("p99 (ms, log scale)")
+    axes[0].legend(frameon=False)
+    fig.tight_layout()
+    _save(fig, path)
+
+
+def memory_chart(run, path):
+    data = grouped(run)
+    fig, axes = _figure(len(data), "Memory with "
+                        f"{run['manifest']['config']['collections']:,} collections")
+    for ax, systems in zip(axes, data.values()):
+        for i, (name, reps) in enumerate(systems.items()):
+            ok = [r["cgroup"]["memory_current"] / 2**20 for r in reps
+                  if "failure" not in r]
+            if ok:
+                m = spread(ok)["median"]
+                ax.bar(i, m, width=0.55, color=COLORS[i])
+                ax.annotate(fmt(m, 0), (i, m), xytext=(0, 4),
+                            textcoords="offset points", ha="center")
+        ax.set_xticks(range(len(systems)), list(systems))
+        ax.grid(axis="x", visible=False)
+        ax.set_title(_dataset_title(systems), loc="left", fontsize=9)
+        ax.set_ylabel("MiB, page cache included")
+    fig.tight_layout()
+    _save(fig, path)
+
+
 def chart(run, path):
+    workload = run["manifest"].get("workload")
+    if workload:
+        (memory_chart if workload == "collections" else sustained_chart)(run, path)
+        return
     (pareto_chart if run["level"] == "L1" else service_chart)(run, path)

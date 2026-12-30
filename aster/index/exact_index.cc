@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "aster/core/disk_reads.h"
 #include "aster/core/features.h"
 #include "aster/core/memory.h"
 #include "aster/core/stop.h"
@@ -48,8 +49,8 @@ float ScoreRow(Metric metric, VectorView query, float query_norm,
 // position i; positions for which skip(i) holds are left out. Anything scoring
 // below `cut` cannot reach the final top-k.
 template <typename SlotOf, typename Skip>
-void ScanRange(const PackedQuery& query, SlotOf slot_of, Skip skip,
-               size_t begin, size_t end, float cut, TopKHeap& heap) {
+void ScanRange(const PackedQuery& query, size_t stride, SlotOf slot_of,
+               Skip skip, size_t begin, size_t end, float cut, TopKHeap& heap) {
   query.Visit([&](const auto& scorer) {
     using Scorer = std::decay_t<decltype(scorer)>;
     const auto add = [&](size_t i, float score) {
@@ -57,18 +58,38 @@ void ScanRange(const PackedQuery& query, SlotOf slot_of, Skip skip,
       heap.Push(score, static_cast<uint32_t>(i));
       if (heap.full()) cut = std::max(cut, heap.threshold());
     };
-    if constexpr (Scorer::kApproximate) {
-      // `slack` bounds the error of the fast score, so a row is skipped only if
-      // it cannot reach the cut: the scan stays exact. Written so that NaN is
-      // not skipped.
-      for (size_t i = begin; i < end; ++i) {
-        const uint32_t slot = slot_of(i);
-        float slack;
-        const float fast = scorer.WithSlack(slot, &slack);
-        if (!(fast + slack < cut)) add(i, query.Precise(slot));
+    // Block by block, to ask for each of them at once when the vectors come
+    // from the disk.
+    constexpr size_t kBlockBytes = size_t{256} << 10;
+    const size_t block = std::max<size_t>(1, kBlockBytes / stride);
+    DiskReads& reads = DiskReads::OfThread();
+    for (size_t next = begin; next < end;) {
+      const size_t at = next;
+      next = std::min(end, at + block);
+      if constexpr (requires { scorer.ReadAhead(uint32_t{0}, size_t{1}); }) {
+        if (reads.active()) {
+          const uint32_t first = slot_of(at);
+          if (slot_of(next - 1) - first == next - 1 - at) {  // no gaps
+            scorer.ReadAhead(first, next - at);
+          } else {
+            for (size_t i = at; i < next; ++i) scorer.ReadAhead(slot_of(i));
+          }
+        }
       }
-    } else {
-      packed_internal::ScoreEach(scorer, slot_of, begin, end, add);
+      if constexpr (Scorer::kApproximate) {
+        // `slack` bounds the error of the fast score, so a row is skipped only
+        // if it cannot reach the cut: the scan stays exact. Written so that NaN
+        // is not skipped.
+        for (size_t i = at; i < next; ++i) {
+          const uint32_t slot = slot_of(i);
+          float slack;
+          const float fast = scorer.WithSlack(slot, &slack);
+          if (!(fast + slack < cut)) add(i, query.Precise(slot));
+        }
+      } else {
+        packed_internal::ScoreEach(scorer, slot_of, at, next, add);
+      }
+      reads.Update((next - at) * stride / 4096 / 4 + 1);
     }
   });
 }
@@ -104,7 +125,7 @@ std::vector<TopKHeap::Entry> ScanPacked(const PackedQuery& query, size_t n,
         [&](size_t begin, size_t end) {
           if (stop != nullptr && stop->load(std::memory_order_relaxed)) return;
           TopKHeap heap(top_k);
-          ScanRange(query, slot_of, skip, begin, end,
+          ScanRange(query, stride, slot_of, skip, begin, end,
                     cut.load(std::memory_order_relaxed), heap);
           std::lock_guard lock(mu);
           best.Merge(heap);
@@ -115,11 +136,9 @@ std::vector<TopKHeap::Entry> ScanPacked(const PackedQuery& query, size_t n,
         workers - 1);
     return best.TakeSorted();
   }
-#else
-  (void)stride;
 #endif
   TopKHeap heap(top_k);
-  ScanRange(query, slot_of, skip, 0, n, kNone, heap);
+  ScanRange(query, stride, slot_of, skip, 0, n, kNone, heap);
   return heap.TakeSorted();
 }
 

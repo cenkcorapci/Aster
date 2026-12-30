@@ -22,6 +22,32 @@ cc_test(
     ],
 )
 
+# Damaged files whose checksums fit.
+# Default: a few seconds. Longer:
+#   ASTER_DAMAGE_ROUNDS=20000 bazel test //aster/qa:damaged_files_test
+cc_test(
+    name = "damaged_files_test",
+    size = "small",
+    srcs = ["damaged_files_test.cc"],
+    env_inherit = [
+        "ASTER_DAMAGE_ROUNDS",
+        "ASTER_DAMAGE_SEED",
+    ],
+    shard_count = 5,
+    target_compatible_with = select({
+        "//platforms:is_baremetal": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//aster/columns",
+        "//aster/core",
+        "//aster/db",
+        "//aster/db:db_test_util",
+        "//aster/index",
+        "@googletest//:gtest_main",
+    ],
+)
+
 # Laptop write microbench binary (flush + compaction).
 #   bazel run //aster/qa:write_bench -- --rows 200000
 cc_binary(

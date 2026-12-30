@@ -6,7 +6,7 @@ the [Java client](https://github.com/cenkcorapci/Aster/tree/main/clients/java) a
 JVM 17 or newer, Kotlin 2.1 or newer.
 
 ```kotlin
-implementation("dev.asterdb:aster-client-kotlin:1.10.1")
+implementation("dev.asterdb:aster-client-kotlin:1.10.2")
 ```
 
 ```kotlin

@@ -23,6 +23,7 @@ namespace {
 using hnsw_internal::Better;
 using hnsw_internal::GreedyDescent;
 using hnsw_internal::Ordered;
+using hnsw_internal::ReadAheadEach;
 using hnsw_internal::ScoredNode;
 using hnsw_internal::SearchLayer;
 using hnsw_internal::SearchLayers;
@@ -368,6 +369,11 @@ class GraphBuild {
       pairs.Four(node, others, out);
     }
     void Prefetch(uint32_t other) const { pairs.Prefetch(other); }
+    void ReadAhead(uint32_t other) const
+      requires requires { pairs.ReadAhead(other); }
+    {
+      pairs.ReadAhead(other);
+    }
   };
 
   // Fills in the node's own lists: descends to its top layer, then on each
@@ -419,6 +425,7 @@ class GraphBuild {
       ids.push_back(edges_[edge].source);
     }
     candidates.resize(ids.size());
+    ReadAheadEach(FromNode{pairs_, target.node}, ids.data(), ids.size());
     packed_internal::ScoreEach(
         FromNode{pairs_, target.node}, [&](size_t i) { return ids[i]; }, 0,
         ids.size(),
@@ -495,6 +502,11 @@ struct SlotPairs {
     pairs.Four(slots[a], at, out);
   }
   void Prefetch(uint32_t b) const { pairs.Prefetch(slots[b]); }
+  void ReadAhead(uint32_t b) const
+    requires requires { pairs.ReadAhead(b); }
+  {
+    pairs.ReadAhead(slots[b]);
+  }
 };
 
 // Calls fn with the scorer for pairs of nodes.
@@ -591,7 +603,7 @@ Result<HnswGraph> HnswBuilder::Build(const CompactVectorStore& vectors,
   for (uint8_t& level : levels) level = SampleLevel(params_, rng);
   std::vector<uint32_t> order = InsertionOrder(levels, rng);
 
-  const PackedPairs pairs(metric_, vectors);
+  const PackedPairs pairs(metric_, compared_ != nullptr ? *compared_ : vectors);
   return VisitNodes(pairs, slots,
                     [&](const auto& pair_scorer) -> Result<HnswGraph> {
                       GraphBuild<std::decay_t<decltype(pair_scorer)>> build(
@@ -652,7 +664,7 @@ Result<HnswGraph> HnswBuilder::Extend(const HnswGraph& base,
   }
   Shuffle(std::span(order).subspan(kept), rng);
 
-  const PackedPairs pairs(metric_, vectors);
+  const PackedPairs pairs(metric_, compared_ != nullptr ? *compared_ : vectors);
   return VisitNodes(pairs, slots,
                     [&](const auto& pair_scorer) -> Result<HnswGraph> {
                       GraphBuild<std::decay_t<decltype(pair_scorer)>> build(

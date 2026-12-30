@@ -53,6 +53,16 @@ cc_test(
     ],
 )
 
+cc_library(
+    name = "db_test_util",
+    testonly = True,
+    hdrs = ["db_test_util.h"],
+    deps = [
+        ":db",
+        "@googletest//:gtest",
+    ],
+)
+
 cc_test(
     name = "vectors_test",
     size = "small",
@@ -64,6 +74,23 @@ cc_test(
     deps = [
         ":db",
         "//aster/vector",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "db_failure_test",
+    size = "small",
+    srcs = [
+        "db_failure_test.cc",
+        "db_test_util.h",
+    ],
+    target_compatible_with = select({
+        "//platforms:is_baremetal": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":db",
         "@googletest//:gtest_main",
     ],
 )

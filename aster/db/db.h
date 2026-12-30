@@ -99,7 +99,8 @@ class Db {
     // See aster/storage/storage_policy.h and docs/vector-encoding.md.
     StoragePolicy storage_policy{};
     // Soft size trigger: background flush when memtable reaches this many
-    // approximate bytes. Also checked on the write path.
+    // approximate bytes. Also checked on the write path. At most a sixteenth
+    // of the memory the process may use.
     size_t memtable_flush_bytes = 64 << 20;
     // Periodic flush while the memtable is non-empty. 0 disables the timer.
     uint64_t memtable_flush_ms = 0;
@@ -130,6 +131,7 @@ class Db {
     uint64_t idle_compaction_ms = 5000;
     // Largest segment file a compaction writes; a bigger merge is split into
     // several segments with disjoint id ranges. 0 = the format's limit (4 GiB).
+    // Never larger than what a third of the memory suffices to index.
     uint64_t max_segment_bytes = 0;
     // Merges forget deletes only if they are older than what this returns, so
     // that replicas which missed one can still learn of it. Called from
@@ -174,7 +176,7 @@ class Db {
     // §6.2): rows that are gone are unlinked and only the other inputs' rows
     // inserted. When more than this fraction of that graph's nodes are gone,
     // or with the option off, the graph is built from scratch.
-    bool hnsw_compaction_insert_into_largest = false;
+    bool hnsw_compaction_insert_into_largest = true;
     double hnsw_compaction_staleness_debt_threshold = 0.3;
 #endif
   };

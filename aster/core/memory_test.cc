@@ -71,6 +71,26 @@ TEST(Arena, ManyAllocationsStayBoundedAfterReset) {
   EXPECT_LE(peak_capacity, 256u * 8);
 }
 
+TEST(Arena, MovingHandsOverTheMemory) {
+  Arena a(256);
+  char* p = static_cast<char*>(a.Allocate(100));
+  std::memset(p, 7, 100);
+  const size_t used = a.MemoryUsage(), capacity = a.AllocatedBytes();
+  Arena b(std::move(a));
+  EXPECT_EQ(b.MemoryUsage(), used);
+  EXPECT_EQ(b.AllocatedBytes(), capacity);
+  EXPECT_EQ(p[99], 7);
+  Arena c(64);
+  (void)c.Allocate(64);
+  c = std::move(b);
+  EXPECT_EQ(c.AllocatedBytes(), capacity);
+  EXPECT_EQ(p[0], 7);
+  // The one that was moved from starts over.
+  EXPECT_EQ(b.MemoryUsage(), 0u);  // NOLINT(bugprone-use-after-move)
+  std::memset(b.Allocate(100), 1, 100);
+  EXPECT_EQ(p[99], 7);
+}
+
 TEST(Slab, AllocFreeRoundTrip) {
   Arena arena(512);
   Slab slab(&arena, sizeof(uint64_t), 8);

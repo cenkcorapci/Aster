@@ -15,6 +15,7 @@
 
 #include "aster/core/features.h"
 #include "aster/core/memory.h"
+#include "aster/core/resources.h"
 #include "aster/core/status.h"
 #include "aster/db/db.h"
 #include "aster/index/tags.h"
@@ -191,6 +192,7 @@ TEST(Db, DimensionValidation) {
 
 TEST(Db, DurableOpenRecoversFlushedAndWalRows) {
   const std::string dir = ::testing::TempDir() + "/aster_db_durable";
+  std::filesystem::remove_all(dir);
   {
     Db::Options options = SmallDb();
     options.data_dir = dir;
@@ -406,6 +408,7 @@ TEST(Db, AutoFlushOnMemtableAge) {
 
 TEST(Db, DurableAutoFlushUnderWriteLoad) {
   const std::string dir = ::testing::TempDir() + "/aster_db_autoflush";
+  std::filesystem::remove_all(dir);
   Db::Options options = SmallDb();
   options.data_dir = dir;
   options.wal_sync = SyncPolicy::kNever;
@@ -439,6 +442,7 @@ TEST(Db, MissingGetAndEmptySearch) {
 
 TEST(Db, DurableDeleteSurvivesReopen) {
   const std::string dir = ::testing::TempDir() + "/aster_db_del";
+  std::filesystem::remove_all(dir);
   {
     Db::Options options = SmallDb();
     options.data_dir = dir;
@@ -459,6 +463,7 @@ TEST(Db, DurableDeleteSurvivesReopen) {
 
 TEST(Db, DurableCompactRewritesManifest) {
   const std::string dir = ::testing::TempDir() + "/aster_db_compact";
+  std::filesystem::remove_all(dir);
   Db::Options options = SmallDb();
   options.data_dir = dir;
   options.wal_sync = SyncPolicy::kNever;
@@ -569,6 +574,7 @@ TEST(Db, CorruptWalRowIsBoundsChecked) {
   // Open a durable db, write one row, then corrupt the WAL to verify that
   // DecodeRow returns Corruption rather than reading out-of-bounds.
   const std::string dir = ::testing::TempDir() + "/aster_db_corrupt_wal";
+  std::filesystem::remove_all(dir);
   Db::Options options;
   options.dimension = 2;
   options.metric = Metric::kL2;
@@ -609,6 +615,7 @@ TEST(Db, CorruptWalRowIsBoundsChecked) {
 
 TEST(Db, CompactRemovesOrphanedSSTables) {
   const std::string dir = ::testing::TempDir() + "/aster_db_compact_cleanup";
+  std::filesystem::remove_all(dir);
   Db::Options options;
   options.dimension = 2;
   options.metric = Metric::kL2;
@@ -641,6 +648,7 @@ TEST(Db, CompactRemovesOrphanedSSTables) {
 
 TEST(Db, CompactPurgesTombstonesInSingleSegment) {
   const std::string dir = ::testing::TempDir() + "/aster_db_single_tomb";
+  std::filesystem::remove_all(dir);
   Db::Options options = SmallDb();
   options.data_dir = dir;
   options.wal_sync = SyncPolicy::kNever;
@@ -664,6 +672,7 @@ TEST(Db, CompactPurgesTombstonesInSingleSegment) {
 
 TEST(Db, OpenGarbageCollectsOrphanSegmentsAndTmp) {
   const std::string dir = ::testing::TempDir() + "/aster_db_orphan_gc";
+  std::filesystem::remove_all(dir);
   Db::Options options = SmallDb();
   options.data_dir = dir;
   options.wal_sync = SyncPolicy::kNever;
@@ -766,8 +775,9 @@ TEST(Db, SizeTieredPartialMergeLeavesOlderTierIntact) {
   options.max_segments_before_compact = 0;
   Db db(options);
 
-  // One larger segment (tier ≥1) that must survive a later L0 merge.
-  for (int i = 0; i < 4; ++i) {
+  // One segment larger than all that a later L0 merge takes, which must
+  // survive it.
+  for (int i = 0; i < 8; ++i) {
     ASSERT_TRUE(
         db.Upsert(MakeRow("big" + std::to_string(i), {1.0f, 0.0f}, i + 1))
             .ok());
@@ -780,10 +790,117 @@ TEST(Db, SizeTieredPartialMergeLeavesOlderTierIntact) {
         db.Upsert(MakeRow("s" + std::to_string(i), {0.0f, 1.0f}, 10 + i)).ok());
     ASSERT_TRUE(db.Flush().ok());
   }
-  // Four size-1 segments merge; the size-4 segment stays.
+  // Four size-1 segments merge; the size-8 segment stays.
   EXPECT_EQ(db.segment_count(), 2u);
   EXPECT_TRUE(db.Get("big0").has_value());
   EXPECT_TRUE(db.Get("s3").has_value());
+}
+
+// An indexed segment that is not larger than the merged ones joins them.
+TEST(Db, SizeTieredMergeTakesIndexedSegmentAlong) {
+  Db::Options options = SmallDb();
+  options.compaction_tier_threshold = 4;
+  options.max_segments_before_compact = 0;
+  Db db(options);
+  const auto add = [&](const std::string& id, float x) {
+    ASSERT_TRUE(db.Upsert(MakeRow(id, {x, 1.0f}, 1)).ok());
+  };
+  for (int i = 0; i < 4; ++i) add("old" + std::to_string(i), i);
+  ASSERT_TRUE(db.Flush().ok());
+  ASSERT_TRUE(db.BuildPendingIndexes().ok());
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_EQ(db.segment_count(), 1u + i);
+    add("new" + std::to_string(i), 10.0f + i);
+    ASSERT_TRUE(db.Flush().ok());
+  }
+  EXPECT_EQ(db.segment_count(), 1u);
+  ASSERT_TRUE(db.BuildPendingIndexes().ok());
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_TRUE(db.Get("old" + std::to_string(i)).has_value());
+    EXPECT_TRUE(db.Get("new" + std::to_string(i)).has_value());
+  }
+}
+
+// Vectors that do not fit into the memory: the graph is built from a smaller
+// copy of them, which leaves no file behind.
+TEST(Db, BuildsGraphsLargerThanMemory) {
+  const std::string dir = ::testing::TempDir() + "/aster_db_small_memory";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  SetUsableMemory(1 << 20);
+  std::mt19937 rng(7);
+  std::normal_distribution<float> normal;
+  std::vector<std::vector<float>> vectors(6000, std::vector<float>(48));
+  for (auto& v : vectors) {
+    for (float& x : v) x = normal(rng);
+  }
+  for (const Metric metric : {Metric::kL2, Metric::kCosine}) {
+    Db::Options options;
+    options.dimension = 48;
+    options.metric = metric;
+    options.hnsw_params.ef_construction = 100;
+    options.data_dir = dir + "/" + std::to_string(static_cast<int>(metric));
+    auto db = Db::Open(options);
+    ASSERT_TRUE(db.ok()) << db.status().message();
+    for (size_t i = 0; i < vectors.size(); ++i) {
+      ASSERT_TRUE(
+          db.value()->Upsert(MakeRow(std::to_string(i), vectors[i], 1)).ok());
+      if (i == 3000) ASSERT_TRUE(db.value()->Flush().ok());
+    }
+    ASSERT_TRUE(db.value()->Flush().ok());
+    ASSERT_TRUE(db.value()->Compact().ok());
+    ASSERT_TRUE(db.value()->BuildPendingIndexes().ok());
+    size_t files = 0;
+    for (const auto& f :
+         std::filesystem::directory_iterator(options.data_dir + "/index")) {
+      EXPECT_EQ(f.path().string().find(".codes"), std::string::npos);
+      ++files;
+    }
+    // Nor are they merged into one that takes too much memory to index.
+    EXPECT_GT(files, 1u);
+    EXPECT_LT(files, 6u);
+    int found = 0;
+    for (size_t i = 0; i < vectors.size(); i += 20) {
+      SearchRequest request;
+      request.vector = vectors[i];
+      request.top_k = 1;
+      request.ef_search = 100;
+      auto hits = db.value()->Search(request);
+      ASSERT_EQ(hits.size(), 1u);
+      found += hits[0].id == std::to_string(i);
+      // Scores are those of the vectors as they are stored.
+      EXPECT_NEAR(hits[0].score, metric == Metric::kL2 ? 0.0f : 1.0f, 1e-5f);
+    }
+    EXPECT_GE(found, 297);  // of 300
+  }
+  SetUsableMemory(0);
+  std::filesystem::remove_all(dir);
+}
+
+// Segments left to the next merge get their graphs in the end, whatever comes
+// in between.
+TEST(Db, BulkLoadEndsWithEverySegmentIndexed) {
+  Db::Options options;
+  options.dimension = 8;
+  options.memtable_flush_bytes = 64 << 10;
+  options.idle_compaction_ms = 20;
+  Db db(options);
+  for (int i = 0; i < 20000; ++i) {
+    std::vector<float> v(8);
+    for (int d = 0; d < 8; ++d) v[d] = static_cast<float>((i * (d + 3)) % 997);
+    ASSERT_TRUE(db.Upsert(MakeRow(std::to_string(i), v, i + 1)).ok());
+  }
+  ASSERT_TRUE(db.Flush().ok());
+  ASSERT_TRUE(db.BuildPendingIndexes().ok());
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  while (db.idle_merge_pending() &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_FALSE(db.idle_merge_pending());
+  ASSERT_TRUE(db.BuildPendingIndexes().ok());
+  EXPECT_EQ(db.approximate_row_count(), 20000u);
 }
 
 // NoResurrection in tla/: size-tiered partial merge must keep
@@ -795,9 +912,9 @@ TEST(Db, SizeTieredPartialMergeKeepsTombstonesFullCompactPurges) {
   options.max_segments_before_compact = 0;
   Db db(options);
 
-  // Older tier: live "victim" plus fillers (size 4).
+  // Older tier: live "victim" plus fillers (size 8).
   ASSERT_TRUE(db.Upsert(MakeRow("victim", {1.0f, 0.0f}, 1)).ok());
-  for (int i = 0; i < 3; ++i) {
+  for (int i = 0; i < 7; ++i) {
     ASSERT_TRUE(
         db.Upsert(MakeRow("big" + std::to_string(i), {1.0f, 0.0f}, 2 + i))
             .ok());
@@ -817,20 +934,20 @@ TEST(Db, SizeTieredPartialMergeKeepsTombstonesFullCompactPurges) {
             .ok());
     ASSERT_TRUE(db.Flush().ok());
   }
-  // Partial merge of the four size-1 segments; older size-4 segment remains.
+  // Partial merge of the four size-1 segments; older size-8 segment remains.
   EXPECT_EQ(db.segment_count(), 2u);
   // Tombstone must still win — dropping it would resurrect victim@1.
   EXPECT_FALSE(db.Get("victim").has_value());
   EXPECT_TRUE(db.Get("s2").has_value());
   // Row count still accounts for the retained tombstone (+ older live copy).
-  EXPECT_GE(db.approximate_row_count(), 8u);
+  EXPECT_GE(db.approximate_row_count(), 12u);
 
   ASSERT_TRUE(db.Compact().ok());
   EXPECT_EQ(db.segment_count(), 1u);
   EXPECT_FALSE(db.Get("victim").has_value());
   EXPECT_TRUE(db.Get("s2").has_value());
   // Full-overlap purge dropped victim's tombstone (and shadowed big rows).
-  EXPECT_EQ(db.approximate_row_count(), 6u);
+  EXPECT_EQ(db.approximate_row_count(), 10u);
 }
 
 #if ASTER_ENABLE_HNSW
@@ -903,6 +1020,7 @@ TEST(Db, BackgroundIndexBuildReachesReady) {
 
 TEST(Db, DurableReadyGraphSurvivesReopen) {
   const std::string dir = ::testing::TempDir() + "/aster_m2t04_hnsw";
+  std::filesystem::remove_all(dir);
 
   {
     Db::Options options = SmallDb();

@@ -448,6 +448,16 @@ trickle of writes does not rewrite a large segment again and again. The merge
 continues from the largest graph (§6.2). `Compact()`, or a `Flush()` that has
 something to compact, cancels it.
 
+**Merges take indexed segments along** (since 1.10.2). A segment that has a graph and is not
+larger than all the segments picked for a merge together joins it, and the merge extends that
+graph (§6.2). A segment that the next merge will take gets no graph of its own before, as it
+would be replaced at once; until then searches scan it. Loading 1,000,000 GloVe vectors of 100
+dimensions took 119 s on an Apple M4 instead of 199, with 40% less CPU time.
+
+**Small memory** (since 1.10.2). A segment never grows larger than what a third of the memory
+suffices to index, so a graph is never built that would end the process: with `M = 16` a
+container of 256 MiB keeps about 600,000 vectors per segment.
+
 **Idle flushes** (since 1.9.1). Searches go through a memtable row by row. One with
 2,048 rows or more is therefore flushed after the same pause, without waiting for
 `memtable_flush_bytes`, and gets an index. 100,000 vectors of 100 dimensions fit into the
@@ -460,8 +470,8 @@ live rows. Strategies, in order of implementation:
 
 | Strategy | How | When |
 | --- | --- | --- |
-| **Rebuild** (default) | Build a fresh graph from scratch over merged rows | Always correct; cost `O(N log N)`; done off the hot path, so throughput not latency |
-| **Insert-into-largest** | Reuse the largest input graph; unlink rows that are gone, then insert the other inputs' live rows (standard HNSW inserts on the *private, not-yet-published* copy) | When one input dominates (e.g. L2 + small L0s). Lucene uses this trick for segment merges. Idle merges always use it; elsewhere it is off by default (`hnsw_compaction_insert_into_largest`). When more than `hnsw_compaction_staleness_debt_threshold` of that graph's nodes are gone (default 0.3), compaction rebuilds from the live rows instead |
+| **Rebuild** | Build a fresh graph from scratch over merged rows | Always correct; cost `O(N log N)`; done off the hot path, so throughput not latency |
+| **Insert-into-largest** | Reuse the largest input graph; unlink rows that are gone, then insert the other inputs' live rows (standard HNSW inserts on the *private, not-yet-published* copy) | When one input dominates (e.g. L2 + small L0s). Lucene uses this trick for segment merges. The default since 1.10.2; before, only idle merges did so (`hnsw_compaction_insert_into_largest`). When more than `hnsw_compaction_staleness_debt_threshold` of that graph's nodes are gone (default 0.3), compaction rebuilds from the live rows instead |
 | **Connectivity-aware relayout** (not implemented) | During rebuild, order nodes by graph traversal locality (BFS from entry point) so adjacent nodes share pages | HDD/S3 tiers; turns random I/O into ~sequential (section 10.3) |
 
 Compaction is atomic from the searcher's view: the new segment (rows +
@@ -747,6 +757,25 @@ memtable at a fixed snapshot, so it never waits for writers.
 | Lowest memory, quick loading | `index = kIvf`; raise `probes` for recall |
 | Exact results | `index = kFlat` |
 
+### 10.6 Data larger than memory
+
+Vectors and the lists of layer 0 stay in files that are mapped, and the system keeps in memory
+what is used. When they do not fit (since 1.10.2, on Linux):
+
+- **Searches read ahead.** A thread that waits for the disk gets one page at a time, although an
+  SSD serves dozens at once. When a search notices that it reads from the disk, it asks for all
+  vectors and lists of its next steps together. With 1,000,000 SIFT vectors, 632 MiB on disk, in
+  a container of 512 MiB, that makes 1.7 to 2.4 times as many searches per second.
+- **Graphs are built from a smaller copy.** Building compares every vector hundreds of times in
+  random order. If vectors and lists would take more than half the memory, the build compares
+  int8 codes, in a temporary file a quarter of the size, instead of `float32` or `float16`
+  vectors. Searches and scores use the vectors as they are stored. The collection above is
+  loaded and indexed in about a minute, with recall@10 of 0.966 at `ef_search` 64.
+- **Rows are flushed earlier**: at a sixteenth of the memory, if `memtable_flush_bytes` is more.
+
+Searches get slower by orders of magnitude once they wait for the disk. An encoding of a quarter
+of the size ([vector encoding](vector-encoding.md)) is often the better answer.
+
 ## 11. Parameter reference
 
 | Parameter | Default | Range | Meaning |
@@ -758,8 +787,8 @@ memtable at a fixed snapshot, so it never waits for writers.
 | `index` | `kHnsw` | — | Kind of index (section 1.2) |
 | `ivf_params.lists` | 0 (√vectors) | 1–65,536 | Lists per segment |
 | `ivf_params.probes` | 0 (a tenth, ≥ 8) | — | Lists read per search; per-request override |
-| `max_segment_bytes` | 0 (4 GiB) | — | Largest segment file a compaction writes |
-| `memtable_flush_bytes` | 64 MB | — | Freshness-scan vs flush-rate trade |
+| `max_segment_bytes` | 0 (4 GiB) | — | Largest segment file a compaction writes; less in a small memory (section 6.1) |
+| `memtable_flush_bytes` | 64 MB, at most 1/16 of the memory | — | Freshness-scan vs flush-rate trade |
 | `compaction_tier_threshold` | 4 | 2–8 | Segments per tier before merge |
 | `max_segments_before_compact` | 8 | — | Total segments that force a full compaction; 0 disables |
 | Over-fetch | `2k+16` | — | Hits asked of each segment, more when they run out |

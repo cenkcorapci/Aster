@@ -23,3 +23,23 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+# A longer run: ASTER_MODEL_STEPS=20000 ASTER_MODEL_SEED=7
+cc_test(
+    name = "http_model_test",
+    size = "small",
+    srcs = ["http_model_test.cc"],
+    env_inherit = [
+        "ASTER_MODEL_SEED",
+        "ASTER_MODEL_STEPS",
+    ],
+    shard_count = 4,
+    target_compatible_with = select({
+        "//platforms:is_baremetal": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//aster/server",
+        "@googletest//:gtest_main",
+    ],
+)

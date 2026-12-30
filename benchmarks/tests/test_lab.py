@@ -7,11 +7,12 @@ import struct
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from aster_lab import datasets, loadgen, report, services, stats
+from aster_lab import datasets, loadgen, report, services, stats, workloads
 from aster_lab.validate import validate_manifest, validate_run
 
 MANIFESTS = sorted((Path(__file__).resolve().parents[1] / "manifests").glob("*.json"))
@@ -191,3 +192,185 @@ def test_report_is_deterministic_and_honest(tmp_path):
     report.chart(sample_run(), tmp_path / "a.svg")
     report.chart(sample_run(), tmp_path / "b.svg")
     assert (tmp_path / "a.svg").read_bytes() == (tmp_path / "b.svg").read_bytes()
+
+
+def test_milvus_adapter():
+    a = services.make("milvus")
+    a.name = "c1"
+
+    def body(request):
+        return json.loads(request.split(b"\r\n\r\n", 1)[1])
+
+    created = body(a.create(3, "cosine", {"m": 16, "ef_construction": 200})[0])
+    assert created["collectionName"] == "c1"
+    assert created["indexParams"][0]["metricType"] == "COSINE"
+    assert created["indexParams"][0]["params"]["efConstruction"] == 200
+    reqs, batch = a.ingest(np.eye(5, 3, dtype=np.float32), 2)
+    assert (len(reqs), batch) == (3, 2)
+    assert body(reqs[1])["data"][0] == {"id": 2, "v": [0, 0, 1]}
+    assert body(a.search(np.ones(3), 10, 77))["searchParams"]["params"]["ef"] == 77
+
+    def index(**state):
+        return json.dumps({"code": 0, "data": [
+            {"indexState": "Finished", "pendingRows": 0, "indexedRows": 5, **state}]})
+
+    assert a.is_ready(index(), 5)
+    assert not a.is_ready(index(pendingRows=1), 5)
+    assert not a.is_ready(index(indexState="InProgress"), 5)
+    with pytest.raises(RuntimeError):
+        a.is_ready(index(indexState="Failed"), 5)
+    # The interim index is only replaced some time after the reload.
+    a.reload()
+    assert not a.is_settled("")
+    assert a.ids(json.dumps({"data": [{"id": 4}, {"id": "2"}]})) == [4, 2]
+
+
+class ExactServer:
+    """Speaks Aster's HTTP API, and is what a workload sees of a container."""
+
+    def __init__(self, tmp_path, lose=()):
+        self.work, self.adapter = tmp_path, services.make("aster")
+        self.rows, self.lock, self.restarts = {}, threading.Lock(), 0
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def answer(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                with outer.lock:
+                    out = outer.handle(self.command, self.path.split("/")[3:],
+                                       json.loads(body or b"null"), lose)
+                data = json.dumps(out).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_PUT = do_POST = answer
+
+            def log_message(self, *a):
+                pass
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def handle(self, method, path, body, lose):
+        if method == "PUT":
+            self.rows[path[0]] = {}
+            return {}
+        rows = self.rows[path[0]]
+        if path[1] == "docs":
+            rows.update((d["id"], d["vector"]) for d in body["docs"] if d["id"] not in lose)
+        elif path[1] == "search":
+            ids = list(rows)
+            d = ((np.array([rows[i] for i in ids]) - body["vector"]) ** 2).sum(1)
+            return {"hits": [{"id": ids[i]} for i in np.argsort(d)[: body["top_k"]]]}
+        return {"memtable_rows": 0, "vectors_estimate": len(rows)}
+
+    # What workloads use of Server and Client.
+    def load(self, _, requests, **spec):
+        if not isinstance(requests, str):
+            services.write_requests(self.work / "adhoc.bin", requests)
+            requests = "adhoc.bin"
+        return loadgen.run({"host": "127.0.0.1", "port": self.http.server_port,
+                            "requests": str(self.work / requests), "concurrency": 1,
+                            **spec})
+
+    def call(self, _, request):
+        return self.load(None, [request], mode="once", capture=True)["bodies"][0]
+
+    def cgroup(self):
+        return {"cpu_usec": 0, "memory_current": 100, "memory_anon": 50,
+                "memory_peak": 200, "read_bytes": 0}
+
+    def disk_bytes(self):
+        return 1
+
+    def restart(self, _):
+        self.restarts += 1
+        return 0.5
+
+
+def workload_data(n):
+    rng = np.random.default_rng(1)
+    parts = [rng.standard_normal((k, 4)).astype(np.float32) for k in (n, 20, 40)]
+    return SimpleNamespace(base=parts[0], tuning=parts[1], queries=parts[2],
+                                    metric="l2")
+
+
+COLLECTIONS = {"top_k": 5, "collections": 6, "ef": 16, "index": {
+    "m": 8, "ef_construction": 50}, "ingest": {"batch": 7, "concurrency": 2},
+    "ready_timeout_s": 20, "loads": [{"mode": "closed", "concurrency": 2, "seconds": 0.2}]}
+SUSTAINED = {"top_k": 5, "initial_rows": 100, "seconds": 2, "window_s": 1,
+             "writes": {"batches_per_s": 10, "batch": 10, "new_share": 0.7,
+                        "concurrency": 2},
+             "search_clients": 2, "recall_target": 0.95, "ef_grid": [16, 32],
+             "index": {"m": 8, "ef_construction": 50},
+             "ingest": {"batch": 50, "concurrency": 2}, "ready_timeout_s": 20}
+
+
+def test_collections_workload(tmp_path):
+    srv, res, ds = ExactServer(tmp_path), {}, workload_data(120)
+    workloads.collections(srv.adapter, srv, srv, ds, COLLECTIONS, res)
+    assert sorted(srv.rows) == [f"c{i}" for i in range(6)]
+    assert all(len(rows) == 20 for rows in srv.rows.values())
+    assert srv.restarts == 1
+    # An exact server has perfect recall only if every search went to the
+    # collection whose rows its truth was made from.
+    assert res["after_restart"]["recall"] == 1
+    assert res["loads"][0]["requests"] > 0 and res["loads"][0]["errors"] == 0
+
+
+def test_sustained_workload(tmp_path):
+    srv, res, ds = ExactServer(tmp_path), {}, workload_data(300)
+    raw = workloads.sustained(srv.adapter, srv, srv, ds, SUSTAINED, res)
+    assert len(srv.rows["bench"]) == 100 + 20 * 7  # 3 of 10 replace a row
+    assert (res["ef"], res["recall_before"], res["recall_after"]) == (16, 1, 1)
+    assert res["writes"]["requests"] == len(raw["writes"]) == 20
+    assert 1 <= len(res["reads"]["windows"]) <= 2
+    with pytest.raises(ValueError, match="too small"):
+        workloads.sustained(srv.adapter, srv, srv, workload_data(200), SUSTAINED, {})
+
+
+def test_sustained_workload_notices_lost_writes(tmp_path):
+    class Lossy(ExactServer):
+        def handle(self, method, path, body, lose):
+            if self.rows.get("bench") and path[-1] == "docs":
+                body = {"docs": [d for d in body["docs"] if int(d["id"]) < 100]}
+            return super().handle(method, path, body, lose)
+
+        def cgroup(self):  # the count alone would give it away
+            self.adapter.is_ready = lambda body, n: True
+            return super().cgroup()
+
+    srv, res = Lossy(tmp_path), {}
+    workloads.sustained(srv.adapter, srv, srv, workload_data(300), SUSTAINED, res)
+    assert res["recall_before"] == 1 and res["recall_after"] < 0.9
+
+
+@pytest.mark.parametrize("workload", ["collections", "sustained"])
+def test_workloads_are_validated_and_reported(tmp_path, workload):
+    run = sample_run()
+    run["level"] = run["manifest"]["level"] = "L3"
+    run["manifest"].update(workload=workload, profile=dict(
+        name="p", server_cpuset="0", client_cpuset="1", cores=1, memory="1g"))
+    make, cfg, n = ((workloads.collections, COLLECTIONS, 120) if workload == "collections"
+                    else (workloads.sustained, SUSTAINED, 300))
+    run["manifest"]["config"] = cfg
+    for i, r in enumerate(run["results"]):
+        (tmp_path / str(i)).mkdir()
+        srv = ExactServer(tmp_path / str(i))
+        make(srv.adapter, srv, srv, workload_data(n), cfg, r)
+    assert validate_run(run) == []
+    text = report.tables(run)
+    assert text == report.tables(run) and "| s |" in text
+    pytest.importorskip("matplotlib")
+    report.chart(run, tmp_path / "a.svg")
+    assert (tmp_path / "a.svg").stat().st_size > 1000
+    key = "after_restart" if workload == "collections" else "recall_after"
+    bad = copy.deepcopy(run)
+    bad["results"][0][key] = {"recall": 2} if workload == "collections" else 2
+    assert validate_run(bad)
+    bad["manifest"]["workload"] = "unknown"
+    assert any("unknown workload" in e for e in validate_run(bad))

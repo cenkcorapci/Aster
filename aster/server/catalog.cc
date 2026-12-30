@@ -1025,6 +1025,7 @@ std::vector<CollectionInfo> Catalog::ListCollections() const {
   std::vector<CollectionInfo> out;
   out.reserve(infos_.size());
   for (const auto& [_, info] : infos_) out.push_back(info);
+  std::ranges::sort(out, {}, &CollectionInfo::name);
   return out;
 }
 

@@ -7,7 +7,7 @@ C++20, built with Bazel. The packages form layers: the lower ones need no operat
 
 ```
 aster/
-├── core/           types, Status/Result, hashing, CBOR, thread pool, CPU and memory limits, version
+├── core/           types, Status/Result, hashing, CBOR, thread pool, CPU and memory limits, reading ahead from disk, version
 ├── vector/         distance kernels, encodings of vectors, scoring against encoded rows
 ├── columns/        typed columns, the text analyzer, inverted lists
 ├── index/          bloom filter, id lookup, tags, exact index, HNSW, IVF
@@ -23,7 +23,7 @@ aster/
 ├── embedded/       in-memory Db for Arduino and bare metal
 ├── distributed/    hash ring, gossip, replication as a library; the servers do not use it
 ├── bench/          benchmark programs
-├── qa/             crash fuzzing, recall and latency gates
+├── qa/             crash fuzzing, damaged files, recall and latency gates
 └── integration/    end-to-end tests
 clients/            client libraries in eight languages
 benchmarks/         performance lab (Python), soak, multi-tenant and scale runs, comparison with Milvus and Qdrant
@@ -34,7 +34,14 @@ tla/                specifications checked with TLC
 platforms/          Bazel platforms (CPU, OS, musl, bare metal)
 ```
 
-Tests are next to the code they test, as `<name>_test.cc`.
+Tests are next to the code they test, as `<name>_test.cc`. Three of them make up their cases at
+random and run longer on request, with a seed to repeat a failure:
+
+| Test | What it does | Longer run |
+| --- | --- | --- |
+| `//aster/qa:kill9_fuzz_test` | Kills a process while it writes; every acknowledged row must be there | `ASTER_FUZZ_SECONDS=3600` |
+| `//aster/qa:damaged_files_test` | Damages files and corrects their checksums; reading must end with an answer or an error | `ASTER_DAMAGE_ROUNDS=20000`, `ASTER_DAMAGE_SEED=7` |
+| `//aster/integration:http_model_test` | Sends random requests, restarts the server in between, and compares it with a map | `ASTER_MODEL_STEPS=20000`, `ASTER_MODEL_SEED=7` |
 
 ## Dependency direction
 

@@ -693,6 +693,7 @@ std::vector<CollectionInfo> ClusterCatalog::ListCollections() const {
   for (const auto& [_, entry] : entries_) {
     if (entry->known->exists()) out.push_back(entry->known->Info());
   }
+  std::ranges::sort(out, {}, &CollectionInfo::name);
   return out;
 }
 

@@ -13,6 +13,7 @@
 
 #include "aster/core/hash.h"
 #include "aster/core/memory.h"
+#include "aster/core/resources.h"
 #include "aster/db/db_impl.h"
 #include "aster/db/row_codec.h"
 #include "aster/storage/atomic_file.h"
@@ -234,7 +235,13 @@ void Db::Impl::ApplyLocked(PendingWrite& write) {
 }
 
 size_t Db::Impl::memtable_limit() const {
-  return std::min(options_.memtable_flush_bytes, kMaxMemtableBytes);
+  size_t bytes = std::min(options_.memtable_flush_bytes, kMaxMemtableBytes);
+  // One is filled while up to kMaxFrozen are written out. In a small container
+  // they must leave room for the rest.
+  if (const uint64_t memory = UsableMemory(); durable() && memory > 0) {
+    bytes = static_cast<size_t>(std::min<uint64_t>(bytes, memory / 16));
+  }
+  return bytes;
 }
 
 void Db::Impl::RotateIfFullLocked() {

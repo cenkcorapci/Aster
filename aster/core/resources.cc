@@ -57,6 +57,7 @@ std::optional<uint64_t> ParseMemoryMax(std::string_view text) {
 
 unsigned UsableCpus() { return 1; }
 uint64_t UsableMemory() { return 0; }
+void SetUsableMemory(uint64_t) {}
 BuildPermit::BuildPermit(uint64_t bytes, const std::atomic<bool>&)
     : bytes_(bytes), granted_(true) {}
 BuildPermit::~BuildPermit() = default;
@@ -134,7 +135,16 @@ unsigned UsableCpus() {
   return cpus;
 }
 
+namespace {
+std::atomic<uint64_t> pretended_memory{0};
+}  // namespace
+
+void SetUsableMemory(uint64_t bytes) { pretended_memory = bytes; }
+
 uint64_t UsableMemory() {
+  if (const uint64_t pretended = pretended_memory; pretended != 0) {
+    return pretended;
+  }
   static const uint64_t memory = [] {
     uint64_t bytes = 0;
 #if defined(_SC_PHYS_PAGES)

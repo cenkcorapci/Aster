@@ -15,6 +15,8 @@ Spec keys:
                           from the scheduled arrival, so queueing is included
   seconds, rate  see above
   capture        keep response bodies, in request order (mode once)
+  times          return the start of every good request, in seconds
+  ok_body        text that the start of every good answer contains
 
 Connections are reused when the server allows it. A server that answers
 "Connection: close" pays for its reconnects inside the measured latency.
@@ -40,7 +42,7 @@ def read_requests(path):
 
 
 class Conn:
-    def __init__(self, host, port, timeout=300.0):
+    def __init__(self, host, port, timeout=1800.0):
         self.addr = (host, port)
         self.timeout = timeout
         self.sock = None
@@ -130,9 +132,10 @@ class CqlConn(Conn):
 def worker(idx, spec, requests, barrier, queue):
     n, c = len(requests), spec["concurrency"]
     mode, capture = spec["mode"], spec.get("capture", False)
+    ok_body = spec.get("ok_body", "").encode()
     cql = spec.get("protocol") == "cql"
     conn = (CqlConn if cql else Conn)(spec["host"], spec["port"])
-    lat, errors, bodies = [], 0, {}
+    lat, at, errors, bodies = [], [], 0, {}
     clock = time.perf_counter
 
     def send(i, t0):
@@ -145,11 +148,13 @@ def worker(idx, spec, requests, barrier, queue):
             bodies.setdefault("error", repr(e))
             return
         lat.append(clock() - t0)
-        if status >= 300:
+        if status >= 300 or ok_body not in body[:100]:
             errors += 1
             lat.pop()
             bodies.setdefault("error", body[:200].decode("utf-8", "replace"))
-        elif capture:
+            return
+        at.append(t0)
+        if capture:
             bodies[i] = body.decode("latin-1" if cql else "utf-8")
 
     barrier.wait()
@@ -173,7 +178,7 @@ def worker(idx, spec, requests, barrier, queue):
             send(k % n, due)
             k += c
     conn.close()
-    queue.put((idx, start, clock(), lat, errors, conn.opened, bodies))
+    queue.put((idx, start, clock(), lat, errors, conn.opened, bodies, at))
 
 
 def run(spec):
@@ -203,6 +208,9 @@ def run(spec):
         "first_error": first_error,
         "connections": sum(p[5] for p in parts),
     }
+    if spec.get("times"):
+        first = min(p[1] for p in parts)
+        out["times_s"] = [round(t - first, 3) for p in parts for t in p[7]]
     if spec.get("capture"):
         out["bodies"] = [bodies.get(i) for i in range(len(requests))]
     return out

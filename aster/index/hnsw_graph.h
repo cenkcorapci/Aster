@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "aster/core/disk_reads.h"
 #include "aster/core/memory.h"
 #include "aster/core/status.h"
 
@@ -164,6 +165,13 @@ class HnswGraph {
   }
   void PrefetchNeighbors(uint32_t node) const {
     __builtin_prefetch(links() + layer0_[node]);
+  }
+  // The same from the disk, on layer 0.
+  void ReadAheadNeighbors(uint32_t node) const {
+    if (view_ != nullptr) {
+      ReadPages(view_ + layer0_[node],
+                (HnswLayer0MaxDegree(params_) + 1) * sizeof(uint32_t));
+    }
   }
 
   // Heap bytes held by the graph.

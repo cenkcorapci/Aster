@@ -65,6 +65,10 @@ class HnswBuilder {
   // becomes true. `cancel` must outlive the call.
   void set_cancel(const std::atomic<bool>* cancel) { cancel_ = cancel; }
 
+  // Compares these vectors instead of those given to Build or Extend, which
+  // they are a smaller copy of, in the same slots. Null: no longer.
+  void set_compared(const CompactVectorStore* vectors) { compared_ = vectors; }
+
   // Diversity heuristic from the HNSW paper, using Score (higher = closer):
   // keep a candidate only if it is closer to `base` than to every neighbor
   // already selected. Returns at most `max_keep` node ids.
@@ -79,6 +83,7 @@ class HnswBuilder {
   uint64_t seed_;
   unsigned threads_;
   const std::atomic<bool>* cancel_ = nullptr;
+  const CompactVectorStore* compared_ = nullptr;
 };
 
 }  // namespace aster

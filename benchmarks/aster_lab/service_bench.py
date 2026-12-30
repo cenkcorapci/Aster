@@ -1,14 +1,16 @@
 """L3: standalone services under equal cgroup limits, one at a time."""
 
+import itertools
 import json
 import random
+import re
 import shutil
 import subprocess
 import time
 import uuid
 from pathlib import Path
 
-from . import services
+from . import services, workloads
 from .datasets import recall
 from .stats import percentile
 
@@ -42,9 +44,10 @@ class Server:
             self.data.mkdir(parents=True)
             data = f"{self.data}:{data}"
         sh("docker", "run", "-d", "--name", self.name, "--network", self.network,
-           "--label", "aster-lab=1",
+           "--label", "aster-lab=1", "--ulimit", "nofile=1048576",
            f"--cpuset-cpus={p['server_cpuset']}", f"--memory={p['memory']}",
            f"--memory-swap={p['memory']}", "-v", data, *volumes,
+           *getattr(self.adapter, "docker_args", ()),
            self.system["image"], *self.adapter.command)
         self.started = t0
         return self
@@ -57,15 +60,23 @@ class Server:
         if self.data:
             shutil.rmtree(self.data, ignore_errors=True)
 
+    def restart(self, client):
+        """Stops and starts the server; returns the seconds until it answers."""
+        sh("docker", "stop", "-t", "60", self.name)
+        self.started = time.time()
+        sh("docker", "start", self.name)
+        return client.wait_healthy(self)
+
     def cgroup(self):
         out = sh("docker", "exec", self.name, "sh", "-c",
                  "cd /sys/fs/cgroup; echo current $(cat memory.current); "
-                 "echo peak $(cat memory.peak); cat memory.stat cpu.stat")
+                 "echo peak $(cat memory.peak); cat memory.stat cpu.stat io.stat")
         kv = dict(line.split()[:2] for line in out.splitlines() if " " in line)
+        kv["rbytes"] = sum(map(int, re.findall(r"rbytes=(\d+)", out)))
         keys = {"current": "memory_current", "peak": "memory_peak",
                 "anon": "memory_anon", "file": "memory_file",
                 "usage_usec": "cpu_usec", "nr_throttled": "cpu_throttled",
-                "pgmajfault": "major_faults"}
+                "pgmajfault": "major_faults", "rbytes": "read_bytes"}
         return {v: int(kv[k]) for k, v in keys.items() if k in kv}
 
     def disk_bytes(self):
@@ -81,6 +92,7 @@ class Client:
 
     def __init__(self, work, network, cpuset):
         self.work, self.name = Path(work), f"aster-lab-client-{uuid.uuid4().hex[:8]}"
+        self.calls = itertools.count(1)  # used by two threads
         shutil.copy(Path(__file__).with_name("loadgen.py"), self.work)
         sh("docker", "run", "-d", "--rm", "--name", self.name, "--label",
            "aster-lab=1", "--network", network, f"--cpuset-cpus={cpuset}",
@@ -92,14 +104,15 @@ class Client:
     def load(self, server, requests, **spec):
         # Every call has files of its own. Docker Desktop can show a container
         # the old content of a file that was written again under the same name.
-        self.calls = getattr(self, "calls", 0) + 1
-        adhoc, name = self.work / f"adhoc-{self.calls}.bin", f"spec-{self.calls}.json"
+        call = next(self.calls)
+        adhoc, name = self.work / f"adhoc-{call}.bin", f"spec-{call}.json"
         if not isinstance(requests, str):
             services.write_requests(adhoc, requests)
             requests = adhoc.name
         spec = {"protocol": getattr(server.adapter, "protocol", "http"),
                 "host": server.name, "port": server.adapter.port,
-                "requests": f"/work/{requests}", "concurrency": 1, **spec}
+                "requests": f"/work/{requests}", "concurrency": 1,
+                "ok_body": getattr(server.adapter, "ok_body", ""), **spec}
         path, out = self.work / name, self.work / f"{name}.out"
         path.write_text(json.dumps(spec))
         try:
@@ -177,6 +190,8 @@ def run_one(system, ds, profile, cfg, client, network, raw_path):
                 time.sleep(0.25)
             res["index_wait_s"] = time.time() - t0
             res["searchable_s"] = res["ingest_s"] + res["index_wait_s"]
+            for r in getattr(a, "reload", list)():
+                client.call(srv, r)
             c1 = srv.cgroup()
             res["build_cpu_s"] = (c1["cpu_usec"] - c0["cpu_usec"]) / 1e6
             # Searches are timed once background work is over. What that takes
@@ -220,21 +235,28 @@ def run_one(system, ds, profile, cfg, client, network, raw_path):
                     client.load(srv, queries, mode="closed", concurrency=16,
                                 seconds=cfg["warmup_s"])
                 for load in cfg["loads"]:
-                    before = srv.cgroup()["cpu_usec"]
+                    before = srv.cgroup()
                     m = client.load(srv, queries, **load)
-                    s = summarize(m, srv.cgroup()["cpu_usec"] - before)
+                    after = srv.cgroup()
+                    s = summarize(m, after["cpu_usec"] - before["cpu_usec"])
+                    s["read_bytes_per_query"] = (
+                        after["read_bytes"] - before["read_bytes"]) / max(s["requests"], 1)
                     point["loads"].append({**load, **s})
                     raw[f"{target}/{json.dumps(load, sort_keys=True)}"] = m["latencies_ms"]
                 res["targets"].append(point)
             res["cgroup"] = srv.cgroup()
             raw_path.write_text(json.dumps(raw))
         except Exception as e:  # recorded as a failed run, never as zero QPS
-            res["failure"] = str(e)
-            st = srv.state()
-            res["container_state"] = {x: st.get(x) for x in
-                                      ("Status", "OOMKilled", "ExitCode")}
-            res["log_tail"] = sh("docker", "logs", "--tail", "20", srv.name, check=False)
+            res.update(failure(srv, e))
     return res
+
+
+def failure(srv, e):
+    st = srv.state()
+    return {"failure": str(e) or repr(e),
+            "container_state": {x: st.get(x) for x in
+                                ("Status", "OOMKilled", "ExitCode")},
+            "log_tail": sh("docker", "logs", "--tail", "20", srv.name, check=False)}
 
 
 def run(manifest, load_dataset, out_dir, log):
@@ -254,10 +276,19 @@ def run(manifest, load_dataset, out_dir, log):
                 for system in order:
                     raw = out_dir / "raw" / f"{spec['name']}-{system['name']}-{rep}.json"
                     raw.parent.mkdir(exist_ok=True)
-                    r = run_one(system, ds, manifest["profile"], manifest["config"],
-                                client, network, raw)
+                    args = (system, ds, manifest["profile"], manifest["config"],
+                            client, network, raw)
+                    workload = manifest.get("workload")
+                    r = (workloads.run_one(workload, *args) if workload else
+                         run_one(*args))
                     r.update(system=system["name"], dataset=ds.provenance, rep=rep)
                     results.append(r)
+                    if workload:
+                        log(f"{spec['name']} rep {rep} {system['name']}: " +
+                            (r.get("failure") or json.dumps({
+                                k: v for k, v in r.items()
+                                if not isinstance(v, (dict, list))})))
+                        continue
                     log(f"{spec['name']} rep {rep} {system['name']}: " +
                         (r.get("failure") or f"searchable {r['searchable_s']:.1f}s " +
                          " ".join(f"[{t['target']} ef={t['ef']} r={t['recall']:.3f} " +

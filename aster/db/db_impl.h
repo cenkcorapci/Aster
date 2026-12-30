@@ -242,7 +242,9 @@ class Db::Impl {
   // The next three need compaction_mu_.
   // Merges segments until neither compaction trigger applies.
   Status RunCompactions();
-  std::vector<size_t> PickCompaction(const View& view) const;
+  // The positions of what to merge next, except of the segments in `busy`.
+  std::vector<size_t> PickCompaction(
+      const View& view, const std::vector<uint64_t>& busy = {}) const;
   // Replaces the segments at the given positions of `view`, which must be the
   // current one, by their merge. Fails with kUnavailable once *cancel is true.
   // `extend_graph`: continue from the largest input graph where possible.
@@ -280,6 +282,13 @@ class Db::Impl {
   // began.
   Status InstallIndexes(const Segment& segment, const BuildGraph& build_graph,
                         const std::atomic<bool>& cancel);
+  // A copy of `vectors` in int8 codes, for building a graph when the vectors do
+  // not fit into the memory: a build compares them in random order, hundreds of
+  // times each. In a file that is gone when the copy is. Null when there is no
+  // need or no gain. `lists` is the memory that the build itself takes.
+  Result<std::shared_ptr<const CompactVectorStore>> CopyForBuild(
+      const CompactVectorStore& vectors, Metric metric, uint64_t lists,
+      const std::string& name) const;
   Result<std::unique_ptr<VectorIndex>> MakeIndex(
       const Segment& segment, size_t field, const BuildGraph& build_graph,
       const std::atomic<bool>& cancel) const;
@@ -303,6 +312,9 @@ class Db::Impl {
   void FlushLoop();
   void CompactionLoop();
   void IndexLoop();
+  // Segments that the next compaction will take soon, so that graphs of their
+  // own would be wasted work. Needs background_mu_.
+  std::vector<uint64_t> SoonMerged() const;
   void RequestFlush();
   void RequestCompaction();
   void RequestIndexBuild();
@@ -432,6 +444,7 @@ class Db::Impl {
   std::atomic<bool> cancel_builds_{false};
   // Segments being merged; building their own graphs would be wasted work.
   std::vector<uint64_t> compacting_;
+  int compactions_running_ = 0;  // calls of RunCompactions()
 
   std::thread flush_thread_;
   std::thread compaction_thread_;

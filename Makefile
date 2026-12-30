@@ -44,7 +44,8 @@
 #   make bench-verify-docs        # fail if they are stale
 
 .PHONY: bench-lab-venv bench-lab-test bench-smoke bench-engine bench-server \
-	bench-single-core bench-report bench-docs bench-verify-docs
+	bench-single-core bench-million bench-small-memory \
+	bench-collections bench-sustained bench-report bench-docs bench-verify-docs
 .PHONY: help bench-local bench-minio bench-clean bench-test bench-vs-test install-test docker-image test \
 	bench-vs-milvus bench-vs-milvus-smoke bench-vs-milvus-clean \
 	bench-vs-qdrant bench-vs-qdrant-smoke bench-vs-qdrant-clean \
@@ -232,6 +233,12 @@ bench-server: bench-lab-venv docker-image
 
 bench-single-core: bench-lab-venv docker-image
 	$(LAB) run benchmarks/manifests/single-core.json
+
+# More rows, less memory, many collections, steady writes. Each takes up to an
+# hour, so they are run one by one.
+bench-million bench-small-memory bench-collections bench-sustained: \
+		bench-%: bench-lab-venv
+	$(LAB) run benchmarks/manifests/$*.json
 
 bench-report: bench-lab-venv
 	$(LAB) report bench-results/$(RUN_ID)

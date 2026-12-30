@@ -7,6 +7,7 @@
 #include <fstream>
 #include <string>
 
+#include "aster/platform/mapped_file.h"
 #include "aster/platform/memory_storage.h"
 #include "aster/platform/posix_storage.h"
 #include "aster/platform/s3_fake.h"
@@ -14,6 +15,42 @@
 
 namespace aster {
 namespace {
+
+TEST(MappedFile, RangesAndHintsStayInside) {
+  const std::string path = ::testing::TempDir() + "/aster_mapped";
+  const std::string text(10000, 'x');
+  std::ofstream(path, std::ios::binary) << text;
+  auto opened = MappedFile::Open(path);
+  ASSERT_TRUE(opened.ok()) << opened.status().message();
+  const MappedFile& file = *opened.value();
+  EXPECT_EQ(file.view(), text);
+  EXPECT_EQ(file.slice(9990, 10).size(), 10u);
+  EXPECT_TRUE(file.slice(9990, 11).empty());
+  EXPECT_TRUE(file.slice(10001, 0).empty());
+  EXPECT_TRUE(file.slice(5, SIZE_MAX).empty());
+  for (const auto& [offset, length] : {std::pair<size_t, size_t>{0, 10000},
+                                       {5000, 5000},
+                                       {5000, 5001},
+                                       {20000, 1},
+                                       {1, SIZE_MAX},
+                                       {0, 0}}) {
+    file.AdviseRandom(offset, length);
+    file.AdviseSequential(offset, length);
+    file.Prefault(offset, length);
+  }
+  // The view outlives the name.
+  std::remove(path.c_str());
+  EXPECT_EQ(file.view(), text);
+  EXPECT_FALSE(MappedFile::Open(path).ok());
+
+  std::ofstream(path, std::ios::binary).flush();
+  auto empty = MappedFile::Open(path);
+  ASSERT_TRUE(empty.ok());
+  EXPECT_EQ(empty.value()->size(), 0u);
+  EXPECT_TRUE(empty.value()->slice(0, 1).empty());
+  empty.value()->Prefault(0, 1);
+  std::remove(path.c_str());
+}
 
 TEST(MemoryStorage, PutGetListRemove) {
   MemoryStorage store;

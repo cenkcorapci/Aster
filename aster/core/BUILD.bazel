@@ -8,6 +8,7 @@ cc_library(
     srcs = [
         "cbor.cc",
         "crc32.cc",
+        "disk_reads.cc",
         "hash.cc",
         "memory.cc",
         "resources.cc",
@@ -16,6 +17,7 @@ cc_library(
     hdrs = [
         "cbor.h",
         "crc32.h",
+        "disk_reads.h",
         "features.h",
         "hash.h",
         "memory.h",

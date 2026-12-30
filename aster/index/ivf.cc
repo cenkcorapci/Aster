@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "aster/core/crc32.h"
+#include "aster/core/disk_reads.h"
 #include "aster/core/thread_pool.h"
 #include "aster/core/topk_heap.h"
 #include "aster/vector/distance.h"
@@ -406,6 +407,12 @@ class IvfIndex final : public VectorIndex {
             const RowMask* hidden, TopKHeap& heap, size_t* found) const {
     constexpr size_t kAhead = 4;
     const std::vector<uint32_t>& slots = *live_slots_;
+    DiskReads& reads = DiskReads::OfThread();
+    if constexpr (requires { scorer.ReadAhead(uint32_t{0}); }) {
+      if (reads.active()) {
+        for (uint32_t row : members) scorer.ReadAhead(slots[row]);
+      }
+    }
     packed_internal::ScoreEach(
         scorer,
         [&](size_t i) {
@@ -420,6 +427,7 @@ class IvfIndex final : public VectorIndex {
           ++*found;
           heap.Push(score, members[i]);
         });
+    reads.Update(members.size() / 16 + 1);
   }
 
   Metric metric_;

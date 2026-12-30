@@ -202,7 +202,9 @@ PackedPairs::PackedPairs(Metric metric, const CompactVectorStore& store)
     weight_.resize(count);
     std::vector<float> row(dim_);
     const FloatKernel dot = DotKernel();
+    PassAhead ahead(base_, count * stride_);
     for (size_t i = 0; i < count; ++i) {
+      ahead.At(i * stride_);
       Float16Decode(base_ + i * stride_, dim_, row.data());
       weight_[i] = InverseNorm(dot(row.data(), row.data(), dim_));
     }
@@ -241,7 +243,9 @@ PackedPairs::PackedPairs(Metric metric, const CompactVectorStore& store)
   binary_ = enc == VectorEncoding::kBinaryRabitq;
   weight_.resize(count);
   if (metric == Metric::kL2) norm2_.resize(count);
+  PassAhead ahead(base_, count * stride_);
   for (size_t i = 0; i < count; ++i) {
+    ahead.At(i * stride_);
     const uint8_t* p = base_ + i * stride_;
     const float scale = packed_internal::LoadF32(p);
     float code_norm2;
@@ -264,7 +268,10 @@ void PackedPairs::InitFloat(size_t count) {
   if (metric_ != Metric::kCosine) return;
   weight_.resize(count);
   const FloatKernel dot = DotKernel();
+  const size_t stride = row_stride_ * sizeof(float);
+  PassAhead ahead(rows_, count * stride);
   for (size_t i = 0; i < count; ++i) {
+    ahead.At(i * stride);
     const float* v = rows_ + i * row_stride_;
     weight_[i] = InverseNorm(dot(v, v, dim_));
   }

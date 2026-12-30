@@ -1,0 +1,72 @@
+{
+  "name": "sustained",
+  "schema": 1,
+  "level": "L3",
+  "seed": 42,
+  "repetitions": 3,
+  "workload": "sustained",
+  "profile": {
+    "name": "standard-4c-4g",
+    "server_cpuset": "0-3",
+    "client_cpuset": "4-7",
+    "cores": 4,
+    "memory": "4g"
+  },
+  "datasets": [
+    {
+      "name": "glove",
+      "n": 400000
+    }
+  ],
+  "systems": [
+    {
+      "name": "Aster 1.10.2",
+      "adapter": "aster",
+      "image": "ghcr.io/cenkcorapci/aster:1.10.2"
+    },
+    {
+      "name": "Qdrant 1.21.0",
+      "adapter": "qdrant",
+      "image": "qdrant/qdrant:v1.21.0"
+    },
+    {
+      "name": "Milvus 3.0.8",
+      "adapter": "milvus",
+      "image": "milvusdb/milvus:v3.0.8"
+    }
+  ],
+  "config": {
+    "top_k": 10,
+    "index": {
+      "m": 16,
+      "ef_construction": 200
+    },
+    "tuning_queries": 500,
+    "queries": 2000,
+    "ready_timeout_s": 1800,
+    "ingest": {
+      "batch": 256,
+      "concurrency": 4
+    },
+    "initial_rows": 100000,
+    "seconds": 240,
+    "window_s": 10,
+    "writes": {
+      "batches_per_s": 10,
+      "batch": 100,
+      "new_share": 0.7,
+      "concurrency": 4
+    },
+    "search_clients": 4,
+    "recall_target": 0.95,
+    "ef_grid": [
+      16,
+      32,
+      64,
+      128,
+      256,
+      512,
+      1024
+    ]
+  }
+}
