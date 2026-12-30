@@ -12,7 +12,8 @@ section 9 maps properties P1–P6 to the definitions here.
 
 ## Status
 
-TLC checks all specs without errors within the bundled bounds (see below). They cover the
+The completed safety checks below ran without errors within their listed bounds. The index
+and replication models cover the
 states of an index, `PENDING → BUILDING → READY`, and a build that is given up
 (`AbortBuild`, at most `MaxAborts` times), not only one that a crash ends. Replication needs
 no actions for this: which state a segment is in stays inside `AsterLsmIndex`.
@@ -55,6 +56,58 @@ done
 java -XX:+UseParallelGC -jar tla2tools.jar -workers auto AsterTombstones.tla
 java -XX:+UseParallelGC -jar tla2tools.jar -workers auto -config AsterTombstonesExpiry.cfg AsterTombstones.tla
 ```
+
+## Voter changes and virtual-node resizing
+
+- [AsterMembership.tla](AsterMembership.tla) models a topology record and a
+  collection record across a voter change, settle pass, and disk wipe.
+  `OneHistory` checks that any two chosen values of the same record belong to a
+  single history. `VotesWithinEpoch` checks that an acceptor knows the epoch
+  in which it votes.
+- [AsterResize.tla](AsterResize.tla) models copying one row between two
+  virtual-node layouts while reads, writes, and resize workers overlap.
+  `ReadsSeeAckedWrites` checks that a successful quorum read sees the newest
+  row version acknowledged before it began, or a later version.
+  `StableIsComplete` checks the same property for every read quorum of a
+  stable layout. A tombstone is another row version in this model.
+
+| Config | Scenario | Distinct states |
+| --- | --- | ---: |
+| `AsterMembershipQuick.cfg` | Three nodes, a voter removal, two collection proposals | 20,159 |
+| `AsterMembershipLateUnacked.cfg` | Three voters, a disk wipe, late requests from expired proposals | 74,396 |
+| `AsterResizeCluster.cfg` | Three replicas, two workers, one write | 4,527,095 |
+| `AsterResizeServer.cfg` | One replica, two workers, two writes | 104,076 |
+| `AsterResizeStamp.cfg` | One replica, two workers and two writes with independent timestamp ordering | 1,355,403 |
+| `AsterResizeUnsplit.cfg` | Three replicas, one worker, split from the head collection | 1,266,625 |
+| `AsterResizeUnsplitWorkers.cfg` | Two replicas, two workers, split from the head collection | 450,489 |
+
+Run these safety checks from `tla/`:
+
+```bash
+for scenario in Quick LateUnacked; do
+  java -XX:+UseParallelGC -jar tla2tools.jar -config "AsterMembership$scenario.cfg" AsterMembership.tla
+done
+for scenario in Cluster Server Stamp Unsplit UnsplitWorkers; do
+  java -XX:+UseParallelGC -jar tla2tools.jar -config "AsterResize$scenario.cfg" AsterResize.tla
+done
+```
+
+The membership model bounds the number of proposals, settle passes and disk wipes.
+It abstracts gossip and placement away from the durable vote protocol. Its disk
+takeover rule waits for enough replies to intersect every relevant voter majority
+and lets proposals that counted an old incarnation's promises expire.
+
+The resize model bounds writes, resizes and cancels. It abstracts the input to
+one row and each layout to the part containing that row. Retirement needs fence
+coverage on the old replicas before the head can publish a stable layout.
+Resizing and replica movement together, tombstone expiration during a resize,
+and consistency levels other than quorum are outside these bounds.
+
+The targeted counterexample configurations disable a rule or select a weaker
+protocol variant. See [membership findings](membership-findings.md) and
+[resize findings](resize-findings.md) for the scenarios and code requirements.
+The `Progress` configs use a violation of `NoProgress` as a witness that one
+schedule succeeds. They do not prove liveness under arbitrary scheduling.
 
 ## The two specs of storage and how they compose
 
