@@ -74,9 +74,8 @@ std::vector<std::vector<float>> MakeCorpus(const CorpusConfig& cfg,
     float norm_sq = 0.0f;
     for (uint32_t d = 0; d < cfg.dim; ++d) {
       const float center =
-          ((d + static_cast<uint32_t>(c) * 3u) % cfg.dim < cfg.dim / 4u)
-              ? 1.0f
-              : 0.0f;
+          ((d + static_cast<uint32_t>(c) * 3u) % cfg.dim < cfg.dim / 4u) ? 1.0f
+                                                                         : 0.0f;
       v[d] = center + noise(rng);
       norm_sq += v[d] * v[d];
     }

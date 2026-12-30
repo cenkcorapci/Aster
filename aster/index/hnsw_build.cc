@@ -16,9 +16,9 @@
 namespace aster {
 namespace {
 
-using hnsw_internal::Ordered;
 using hnsw_internal::Better;
 using hnsw_internal::GreedyDescent;
+using hnsw_internal::Ordered;
 using hnsw_internal::ScoredNode;
 using hnsw_internal::SearchLayer;
 using hnsw_internal::SearchLayers;
@@ -32,8 +32,8 @@ constexpr uint32_t kBatchFraction = 50;  // batch <= inserted / 50
 
 uint8_t SampleLevel(const HnswParams& params, std::mt19937_64& rng) {
   if (params.m <= 1) return 0;
-  std::uniform_real_distribution<double> uni(
-      std::numeric_limits<double>::min(), 1.0);
+  std::uniform_real_distribution<double> uni(std::numeric_limits<double>::min(),
+                                             1.0);
   const double ml = 1.0 / std::log(static_cast<double>(params.m));
   const double level = std::floor(-std::log(uni(rng)) * ml);
   return static_cast<uint8_t>(
@@ -120,10 +120,9 @@ class GraphBuild {
   }
 
   HnswGraph Take(std::vector<uint32_t> row_ordinals) && {
-    return HnswGraph::FromRecords(params_, std::move(levels_),
-                                  std::move(row_ordinals), entry_,
-                                  std::move(base_), std::move(upper_),
-                                  std::move(upper_at_));
+    return HnswGraph::FromRecords(
+        params_, std::move(levels_), std::move(row_ordinals), entry_,
+        std::move(base_), std::move(upper_), std::move(upper_at_));
   }
 
  private:
@@ -141,18 +140,16 @@ class GraphBuild {
     return layer == 0 ? HnswLayer0MaxDegree(params_) : params_.m;
   }
   uint32_t* Record(uint32_t node, uint16_t layer) {
-    return layer == 0
-               ? base_.data() + node * base_stride_
-               : upper_.data() +
-                     (size_t{upper_at_[node]} + layer - 1) * upper_stride_;
+    return layer == 0 ? base_.data() + node * base_stride_
+                      : upper_.data() + (size_t{upper_at_[node]} + layer - 1) *
+                                            upper_stride_;
   }
   NeighborList Neighbors(uint32_t node, uint16_t layer) {
     const uint32_t* record = Record(node, layer);
     return {record + 1, record[0]};
   }
   size_t ListIndex(uint32_t node, uint16_t layer) const {
-    return layer == 0 ? node
-                      : levels_.size() + upper_at_[node] + layer - 1;
+    return layer == 0 ? node : levels_.size() + upper_at_[node] + layer - 1;
   }
 
   template <typename Fn>
@@ -403,7 +400,8 @@ class GraphBuild {
     candidates.resize(ids.size());
     packed_internal::ScoreEach(
         FromNode{pairs_, target.node}, [&](size_t i) { return ids[i]; }, 0,
-        ids.size(), [&](size_t i, float score) {
+        ids.size(),
+        [&](size_t i, float score) {
           candidates[i] = {Ordered(score), ids[i]};
         });
     std::sort(candidates.begin(), candidates.end(), Better);
@@ -472,8 +470,7 @@ struct SlotPairs {
   void Four(uint32_t a, const uint32_t* b, float* out) const
     requires requires { pairs.Four(a, b, out); }
   {
-    const uint32_t at[4] = {slots[b[0]], slots[b[1]], slots[b[2]],
-                            slots[b[3]]};
+    const uint32_t at[4] = {slots[b[0]], slots[b[1]], slots[b[2]], slots[b[3]]};
     pairs.Four(slots[a], at, out);
   }
   void Prefetch(uint32_t b) const { pairs.Prefetch(slots[b]); }
@@ -516,8 +513,7 @@ std::vector<uint32_t> HnswBuilder::SelectNeighborsHeuristic(
                          ? a.score > b.score
                          : candidates[a.id].first < candidates[b.id].first;
             });
-  std::vector<uint32_t> selected(
-      std::min<size_t>(max_keep, candidates.size()));
+  std::vector<uint32_t> selected(std::min<size_t>(max_keep, candidates.size()));
   selected.resize(SelectDiverse(
       ordered.data(), ordered.size(), static_cast<uint32_t>(selected.size()),
       [&](uint32_t a, uint32_t b) {
@@ -566,7 +562,8 @@ Result<HnswGraph> HnswBuilder::Build(const CompactVectorStore& vectors,
   if (auto st = CheckParams(params_); !st.ok()) return st;
   if (row_ordinals.empty()) return HnswGraph(params_);
   const size_t n = slots.empty() ? vectors.size() : slots.size();
-  if (auto st = CheckInput(params_, n, row_ordinals.size()); !st.ok()) return st;
+  if (auto st = CheckInput(params_, n, row_ordinals.size()); !st.ok())
+    return st;
 
   std::mt19937_64 rng(seed_);
   std::vector<uint8_t> levels(n);
@@ -574,13 +571,14 @@ Result<HnswGraph> HnswBuilder::Build(const CompactVectorStore& vectors,
   std::vector<uint32_t> order = InsertionOrder(levels, rng);
 
   const PackedPairs pairs(metric_, vectors);
-  return VisitNodes(pairs, slots, [&](const auto& pair_scorer)
-                                      -> Result<HnswGraph> {
-    GraphBuild<std::decay_t<decltype(pair_scorer)>> build(
-        pair_scorer, params_, threads_, std::move(levels), std::move(order));
-    if (!build.Run(1, cancel_)) return Cancelled();
-    return std::move(build).Take(std::move(row_ordinals));
-  });
+  return VisitNodes(pairs, slots,
+                    [&](const auto& pair_scorer) -> Result<HnswGraph> {
+                      GraphBuild<std::decay_t<decltype(pair_scorer)>> build(
+                          pair_scorer, params_, threads_, std::move(levels),
+                          std::move(order));
+                      if (!build.Run(1, cancel_)) return Cancelled();
+                      return std::move(build).Take(std::move(row_ordinals));
+                    });
 }
 
 Result<HnswGraph> HnswBuilder::Extend(const HnswGraph& base,
@@ -589,7 +587,8 @@ Result<HnswGraph> HnswBuilder::Extend(const HnswGraph& base,
                                       std::vector<uint32_t> row_ordinals,
                                       std::span<const uint32_t> slots) {
   const size_t n = slots.empty() ? vectors.size() : slots.size();
-  if (auto st = CheckInput(params_, n, row_ordinals.size()); !st.ok()) return st;
+  if (auto st = CheckInput(params_, n, row_ordinals.size()); !st.ok())
+    return st;
   if (base_slots.size() != base.node_count()) {
     return Status::InvalidArgument("hnsw build: base_slots size mismatch");
   }
@@ -633,14 +632,15 @@ Result<HnswGraph> HnswBuilder::Extend(const HnswGraph& base,
   Shuffle(std::span(order).subspan(kept), rng);
 
   const PackedPairs pairs(metric_, vectors);
-  return VisitNodes(pairs, slots, [&](const auto& pair_scorer)
-                                      -> Result<HnswGraph> {
-    GraphBuild<std::decay_t<decltype(pair_scorer)>> build(
-        pair_scorer, params_, threads_, std::move(levels), std::move(order));
-    build.Adopt(base, base_slots, base_of, kept);
-    if (!build.Run(kept, cancel_)) return Cancelled();
-    return std::move(build).Take(std::move(row_ordinals));
-  });
+  return VisitNodes(pairs, slots,
+                    [&](const auto& pair_scorer) -> Result<HnswGraph> {
+                      GraphBuild<std::decay_t<decltype(pair_scorer)>> build(
+                          pair_scorer, params_, threads_, std::move(levels),
+                          std::move(order));
+                      build.Adopt(base, base_slots, base_of, kept);
+                      if (!build.Run(kept, cancel_)) return Cancelled();
+                      return std::move(build).Take(std::move(row_ordinals));
+                    });
 }
 
 }  // namespace aster

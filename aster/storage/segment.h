@@ -50,8 +50,7 @@ class Segment {
   static std::shared_ptr<const Segment> Build(uint64_t id, Metric metric,
                                               std::vector<Row> rows);
   static std::shared_ptr<const Segment> Build(
-      uint64_t id, Metric metric,
-      std::shared_ptr<std::vector<Row>> rows);
+      uint64_t id, Metric metric, std::shared_ptr<std::vector<Row>> rows);
 
   // Segment over rows that hold their own vectors, if any.
   static std::shared_ptr<const Segment> Build(
@@ -189,9 +188,9 @@ class Segment {
   // When `tags` is non-empty, only ordinals matching the tag bitmap AND are
   // scored (post-filter / bitmap-driven exact scan — docs/indexing.md §7).
   // Unfiltered: exact while not READY; HNSW graph after READY (when present).
-  std::vector<SearchHit> Search(
-      VectorView query, uint32_t top_k, uint32_t ef_search,
-      const std::set<std::string>& tags = {}) const;
+  std::vector<SearchHit> Search(VectorView query, uint32_t top_k,
+                                uint32_t ef_search,
+                                const std::set<std::string>& tags = {}) const;
 
   // Same search returning positions in rows(). Rows in `hidden` are neither
   // returned nor counted. `ef_search` is the number of lists to read when the
@@ -238,7 +237,7 @@ class Segment {
   struct Expired {
     std::shared_ptr<const RowMask> hidden;  // the input
     std::shared_ptr<const RowMask> all;
-    size_t count = 0;    // of rows that expired
+    size_t count = 0;  // of rows that expired
     Timestamp made = 0;
     Timestamp next = 0;  // when the next row expires
   };

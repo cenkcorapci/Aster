@@ -188,7 +188,8 @@ TEST(Cbor, EncodeLongStringAndArray) {
 }
 
 TEST(Cbor, JsonScientificAndLiterals) {
-  auto parsed = ParseJson(R"({"n":1.5e2,"neg":-3,"t":true,"f":false,"z":null})");
+  auto parsed =
+      ParseJson(R"({"n":1.5e2,"neg":-3,"t":true,"f":false,"z":null})");
   ASSERT_TRUE(parsed.ok());
   const auto& m = parsed.value().as_map();
   EXPECT_TRUE(m.at("t").as_bool());

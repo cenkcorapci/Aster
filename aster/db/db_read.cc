@@ -5,8 +5,8 @@
 #include <cmath>
 #include <functional>
 #include <limits>
-#include <optional>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 
@@ -160,8 +160,8 @@ void Db::Impl::ForEachRow(const RowVisitor& visit) const {
             tables[other].rows->Find(row.id, hash, tables[other].snapshot);
         if (found == ConcurrentMemtable::kNone) continue;
         const RowStamp theirs = StampOf(tables[other].rows->row(found));
-        replaced = other < t ? !NewerThan(stamp, theirs)
-                             : NewerThan(theirs, stamp);
+        replaced =
+            other < t ? !NewerThan(stamp, theirs) : NewerThan(theirs, stamp);
       }
       if (!replaced) visit(row.id, stamp, row.dead(reading.now));
     }
@@ -211,9 +211,8 @@ Result<std::vector<SearchHit>> Db::Impl::Search(
           (request.like.empty() ? 0 : 1) + (request.exclude.empty() ? 0 : 1),
       0x7FFFFFFFu));
   std::vector<SearchHit> hits =
-      targets.size() == 1
-          ? SearchTarget(reading, targets[0], want, request)
-          : SearchTargets(reading, targets, want, request);
+      targets.size() == 1 ? SearchTarget(reading, targets[0], want, request)
+                          : SearchTargets(reading, targets, want, request);
   if (request.cancel != nullptr && *request.cancel) {
     return Status::Cancelled("query stopped");
   }
@@ -262,7 +261,8 @@ Result<std::vector<Db::Impl::Target>> Db::Impl::ResolveTargets(
   }
   if (!schema_.named()) {
     if (!request.fields.empty()) {
-      return Status::InvalidArgument("vectors of this collection have no names");
+      return Status::InvalidArgument(
+          "vectors of this collection have no names");
     }
     if (!like && request.vector.empty()) return targets;
     Target target;
@@ -271,10 +271,9 @@ Result<std::vector<Db::Impl::Target>> Db::Impl::ResolveTargets(
     if (like) {
       Located row = FindNewest(reading, request.like);
       if (!row.live()) return Status::NotFound("document not found");
-      target.vector =
-          row.memtable != nullptr
-              ? row.memtable->Materialize(row.position).vector
-              : row.segment->MaterializeRow(row.position).vector;
+      target.vector = row.memtable != nullptr
+                          ? row.memtable->Materialize(row.position).vector
+                          : row.segment->MaterializeRow(row.position).vector;
     } else if (IsBitMetric(schema_.metrics()[0])) {
       if (auto st = schema_.CheckField(0, target.vector); !st.ok()) return st;
     } else if (const uint32_t size = schema_.fields()[0].dimension;
@@ -360,7 +359,9 @@ Result<Db::Impl::Target> Db::Impl::ResolveMatch(
   match.column = column;
   match.request.all = query.all;
   if (request.cancel != nullptr) {
-    match.request.stopped = [cancel = request.cancel] { return cancel->load(); };
+    match.request.stopped = [cancel = request.cancel] {
+      return cancel->load();
+    };
   }
   std::vector<QueryTerm>& terms = match.request.terms;
   match.in_memtables.resize(reading.memtables.size());
@@ -417,8 +418,8 @@ Result<Db::Impl::Target> Db::Impl::ResolveMatch(
         any = FindField(row.fields, column).has_value();
       }
       if (!any || row.dead(reading.now)) continue;
-      if (!std::includes(row.tags.begin(), row.tags.end(),
-                         request.tags.begin(), request.tags.end())) {
+      if (!std::includes(row.tags.begin(), row.tags.end(), request.tags.begin(),
+                         request.tags.end())) {
         continue;
       }
       if (memtable.rows->Find(row.id, Hash64(row.id), memtable.snapshot) ==
@@ -440,8 +441,8 @@ Result<Db::Impl::Target> Db::Impl::ResolveMatch(
       }
     }
     match.request.bm25.rows = rows;
-    match.request.bm25.average_length = rows > 0 ? std::max(words / rows, 1.0)
-                                                 : 1.0;
+    match.request.bm25.average_length =
+        rows > 0 ? std::max(words / rows, 1.0) : 1.0;
     for (size_t t = 0; t < terms.size(); ++t) {
       terms[t].weight *= Bm25::Idf(rows, rows_with[t]);
     }
@@ -519,7 +520,8 @@ Status Db::Impl::AddColumns(const Reading& reading,
   for (const auto& [row, hit] : rows) {
     if (bytes > request.max_column_bytes) {
       return Status::InvalidArgument(
-          "the columns of these documents are too large to read at once: ask for "
+          "the columns of these documents are too large to read at once: ask "
+          "for "
           "fewer candidates, hits or columns");
     }
     if (request.cancel != nullptr && *request.cancel) {
@@ -550,9 +552,8 @@ std::vector<SearchHit> Db::Impl::SearchTargets(
   // Deep enough that a row which is good in every field, but best in none, is
   // among the candidates.
   constexpr uint32_t kMinDepth = 100;
-  const uint32_t depth = static_cast<uint32_t>(
-      std::min<uint64_t>(std::max<uint64_t>(uint64_t{top_k} * 2, kMinDepth),
-                         0x7FFFFFFFu));
+  const uint32_t depth = static_cast<uint32_t>(std::min<uint64_t>(
+      std::max<uint64_t>(uint64_t{top_k} * 2, kMinDepth), 0x7FFFFFFFu));
   const size_t n = targets.size();
   constexpr float kMissing = std::numeric_limits<float>::quiet_NaN();
 
@@ -641,13 +642,16 @@ std::vector<SearchHit> Db::Impl::SearchTargets(
   std::vector<FusionField> fields;
   for (const Target& target : targets) {
     if (target.match != nullptr) {
-      fields.push_back(
-          {columns_.columns()[target.match->column].name, target.weight, {}, 0});
+      fields.push_back({columns_.columns()[target.match->column].name,
+                        target.weight,
+                        {},
+                        0});
       continue;
     }
     const VectorField& field = schema_.fields()[target.field];
     fields.push_back({schema_.named() ? field.name : "vector", target.weight,
-                      field.metric, static_cast<uint32_t>(target.vector.size())});
+                      field.metric,
+                      static_cast<uint32_t>(target.vector.size())});
   }
   for (size_t i = 0; i < rows.size(); ++i) {
     for (size_t t = 0; t < n; ++t) {
@@ -665,8 +669,7 @@ std::vector<bool> Db::Impl::FarSegments(const View& view,
   // dist(q, centroid) > (1 + eps) * min dist(q, centroid).
   const size_t n = view.segments.size();
   std::vector<bool> far(n, false);
-  if (!(options_.segment_prune_epsilon > 0.0) || n < 2 ||
-      schema_.named() ||
+  if (!(options_.segment_prune_epsilon > 0.0) || n < 2 || schema_.named() ||
       (options_.metric != Metric::kL2 && options_.metric != Metric::kCosine)) {
     return far;
   }
@@ -733,8 +736,7 @@ std::vector<SearchHit> Db::Impl::SearchTarget(
   const VectorField& field = schema_.fields()[target.field];
   uint32_t effort = request.ef_search;
   if (field.index == IndexKind::kIvf) {
-    effort = request.probes > 0 ? request.probes
-                                : probes_[target.field].load();
+    effort = request.probes > 0 ? request.probes : probes_[target.field].load();
   } else if (effort == 0) {
     effort = ef_search_[target.field].load();
   }
@@ -801,10 +803,10 @@ std::vector<SearchHit> Db::Impl::SearchTarget(
       return;
     }
     if (s.matches != nullptr) {
-      s.hits.assign(s.matches->begin(),
-                    s.matches->begin() +
-                        static_cast<ptrdiff_t>(
-                            std::min<size_t>(want, s.matches->size())));
+      s.hits.assign(
+          s.matches->begin(),
+          s.matches->begin() + static_cast<ptrdiff_t>(
+                                   std::min<size_t>(want, s.matches->size())));
       return;
     }
     if (s.index != nullptr) {
@@ -866,8 +868,8 @@ std::vector<SearchHit> Db::Impl::SearchTarget(
     for (size_t i = 0; i < sources.size(); ++i) {
       Source& s = sources[i];
       if (s.RanDry()) {
-        // Replaced or expired rows used up the list, and what follows it is unknown. Ask
-        // for more and merge again from the start.
+        // Replaced or expired rows used up the list, and what follows it is
+        // unknown. Ask for more and merge again from the start.
         s.want = std::min(s.want * 4, kMaxHits);
         fetch(s);
         refetched = true;
@@ -894,7 +896,9 @@ std::vector<SearchHit> Db::Impl::SearchTarget(
   return results;
 }
 
-size_t Db::Impl::segment_count() const { return CurrentView()->segments.size(); }
+size_t Db::Impl::segment_count() const {
+  return CurrentView()->segments.size();
+}
 
 size_t Db::Impl::column_bytes() const {
   const auto view = CurrentView();  // must outlive the loop

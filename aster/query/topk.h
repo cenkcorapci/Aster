@@ -11,7 +11,6 @@ namespace aster {
 // sources (memtable + segment before compaction, or multiple replicas);
 // the highest-scoring instance wins. Scores are "higher is better".
 std::vector<SearchHit> MergeTopK(
-    const std::vector<std::vector<SearchHit>>& candidate_lists,
-    uint32_t top_k);
+    const std::vector<std::vector<SearchHit>>& candidate_lists, uint32_t top_k);
 
 }  // namespace aster

@@ -38,8 +38,8 @@ BloomFilter BloomFilter::ForKeyCount(size_t keys, double fpp) {
   // max(64, next_pow2(n*10)): docs/sstable-format.md §7.1.
   uint32_t bits = NextPow2(n * 10);
   if (fpp > 0.0 && fpp < 1.0) {
-    const double m =
-        -static_cast<double>(n) * std::log(fpp) / (std::log(2.0) * std::log(2.0));
+    const double m = -static_cast<double>(n) * std::log(fpp) /
+                     (std::log(2.0) * std::log(2.0));
     bits = std::max(bits, NextPow2(static_cast<uint32_t>(m)));
   }
   constexpr uint32_t kHashes = 4;

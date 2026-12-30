@@ -72,8 +72,8 @@ TEST_F(ReplicationTest, QuorumWriteSurvivesReplicaCrashAndRestart) {
   auto coordinator = OpenCoordinator();
 
   coordinator->SetReachable("c", false);
-  ASSERT_TRUE(coordinator->Write(RowFor("doc", 10), ConsistencyLevel::kQuorum)
-                  .ok());
+  ASSERT_TRUE(
+      coordinator->Write(RowFor("doc", 10), ConsistencyLevel::kQuorum).ok());
   EXPECT_EQ(coordinator->pending_hints("c"), 1u);
 
   coordinator->SetReachable("c", true);
@@ -102,8 +102,9 @@ TEST_F(ReplicationTest, DurableHintSurvivesCoordinatorRestart) {
   {
     auto coordinator = OpenCoordinator();
     coordinator->SetReachable("c", false);
-    ASSERT_TRUE(coordinator->Write(RowFor("hinted", 4), ConsistencyLevel::kQuorum)
-                    .ok());
+    ASSERT_TRUE(
+        coordinator->Write(RowFor("hinted", 4), ConsistencyLevel::kQuorum)
+            .ok());
     EXPECT_EQ(coordinator->pending_hints("c"), 1u);
   }
 
@@ -201,14 +202,13 @@ TEST_F(ReplicationTest, LoadQuorumWritesRemainVisible) {
 
   constexpr int kWrites = 10'000;
   for (int i = 1; i <= kWrites; ++i) {
-    const Row row = RowFor("load-" + std::to_string(i % 400),
-                           static_cast<Timestamp>(i));
-    ASSERT_TRUE(coordinator->Write(row, ConsistencyLevel::kQuorum).ok())
-        << i;
+    const Row row =
+        RowFor("load-" + std::to_string(i % 400), static_cast<Timestamp>(i));
+    ASSERT_TRUE(coordinator->Write(row, ConsistencyLevel::kQuorum).ok()) << i;
   }
   for (int i = 0; i < 400; ++i) {
-    const auto value =
-        coordinator->Read("load-" + std::to_string(i), ConsistencyLevel::kQuorum);
+    const auto value = coordinator->Read("load-" + std::to_string(i),
+                                         ConsistencyLevel::kQuorum);
     ASSERT_TRUE(value.ok()) << value.status().message();
     ASSERT_TRUE(value.value().has_value());
     const Timestamp expected =

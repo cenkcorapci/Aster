@@ -1,8 +1,8 @@
 #pragma once
 
-// Between the JSON of the HTTP API and the types of the engine: reads documents,
-// settings and searches, checks them, and writes what is found. The routes are in
-// http_api.cc; docs/tutorials/http-api.md describes the format.
+// Between the JSON of the HTTP API and the types of the engine: reads
+// documents, settings and searches, checks them, and writes what is found. The
+// routes are in http_api.cc; docs/tutorials/http-api.md describes the format.
 
 #include <cstddef>
 #include <memory>

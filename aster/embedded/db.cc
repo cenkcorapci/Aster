@@ -166,10 +166,9 @@ std::vector<SearchHit> Db::Search(const SearchRequest& request) const {
     results.push_back(
         {hit.id, Score(options_.metric, request.vector, row.vector)});
   }
-  std::sort(results.begin(), results.end(),
-            [](const SearchHit& a, const SearchHit& b) {
-              return a.score > b.score;
-            });
+  std::sort(
+      results.begin(), results.end(),
+      [](const SearchHit& a, const SearchHit& b) { return a.score > b.score; });
   return results;
 }
 

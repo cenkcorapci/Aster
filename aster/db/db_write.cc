@@ -54,11 +54,10 @@ bool Db::Impl::AdoptDimension(size_t size) {
   if (schema_.none()) return size == 0;
   // In memory, rows may have vectors of several sizes. Segment files cannot.
   if (!durable()) return true;
-  uint32_t expected = schema_.LayoutFor(schema_.fields()[0].dimension)
-                          .dimension();
-  if (expected == 0 &&
-      adopted_dimension_.compare_exchange_strong(
-          expected, static_cast<uint32_t>(size))) {
+  uint32_t expected =
+      schema_.LayoutFor(schema_.fields()[0].dimension).dimension();
+  if (expected == 0 && adopted_dimension_.compare_exchange_strong(
+                           expected, static_cast<uint32_t>(size))) {
     return size > 0;
   }
   return size == expected;
@@ -190,7 +189,9 @@ Status Db::Impl::AppendLocked(std::span<PendingWrite* const> group) {
     // idle, or the thread sees the unsynced data.
     std::atomic_thread_fence(std::memory_order_seq_cst);
     if (wal_sync_idle_.load(std::memory_order_relaxed)) {
-      { std::lock_guard sync_lock(wal_sync_mu_); }
+      {
+        std::lock_guard sync_lock(wal_sync_mu_);
+      }
       wal_sync_cv_.notify_one();
     }
   }
@@ -291,8 +292,8 @@ void Db::Impl::SyncLoop() {
   while (!stop_sync_) {
     wal_sync_idle_.store(true, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    wal_sync_cv_.wait(
-        lock, [&] { return stop_sync_ || wal_->has_unsynced_data(); });
+    wal_sync_cv_.wait(lock,
+                      [&] { return stop_sync_ || wal_->has_unsynced_data(); });
     wal_sync_idle_.store(false, std::memory_order_relaxed);
     // Let more writes gather, but no longer than the promised bound.
     wal_sync_cv_.wait_for(lock,
@@ -350,7 +351,7 @@ Status Db::Impl::CheckQuotaLocked(const Row& row, int* live_change) {
 }
 
 Status Db::Impl::CheckCountLocked(const Row& row, int* live_change) const {
-  Reading reading = Read();  // owns `existing`
+  Reading reading = Read();     // owns `existing`
   reading.now = live_rows_at_;  // to agree with the count
   const Located existing = FindNewest(reading, row.id);
   const bool was_live = existing.live();
@@ -411,9 +412,8 @@ size_t Db::Impl::CountLiveRowsLocked() {
   }
   // At the limit, writers must not spend their time on counting.
   const auto end = std::chrono::steady_clock::now();
-  recount_after_ =
-      end + std::max<std::chrono::steady_clock::duration>(
-                std::chrono::seconds(1), 20 * (end - start));
+  recount_after_ = end + std::max<std::chrono::steady_clock::duration>(
+                             std::chrono::seconds(1), 20 * (end - start));
   return live;
 }
 

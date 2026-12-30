@@ -158,9 +158,9 @@ void AppendDouble(double value, std::string* out) {
   const auto end = std::to_chars(buffer, buffer + sizeof(buffer), value).ptr;
   out->append(buffer, end);
   // So that clients with a type for whole numbers can tell a float.
-  if (std::abs(value) >= 1e15 &&
-      std::find_if(buffer, end, [](char c) { return c == 'e' || c == '.'; }) ==
-          end) {
+  if (std::abs(value) >= 1e15 && std::find_if(buffer, end, [](char c) {
+                                   return c == 'e' || c == '.';
+                                 }) == end) {
     *out += ".0";
   }
 }
@@ -541,7 +541,8 @@ Status ParseRefinement(const json::Object& refine, const ColumnSchema& schema,
       return Status::Ok();
     };
     if (key == "candidates") {
-      if (auto st = whole(kMaxCandidates, &out->candidates); !st.ok()) return st;
+      if (auto st = whole(kMaxCandidates, &out->candidates); !st.ok())
+        return st;
     } else if (key == "group_size") {
       if (auto st = whole(kMaxGroupSize, &out->group_size); !st.ok()) return st;
     } else if (key == "where") {
@@ -552,15 +553,16 @@ Status ParseRefinement(const json::Object& refine, const ColumnSchema& schema,
       for (const std::string_view all : any) {
         const json::Object body(all);
         if (body.members().empty()) {
-          return Bad("where must be an object with conditions for columns, or "
-                     "an array of them");
+          return Bad(
+              "where must be an object with conditions for columns, or "
+              "an array of them");
         }
         auto& list = out->where.emplace_back();
         for (const auto& [name, condition] : body.members()) {
           const auto column = ColumnNamed(schema, name);
           if (!column.ok()) return column.status();
-          if (auto st = ParseConditions(schema, column.value(), condition,
-                                        &list);
+          if (auto st =
+                  ParseConditions(schema, column.value(), condition, &list);
               !st.ok()) {
             return st;
           }
@@ -578,8 +580,9 @@ Status ParseRefinement(const json::Object& refine, const ColumnSchema& schema,
         // "price", "-price", or "score"; a column of that name is "+score".
         const auto name = ParseString(item);
         if (!name || name->empty()) {
-          return Bad("sort must name columns: \"price\", or \"-price\" to begin "
-                     "with the largest");
+          return Bad(
+              "sort must name columns: \"price\", or \"-price\" to begin "
+              "with the largest");
         }
         Refinement::SortKey sort;
         sort.descending = name->front() == '-';
@@ -605,8 +608,9 @@ Status ParseRefinement(const json::Object& refine, const ColumnSchema& schema,
       const auto body = refine.GetObject(key);
       if (!body || body->members().empty() ||
           body->members().size() > kMaxAggregates) {
-        return Bad("aggregate must be an object with 1 to 16 members, such as "
-                   "{\"cheapest\": {\"min\": \"price\"}}");
+        return Bad(
+            "aggregate must be an object with 1 to 16 members, such as "
+            "{\"cheapest\": {\"min\": \"price\"}}");
       }
       for (const auto& [name, text] : body->members()) {
         using Function = Refinement::Function;
@@ -615,8 +619,10 @@ Status ParseRefinement(const json::Object& refine, const ColumnSchema& schema,
         aggregate.column = Refinement::kNoColumn;
         if (text != "\"count\"") {
           static constexpr std::pair<const char*, Function> kFunctions[] = {
-              {"count", Function::kCount}, {"sum", Function::kSum},
-              {"avg", Function::kAvg},     {"min", Function::kMin},
+              {"count", Function::kCount},
+              {"sum", Function::kSum},
+              {"avg", Function::kAvg},
+              {"min", Function::kMin},
               {"max", Function::kMax}};
           const json::Object what(text);
           const auto known = std::find_if(
@@ -624,13 +630,14 @@ Status ParseRefinement(const json::Object& refine, const ColumnSchema& schema,
                 return what.members().size() == 1 &&
                        what.members()[0].first == f.first;
               });
-          const auto column_name =
-              known == std::end(kFunctions) ? std::nullopt
-                                            : what.GetString(known->first);
+          const auto column_name = known == std::end(kFunctions)
+                                       ? std::nullopt
+                                       : what.GetString(known->first);
           if (!column_name) {
-            return Bad("aggregate " + name +
-                       ": expected \"count\", or count, sum, avg, min or max of "
-                       "a column");
+            return Bad(
+                "aggregate " + name +
+                ": expected \"count\", or count, sum, avg, min or max of "
+                "a column");
           }
           aggregate.function = known->second;
           const auto column = ComparableColumn(schema, *column_name);

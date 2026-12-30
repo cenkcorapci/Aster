@@ -1,8 +1,8 @@
 // Columns, full-text search, sparse vectors and expiry in a Db, compared with a
 // map that is obviously right.
 
-#include <cstring>
 #include <gtest/gtest.h>
+#include <cstring>
 
 #include <algorithm>
 #include <atomic>
@@ -188,7 +188,9 @@ class ColumnsModel : public ::testing::TestWithParam<Config> {
     for (size_t i = 0; i < hits.value().size(); ++i) {
       const SearchHit& hit = hits.value()[i];
       found.insert(hit.id);
-      if (i > 0) { ASSERT_LE(hit.score, hits.value()[i - 1].score); }
+      if (i > 0) {
+        ASSERT_LE(hit.score, hits.value()[i - 1].score);
+      }
       std::string fields;
       for (size_t c : {kPrice, kTitle}) {
         if (auto v = FindField(model_[hit.id].fields, c)) {
@@ -281,7 +283,8 @@ class ColumnsModel : public ::testing::TestWithParam<Config> {
       ASSERT_EQ(stamp.timestamp, known->second.timestamp);
       ASSERT_EQ(dead, known->second.dead(now_)) << id;
     });
-    ASSERT_EQ(rows, (size_t)std::count_if(model_.begin(), model_.end(), [&](auto& r) {
+    ASSERT_EQ(rows,
+              (size_t)std::count_if(model_.begin(), model_.end(), [&](auto& r) {
                 return !r.second.dead(now_);
               }));
   }
@@ -381,8 +384,8 @@ TEST(Columns, RejectsWhatItCannotStoreOrSearch) {
   EXPECT_TRUE(fails({.match = {{.column = "body", .text = "x"},
                                {.column = "body", .text = "y"}}}));
   EXPECT_TRUE(fails({.vector = {1.0f}}));
-  EXPECT_TRUE(fails({.match = {{.column = "body", .text = "x"}},
-                     .columns = {"nope"}}));
+  EXPECT_TRUE(
+      fails({.match = {{.column = "body", .text = "x"}}, .columns = {"nope"}}));
   std::atomic<bool> cancel{true};
   EXPECT_EQ(db.TrySearch({.match = {{.column = "body", .text = "x"}},
                           .cancel = &cancel})
@@ -432,7 +435,9 @@ TEST(Columns, SearchSeesOneState) {
       row.tags = {t % 2 == 0 ? "even" : "odd"};
       if (t % 5 == 0) row = {.id = "x", .timestamp = t, .tombstone = true};
       EXPECT_TRUE(db.Upsert(row).ok());
-      if (t % 5000 == 0) { EXPECT_TRUE(db.Flush().ok()); }
+      if (t % 5000 == 0) {
+        EXPECT_TRUE(db.Flush().ok());
+      }
     }
   });
   for (int i = 0; i < 20000; ++i) {
@@ -446,7 +451,9 @@ TEST(Columns, SearchSeesOneState) {
     for (const SearchHit& hit : hits.value()) {
       ASSERT_EQ(hit.field_scores.size(), 2u);
       for (const FieldScore& field : hit.field_scores) {
-        if (field.field == "vector") { ASSERT_EQ(field.score, 0.0f); }
+        if (field.field == "vector") {
+          ASSERT_EQ(field.score, 0.0f);
+        }
       }
       ASSERT_EQ(FindField(hit.fields, kBody), "even");
     }
@@ -489,7 +496,9 @@ TEST(Columns, ExpiredRowsMakeRoomInQuotas) {
     }
     EXPECT_EQ(write("one more").code(), StatusCode::kResourceExhausted);
     now += 1000;
-    if (round == 0) { ASSERT_TRUE(db.Flush().ok()); }
+    if (round == 0) {
+      ASSERT_TRUE(db.Flush().ok());
+    }
   }
   for (int i = 0; i < 30; ++i) {
     ASSERT_TRUE(eventually("same")) << i;
@@ -517,13 +526,15 @@ TEST(Columns, ManyTermsAllHaveToMatch) {
     ASSERT_TRUE(db.Upsert(row).ok());
   }
   for (const bool flushed : {false, true}) {
-    if (flushed) { ASSERT_TRUE(db.Flush().ok()); }
+    if (flushed) {
+      ASSERT_TRUE(db.Flush().ok());
+    }
     for (const uint32_t n : counts) {
-      const auto hits = db.TrySearch(
-          {.match = {{.column = "splade",
-                      .indices = indices(n),
-                      .values = std::vector<float>(n, 1.0f),
-                      .all = true}}});
+      const auto hits =
+          db.TrySearch({.match = {{.column = "splade",
+                                   .indices = indices(n),
+                                   .values = std::vector<float>(n, 1.0f),
+                                   .all = true}}});
       ASSERT_TRUE(hits.ok());
       EXPECT_EQ(hits.value().size(), 1u) << n << ' ' << flushed;
     }
@@ -569,7 +580,8 @@ TEST(Columns, MergesKeepToTheLargestSegment) {
   for (int round = 0; round < 4; ++round) {
     for (int i = 0; i < 2000; ++i) {
       Row row;
-      row.id = (i < 30 ? "a" : "b") + std::to_string(i) + "_" + std::to_string(round);
+      row.id = (i < 30 ? "a" : "b") + std::to_string(i) + "_" +
+               std::to_string(round);
       row.timestamp = 1;
       std::string text = "\"";
       for (int k = i < 30 ? 30000 : 10; k > 0; --k) {
@@ -608,7 +620,9 @@ TEST(Columns, StatisticsWhileWriting) {
   for (int i = 0; i < 1500; ++i) {
     ASSERT_TRUE(db.Upsert(TextRow(std::to_string(i), "words", i + 1)).ok());
     ASSERT_TRUE(db.Flush().ok());
-    if (i % 300 == 299) { ASSERT_TRUE(db.Compact().ok()); }
+    if (i % 300 == 299) {
+      ASSERT_TRUE(db.Compact().ok());
+    }
   }
   stop = true;
   for (std::thread& reader : readers) reader.join();

@@ -95,7 +95,7 @@ struct Stats {
 };
 
 double RssMb() {
-  struct rusage ru {};
+  struct rusage ru{};
   if (getrusage(RUSAGE_SELF, &ru) != 0) return 0.0;
 #if defined(__APPLE__)
   return static_cast<double>(ru.ru_maxrss) / (1024.0 * 1024.0);
@@ -105,25 +105,27 @@ double RssMb() {
 }
 
 void PrintUsage(const char* argv0) {
-  std::fprintf(stderr,
-               "Usage: %s [options]\n"
-               "\n"
-               "  --data-dir PATH          Durable directory (required unless --memory)\n"
-               "  --memory                 In-memory only\n"
-               "  --node-id ID             Shard label (default 0)\n"
-               "  --id-base N              Starting vector id (default 0)\n"
-               "  --vectors N              Working-set size for this node\n"
-               "  --dimension D            Vector dimension (default 256)\n"
-               "  --duration SEC           Mixed-load run length (default 120)\n"
-               "  --report-every SEC       Metrics cadence (default 5)\n"
-               "  --top-k K                Search top-k (default 10)\n"
-               "  --flush-every N          Upserts between Flush() (default 500)\n"
-               "  --accuracy-probes N      Self-recall probes at end (default 64)\n"
-               "  --write-weight W         Mix weight (default 0.50)\n"
-               "  --update-weight W        Mix weight (default 0.20)\n"
-               "  --search-weight W        Mix weight (default 0.30)\n"
-               "  --help\n",
-               argv0);
+  std::fprintf(
+      stderr,
+      "Usage: %s [options]\n"
+      "\n"
+      "  --data-dir PATH          Durable directory (required unless "
+      "--memory)\n"
+      "  --memory                 In-memory only\n"
+      "  --node-id ID             Shard label (default 0)\n"
+      "  --id-base N              Starting vector id (default 0)\n"
+      "  --vectors N              Working-set size for this node\n"
+      "  --dimension D            Vector dimension (default 256)\n"
+      "  --duration SEC           Mixed-load run length (default 120)\n"
+      "  --report-every SEC       Metrics cadence (default 5)\n"
+      "  --top-k K                Search top-k (default 10)\n"
+      "  --flush-every N          Upserts between Flush() (default 500)\n"
+      "  --accuracy-probes N      Self-recall probes at end (default 64)\n"
+      "  --write-weight W         Mix weight (default 0.50)\n"
+      "  --update-weight W        Mix weight (default 0.20)\n"
+      "  --search-weight W        Mix weight (default 0.30)\n"
+      "  --help\n",
+      argv0);
 }
 
 Config ParseArgs(int argc, char** argv) {
@@ -184,8 +186,7 @@ Config ParseArgs(int argc, char** argv) {
     c.data_dir = env;
   }
   if (const char* env = std::getenv("ASTER_ACCURACY_PROBES"); env) {
-    c.accuracy_probes =
-        static_cast<uint32_t>(std::strtoul(env, nullptr, 10));
+    c.accuracy_probes = static_cast<uint32_t>(std::strtoul(env, nullptr, 10));
   }
   if (memory) c.data_dir.clear();
   c.durable = !c.data_dir.empty();
@@ -300,18 +301,16 @@ int main(int argc, char** argv) {
   std::uniform_real_distribution<double> pick(0.0, 1.0);
   std::uniform_int_distribution<uint64_t> id_dist(0, cfg.vectors_per_node - 1);
 
-  const double w_sum =
-      cfg.write_weight + cfg.update_weight + cfg.search_weight;
+  const double w_sum = cfg.write_weight + cfg.update_weight + cfg.search_weight;
   const double w_write = cfg.write_weight / w_sum;
   const double w_update = cfg.update_weight / w_sum;
 
   // ---- Indexing / bootstrap phase ----------------------------------------
   const auto index_t0 = Clock::now();
-  const uint64_t bootstrap =
-      std::min<uint64_t>(cfg.vectors_per_node, 2000);
-  const uint32_t probes =
-      std::min<uint32_t>(cfg.accuracy_probes,
-                         static_cast<uint32_t>(std::min<uint64_t>(bootstrap, 256)));
+  const uint64_t bootstrap = std::min<uint64_t>(cfg.vectors_per_node, 2000);
+  const uint32_t probes = std::min<uint32_t>(
+      cfg.accuracy_probes,
+      static_cast<uint32_t>(std::min<uint64_t>(bootstrap, 256)));
   std::vector<std::vector<float>> probe_vectors(probes);
   std::vector<std::string> probe_ids(probes);
 
@@ -488,11 +487,9 @@ int main(int argc, char** argv) {
       probes ? static_cast<double>(hit_at_1) / probes : 0.0;
   const double recall_at_k =
       probes ? static_cast<double>(hit_at_k) / probes : 0.0;
-  const double accuracy_avg_ms =
-      probes ? accuracy_search_ms_sum / probes : 0.0;
+  const double accuracy_avg_ms = probes ? accuracy_search_ms_sum / probes : 0.0;
 
-  const double total =
-      std::chrono::duration<double>(Clock::now() - t0).count();
+  const double total = std::chrono::duration<double>(Clock::now() - t0).count();
   auto avg_ms = [](uint64_t total_ns, uint64_t n) -> double {
     if (n == 0) return 0.0;
     return (static_cast<double>(total_ns) / static_cast<double>(n)) / 1e6;
@@ -530,11 +527,10 @@ int main(int argc, char** argv) {
       avg_ms(stats.write_ns.load(), stats.writes.load()),
       avg_ms(stats.update_ns.load(), stats.updates.load()),
       avg_ms(stats.search_ns.load(), stats.searches.load()),
-      avg_ms(stats.get_ns.load(), stats.gets.load()),
-      write_lat.Percentile(50), write_lat.Percentile(95),
-      write_lat.Percentile(99), search_lat.Percentile(50),
-      search_lat.Percentile(95), search_lat.Percentile(99),
-      get_lat.Percentile(50), get_lat.Percentile(95),
+      avg_ms(stats.get_ns.load(), stats.gets.load()), write_lat.Percentile(50),
+      write_lat.Percentile(95), write_lat.Percentile(99),
+      search_lat.Percentile(50), search_lat.Percentile(95),
+      search_lat.Percentile(99), get_lat.Percentile(50), get_lat.Percentile(95),
       static_cast<unsigned long long>(stats.flush_count.load()),
       avg_ms(stats.flush_ns.load(), stats.flush_count.load()),
       static_cast<unsigned long long>(stats.compact_count.load()),

@@ -163,8 +163,8 @@ Status InternodeServer::Start() {
   socklen_t size = sizeof(address);
   if (::bind(listen_fd_, reinterpret_cast<sockaddr*>(&address), size) != 0 ||
       ::listen(listen_fd_, 512) != 0 ||
-      ::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&address),
-                    &size) != 0) {
+      ::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&address), &size) !=
+          0) {
     ::close(listen_fd_);
     listen_fd_ = -1;
     return Status::IoError("cannot listen on cluster port " +
@@ -203,7 +203,8 @@ void InternodeServer::AcceptLoop() {
     if (ready <= 0) continue;
     const int fd = ::accept(listen_fd_, nullptr, nullptr);
     if (fd < 0) {
-      if (errno == EMFILE || errno == ENFILE) std::this_thread::sleep_for(kSlice);
+      if (errno == EMFILE || errno == ENFILE)
+        std::this_thread::sleep_for(kSlice);
       continue;
     }
     std::lock_guard lock(mu_);
@@ -259,9 +260,8 @@ void InternodeServer::Serve(int fd) {
       reply.status = Status::Internal(e.what());
     }
     const auto send_by = Clock::now() + std::chrono::seconds(60);
-    const uint8_t code = reply.stale
-                             ? kStale
-                             : static_cast<uint8_t>(reply.status.code());
+    const uint8_t code =
+        reply.stale ? kStale : static_cast<uint8_t>(reply.status.code());
     if (reply.body.size() >= kMaxFrame) return;
     if (!SendFrame(fd, code,
                    reply.status.ok() ? reply.body : reply.status.message(),
@@ -344,8 +344,8 @@ Result<int> Peer::Connect(Clock::time_point deadline) {
 }
 
 bool Peer::Exchange(int fd, uint8_t op, std::string_view payload,
-                    Clock::time_point deadline, bool even_if_down,
-                    Reply* reply, bool* closed) {
+                    Clock::time_point deadline, bool even_if_down, Reply* reply,
+                    bool* closed) {
   const auto aborted = [&] { return Aborted(even_if_down); };
   bool any = false;
   uint8_t code = 0;
@@ -374,8 +374,8 @@ Reply Peer::Call(uint8_t op, std::string_view payload,
   }
   for (;;) {
     if (Aborted(even_if_down)) {
-      return {Status::Unavailable("node " + options_.id + " is down"), false,
-              {}};
+      return {
+          Status::Unavailable("node " + options_.id + " is down"), false, {}};
     }
     int fd = -1;
     {

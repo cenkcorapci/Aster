@@ -80,14 +80,14 @@ TEST(ExactIndex, ReturnsNearestNeighborsInScoreOrder) {
 
 TEST(ExactIndex, PackedInt8ScoresMatchIndividualScoring) {
   constexpr uint32_t dim = 9;
-  const std::vector<float> vectors = {
-      1, 2, 3, 4, 5, 6, 7, 8, 9,
-      -1, -2, -3, -4, -5, -6, -7, -8, -9,
-      2, 3, 4, 5, 6, 7, 8, 9, 10};
+  const std::vector<float> vectors = {1,  2,  3,  4,  5,  6,  7,  8,  9,
+                                      -1, -2, -3, -4, -5, -6, -7, -8, -9,
+                                      2,  3,  4,  5,  6,  7,  8,  9,  10};
   auto encoded = CompactVectorStore::Encode(VectorEncoding::kInt8Sq, dim,
-                                             vectors.data(), 3);
+                                            vectors.data(), 3);
   ASSERT_TRUE(encoded.ok());
-  auto packed = std::make_shared<CompactVectorStore>(std::move(encoded.value()));
+  auto packed =
+      std::make_shared<CompactVectorStore>(std::move(encoded.value()));
   std::vector<Row> four(4);
   four[0].id = "two";
   four[1].tombstone = true;
@@ -105,9 +105,8 @@ TEST(ExactIndex, PackedInt8ScoresMatchIndividualScoring) {
   EXPECT_EQ(hits[2].id, "one");
   for (const auto& hit : hits) {
     const size_t slot = hit.id == "zero" ? 0 : (hit.id == "one" ? 1 : 2);
-    const float reference =
-        ScorePacked(Metric::kL2, VectorEncoding::kInt8Sq, dim, query,
-                    packed->PackedAt(slot));
+    const float reference = ScorePacked(Metric::kL2, VectorEncoding::kInt8Sq,
+                                        dim, query, packed->PackedAt(slot));
     // Search scores come from the float int8 kernel. ScorePacked sums the
     // same L2 in double, so Linux builds differ by a few float ULPs.
     EXPECT_NEAR(hit.score, reference,
@@ -217,8 +216,8 @@ HnswGraph MakeFixtureGraph() {
 TEST(HnswGraph, SerializeLoadRoundTripBytes) {
   const HnswGraph g = MakeFixtureGraph();
   const std::string bytes = g.Serialize();
-  ASSERT_GE(bytes.size(),
-            static_cast<size_t>(HnswGraph::kHeaderBytes + HnswGraph::kFooterBytes));
+  ASSERT_GE(bytes.size(), static_cast<size_t>(HnswGraph::kHeaderBytes +
+                                              HnswGraph::kFooterBytes));
 
   auto loaded = HnswGraph::Load(bytes);
   ASSERT_TRUE(loaded.ok()) << loaded.status().message();
@@ -243,7 +242,8 @@ TEST(HnswGraph, SerializeLoadRoundTripFile) {
 std::string SerializeVersion1(const HnswGraph& g) {
   const std::string now = g.Serialize();
   const auto put = [](std::string& out, uint64_t v, int bytes) {
-    for (int i = 0; i < bytes; ++i) out.push_back(static_cast<char>(v >> (8 * i)));
+    for (int i = 0; i < bytes; ++i)
+      out.push_back(static_cast<char>(v >> (8 * i)));
   };
   std::string body = now.substr(HnswGraph::kHeaderBytes, g.node_count() * 8);
   for (uint16_t layer = 0; layer <= g.max_level(); ++layer) {
@@ -417,7 +417,8 @@ TEST(HnswBuild, FindsEveryRowByItsOwnVector) {
   const std::vector<uint32_t> part(all.begin(), all.begin() + kRows / 3 * 2);
   auto base = HnswBuilder(builder).Build(store.value(), part, part);
   ASSERT_TRUE(base.ok());
-  auto extended = HnswBuilder(builder).Extend(base.value(), part, store.value(), all);
+  auto extended =
+      HnswBuilder(builder).Extend(base.value(), part, store.value(), all);
   ASSERT_TRUE(extended.ok());
   EXPECT_EQ(missed(extended.value()), 0);
 }
@@ -536,8 +537,8 @@ TEST(HnswSearch, RecallVsExactAtHighEf) {
   std::vector<IndexEntry> exact_entries = entries;
   std::vector<IndexEntry> hnsw_entries = entries;
   auto exact = BuildExactIndex(Metric::kL2, std::move(exact_entries));
-  auto hnsw =
-      BuildHnswIndex(Metric::kL2, params, std::move(hnsw_entries), /*rng_seed=*/7);
+  auto hnsw = BuildHnswIndex(Metric::kL2, params, std::move(hnsw_entries),
+                             /*rng_seed=*/7);
   ASSERT_EQ(exact->size(), 64u);
   ASSERT_EQ(hnsw->size(), 64u);
 
@@ -612,9 +613,8 @@ TEST(HnswSearch, EfSearchDefaultWhenZero) {
   auto with_default =
       HnswSearch(Metric::kL2, built.value(), vectors, query, /*top_k=*/3,
                  /*ef_search=*/0);
-  auto with_explicit =
-      HnswSearch(Metric::kL2, built.value(), vectors, query, /*top_k=*/3,
-                 params.ef_search_default);
+  auto with_explicit = HnswSearch(Metric::kL2, built.value(), vectors, query,
+                                  /*top_k=*/3, params.ef_search_default);
   ASSERT_EQ(with_default.size(), with_explicit.size());
   for (size_t i = 0; i < with_default.size(); ++i) {
     EXPECT_EQ(with_default[i].first, with_explicit[i].first);
@@ -678,7 +678,8 @@ TEST(HnswSearch, BruteForcePathMatchesExactForSmallGraph) {
   std::vector<IndexEntry> exact_entries = entries;
   std::vector<IndexEntry> hnsw_entries = entries;
   auto exact = BuildExactIndex(Metric::kL2, std::move(exact_entries));
-  auto hnsw = BuildHnswIndex(Metric::kL2, params, std::move(hnsw_entries), /*rng_seed=*/11);
+  auto hnsw = BuildHnswIndex(Metric::kL2, params, std::move(hnsw_entries),
+                             /*rng_seed=*/11);
   ASSERT_NE(hnsw, nullptr);
   ASSERT_EQ(hnsw->size(), 64u);
   ASSERT_LE(hnsw->size(), hnsw_internal::kBruteForceThreshold);
@@ -697,8 +698,8 @@ TEST(HnswSearch, CosineNormCacheOverloadMatchesBuild) {
   params.ef_search_default = 32;
   params.max_layers = 8;
 
-  std::vector<std::vector<float>> data = {{1.0f, 0.0f}, {0.0f, 1.0f},
-                                          {0.7f, 0.7f}};
+  std::vector<std::vector<float>> data = {
+      {1.0f, 0.0f}, {0.0f, 1.0f}, {0.7f, 0.7f}};
   std::vector<IndexEntry> entries;
   for (size_t i = 0; i < data.size(); ++i) {
     entries.push_back({"r" + std::to_string(i), data[i]});
@@ -711,8 +712,8 @@ TEST(HnswSearch, CosineNormCacheOverloadMatchesBuild) {
   const auto via_build =
       HnswSearch(Metric::kCosine, built.value(), data, query, 2, 32);
   const auto norms = hnsw_internal::BuildNormCache(Metric::kCosine, data);
-  const auto via_cache = HnswSearch(Metric::kCosine, built.value(), data, norms,
-                                    query, 2, 32);
+  const auto via_cache =
+      HnswSearch(Metric::kCosine, built.value(), data, norms, query, 2, 32);
   ASSERT_EQ(via_build.size(), via_cache.size());
   for (size_t i = 0; i < via_build.size(); ++i) {
     EXPECT_EQ(via_build[i].first, via_cache[i].first);
@@ -720,9 +721,9 @@ TEST(HnswSearch, CosineNormCacheOverloadMatchesBuild) {
   }
 
   const std::vector<float> bad_norms = {1.0f};
-  EXPECT_TRUE(HnswSearch(Metric::kCosine, built.value(), data, bad_norms, query,
-                          2, 32)
-                  .empty());
+  EXPECT_TRUE(
+      HnswSearch(Metric::kCosine, built.value(), data, bad_norms, query, 2, 32)
+          .empty());
 }
 
 TEST(HnswSearch, LoadHnswIndexFromGraphRoundTrip) {

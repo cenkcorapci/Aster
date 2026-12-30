@@ -95,7 +95,8 @@ class CandidatePool {
       if (size_ == 0 || entry < entries_[size_ - 1]) return;
       --size_;
     }
-    // Number of entries before the new one, by a binary search without branches.
+    // Number of entries before the new one, by a binary search without
+    // branches.
     uint64_t* const begin = entries_.data();
     const uint64_t* at = begin;
     for (size_t n = size_; n > 0;) {
@@ -231,9 +232,8 @@ void SearchLayer(const Scorer& scorer, const NeighborFn& neighbors,
           }
           return fresh[i];
         },
-        0, count, [&](size_t i, float score) {
-          scratch.pool.Insert(score, fresh[i]);
-        });
+        0, count,
+        [&](size_t i, float score) { scratch.pool.Insert(score, fresh[i]); });
   }
 }
 

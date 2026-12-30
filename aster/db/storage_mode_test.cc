@@ -105,11 +105,11 @@ TEST(StorageMode, WarmMirrorsAndColdClearsCacheKeepsPins) {
   auto& db = *opened.value();
 
   for (int i = 0; i < 48; ++i) {
-    ASSERT_TRUE(
-        db.Upsert(MakeRow("r" + std::to_string(i),
-                          {static_cast<float>(i % 8), static_cast<float>(i / 8)},
-                          static_cast<Timestamp>(i + 1)))
-            .ok());
+    ASSERT_TRUE(db.Upsert(MakeRow("r" + std::to_string(i),
+                                  {static_cast<float>(i % 8),
+                                   static_cast<float>(i / 8)},
+                                  static_cast<Timestamp>(i + 1)))
+                    .ok());
   }
   ASSERT_TRUE(db.Flush().ok());
   ASSERT_TRUE(db.BuildPendingIndexes().ok());
@@ -158,8 +158,7 @@ TEST(StorageMode, WarmMirrorsAndColdClearsCacheKeepsPins) {
     const uint64_t gets_before = store->range_gets();
     auto again = store->ReadRange("index/seg_000001.hnsw", r.start, r.end);
     ASSERT_TRUE(again.ok());
-    EXPECT_EQ(again.value(),
-              bytes.value().substr(r.start, r.end - r.start));
+    EXPECT_EQ(again.value(), bytes.value().substr(r.start, r.end - r.start));
     EXPECT_EQ(store->range_gets(), gets_before);
   }
   EXPECT_GT(store->pin_hits(), pin_hits_before);
@@ -205,9 +204,7 @@ TEST(StorageMode, CatalogPersistsModeAndOpensWithObjectStore) {
     info.metric = Metric::kL2;
     info.storage_mode = StorageMode::kCold;
     ASSERT_TRUE(cat.value()->CreateCollection(info).ok());
-    ASSERT_TRUE(cat.value()
-                    ->Upsert("c1", MakeRow("a", {1.0f, 0.0f}, 1))
-                    .ok());
+    ASSERT_TRUE(cat.value()->Upsert("c1", MakeRow("a", {1.0f, 0.0f}, 1)).ok());
     ASSERT_TRUE(cat.value()->Flush("c1").ok());
   }
 

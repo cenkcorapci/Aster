@@ -233,8 +233,7 @@ std::string AddNumbers(std::string_view a, std::string_view b) {
   const bool subtract = x.negative != y.negative;
   if (subtract && CompareMagnitudes(x, y) < 0) std::swap(x, y);
   const size_t places = std::max(x.fraction.size(), y.fraction.size());
-  const size_t digits =
-      places + std::max(x.whole.size(), y.whole.size()) + 1;
+  const size_t digits = places + std::max(x.whole.size(), y.whole.size()) + 1;
   // Digit `i` counted from the last decimal place.
   const auto digit = [&](const Number& n, size_t i) -> int {
     if (i < places) {
@@ -283,7 +282,7 @@ std::optional<size_t> CountCharacters(std::string_view utf8) {
   size_t count = 0;
   for (size_t i = 0; i < utf8.size(); ++count) {
     const auto c = static_cast<uint8_t>(utf8[i]);
-    const size_t size = c < 0x80             ? 1
+    const size_t size = c < 0x80                ? 1
                         : c >= 0xC2 && c < 0xE0 ? 2
                         : c >= 0xE0 && c < 0xF0 ? 3
                         : c >= 0xF0 && c < 0xF5 ? 4

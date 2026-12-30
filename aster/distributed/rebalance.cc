@@ -35,8 +35,7 @@ NodeId PrimaryFor(const Ring& ring, const RowId& key) {
 }
 
 RebalancePlan PlanRemoveNode(const Ring& ring, const NodeId& leaving,
-                             uint32_t rf,
-                             const std::vector<RowId>& keys) {
+                             uint32_t rf, const std::vector<RowId>& keys) {
   RebalancePlan plan;
   plan.rf = rf;
   plan.nodes_before = ListNodes(ring);
@@ -127,8 +126,8 @@ bool ReplicationSatisfied(const Ring& ring, uint32_t rf,
   return true;
 }
 
-std::vector<RowId> KeysHeldBy(const Ring& ring, const NodeId& node,
-                              uint32_t rf, const std::vector<RowId>& keys) {
+std::vector<RowId> KeysHeldBy(const Ring& ring, const NodeId& node, uint32_t rf,
+                              const std::vector<RowId>& keys) {
   std::vector<RowId> out;
   for (const auto& key : keys) {
     auto reps = ring.GetReplicas(key, rf);

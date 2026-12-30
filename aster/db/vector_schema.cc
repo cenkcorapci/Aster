@@ -88,7 +88,8 @@ VectorLayout VectorSchema::LayoutFor(uint32_t dimension) const {
 VectorView VectorSchema::PartOf(VectorView joined, size_t field) const {
   if (!named_) return joined;
   const VectorLayout::Part& part = layout_.parts()[field];
-  if (joined.size() != layout_.dimension() || !VectorLayout::Has(joined, part)) {
+  if (joined.size() != layout_.dimension() ||
+      !VectorLayout::Has(joined, part)) {
     return {};
   }
   return joined.subspan(part.first, part.dimension);

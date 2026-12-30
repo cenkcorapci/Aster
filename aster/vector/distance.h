@@ -43,9 +43,9 @@ inline FloatKernel KernelFor(Metric metric) {
   }
 }
 
-// One query against four vectors at once: gives exactly the scores of four calls
-// of the single kernel, faster, because their arithmetic and their cache misses
-// overlap.
+// One query against four vectors at once: gives exactly the scores of four
+// calls of the single kernel, faster, because their arithmetic and their cache
+// misses overlap.
 using FloatKernel4 = void (*)(const float* query, const float* const* vectors,
                               size_t n, float* out);
 FloatKernel4 KernelFor4(Metric metric);

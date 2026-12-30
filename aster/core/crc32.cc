@@ -53,10 +53,10 @@ uint32_t Crc32Extend(uint32_t crc, const void* data, size_t size) {
 #else
   if constexpr (kSlices == 8) {
     for (; size >= 8; p += 8, size -= 8) {
-      const uint32_t lo = c ^ (static_cast<uint32_t>(p[0]) |
-                               static_cast<uint32_t>(p[1]) << 8 |
-                               static_cast<uint32_t>(p[2]) << 16 |
-                               static_cast<uint32_t>(p[3]) << 24);
+      const uint32_t lo =
+          c ^ (static_cast<uint32_t>(p[0]) | static_cast<uint32_t>(p[1]) << 8 |
+               static_cast<uint32_t>(p[2]) << 16 |
+               static_cast<uint32_t>(p[3]) << 24);
       c = kTables[kSlices - 1][lo & 0xFF] ^
           kTables[kSlices - 2][(lo >> 8) & 0xFF] ^
           kTables[kSlices - 3][(lo >> 16) & 0xFF] ^

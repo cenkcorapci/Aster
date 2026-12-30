@@ -47,8 +47,7 @@ std::shared_ptr<const Segment> Segment::Build(
 
 std::shared_ptr<const Segment> Segment::Build(uint64_t id, Metric metric,
                                               std::vector<Row> rows) {
-  return Build(id, metric,
-               std::make_shared<std::vector<Row>>(std::move(rows)));
+  return Build(id, metric, std::make_shared<std::vector<Row>>(std::move(rows)));
 }
 
 std::shared_ptr<const Segment> Segment::Build(
@@ -147,8 +146,7 @@ Result<std::shared_ptr<const Segment>> Segment::BuildFromPacked(
       (*some)[row] = kNoSlot;
     }
     if (some) field.slots = std::move(some);
-    field.exact =
-        BuildExactIndex(metrics[i], rows, field.vectors, field.slots);
+    field.exact = BuildExactIndex(metrics[i], rows, field.vectors, field.slots);
   }
   const VectorEncoding encoding = packed->encoding();
   return std::shared_ptr<const Segment>(
@@ -251,8 +249,7 @@ Status Segment::AppendCodes(uint32_t ordinal, const VectorLayout& layout,
   }
   const size_t begin = out->size();
   out->resize(begin + layout.stride());
-  return layout.Encode(vector,
-                       reinterpret_cast<uint8_t*>(out->data()) + begin);
+  return layout.Encode(vector, reinterpret_cast<uint8_t*>(out->data()) + begin);
 }
 
 Segment::Expired Segment::ExpiredAt(
@@ -268,9 +265,8 @@ Segment::Expired Segment::ExpiredAt(
   fresh.hidden = hidden == nullptr ? expired_.hidden : *hidden;
   fresh.made = now;
   fresh.next = std::numeric_limits<Timestamp>::max();
-  auto all = fresh.hidden != nullptr
-                 ? std::make_shared<RowMask>(*fresh.hidden)
-                 : std::make_shared<RowMask>(rows_->size());
+  auto all = fresh.hidden != nullptr ? std::make_shared<RowMask>(*fresh.hidden)
+                                     : std::make_shared<RowMask>(rows_->size());
   for (uint32_t row = 0; row < rows_->size(); ++row) {
     const Timestamp at = rows_->expires_at(row);
     if (at == 0) continue;
@@ -344,8 +340,8 @@ static constexpr uint64_t kScanPerCandidate = 16;
 std::vector<RowHit> Segment::SearchRows(VectorView query, uint32_t top_k,
                                         uint32_t ef_search,
                                         const std::set<std::string>& tags,
-                                        const RowMask* hidden,
-                                        size_t field, bool fast_tags) const {
+                                        const RowMask* hidden, size_t field,
+                                        bool fast_tags) const {
   if (field >= fields_.size()) return {};  // nothing but tombstones
   const Field& searched = fields_[field];
   if (!tags.empty()) {
@@ -355,8 +351,8 @@ std::vector<RowHit> Segment::SearchRows(VectorView query, uint32_t top_k,
       // more. Worth it as long as this costs less than a scan of the matches.
       const uint64_t rows = rows_->size();
       // Some more than top_k, as their number in the beam varies.
-      const uint64_t wanted = std::max(
-          uint64_t{top_k} + top_k / 2 + 8, uint64_t{ef_search});
+      const uint64_t wanted =
+          std::max(uint64_t{top_k} + top_k / 2 + 8, uint64_t{ef_search});
       const TagIndex::Filter filter(tag_index(), tags);
       const uint64_t matches = filter.estimate();
       if (matches > 0) {
@@ -376,18 +372,17 @@ std::vector<RowHit> Segment::SearchRows(VectorView query, uint32_t top_k,
     }
     // Tag predicate: score only bitmap-matching ordinals so non-matches never
     // consume fetch_k slots (docs/indexing.md §7).
-    return ExactSearchOrdinals(searched.metric, *rows_, searched.vectors.get(),
-                               searched.slots.get(),
-                               tag_index().Matching(tags).ordinals(), query,
-                               top_k, hidden);
+    return ExactSearchOrdinals(
+        searched.metric, *rows_, searched.vectors.get(), searched.slots.get(),
+        tag_index().Matching(tags).ordinals(), query, top_k, hidden);
   }
   // docs/indexing.md §4.2: READY → HNSW; otherwise exact scan.
   const VectorIndex* index = hnsw_index(field);
   if (index == nullptr) {
     index = searched.exact.get();
   } else if (index->graph() != nullptr &&
-             index->size() <= uint64_t{std::max(top_k, ef_search)} *
-                                  kScanPerCandidate) {
+             index->size() <=
+                 uint64_t{std::max(top_k, ef_search)} * kScanPerCandidate) {
     // A beam this wide visits a good part of the graph in random order. Going
     // through all vectors in storage order is faster, and exact.
     index = searched.exact.get();
@@ -412,7 +407,8 @@ std::shared_ptr<const Segment> CompactSegments(
 #if ASTER_ENABLE_HNSW
     ,
     HnswParams hnsw_params, uint64_t hnsw_rng_seed,
-    bool enable_insert_into_largest, double insert_largest_staleness_debt_threshold
+    bool enable_insert_into_largest,
+    double insert_largest_staleness_debt_threshold
 #endif
 ) {
   SegmentMerge merge(inputs, {}, [&](std::string_view, const RowStamp&) {
@@ -437,10 +433,10 @@ std::shared_ptr<const Segment> CompactSegments(
 #if ASTER_ENABLE_HNSW
   if (segment->TryBeginIndexBuild()) {
     HnswBuilder builder(metric, hnsw_params, hnsw_rng_seed);
-    auto graph = merge.BuildGraph(
-        all, *segment, builder,
-        enable_insert_into_largest ? insert_largest_staleness_debt_threshold
-                                   : -1.0);
+    auto graph = merge.BuildGraph(all, *segment, builder,
+                                  enable_insert_into_largest
+                                      ? insert_largest_staleness_debt_threshold
+                                      : -1.0);
     if (graph.ok()) {
       segment->CompleteIndexBuild(LoadHnswIndexFromGraph(
           metric, std::move(graph).value(), segment->ShareRows(),

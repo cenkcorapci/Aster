@@ -1,6 +1,7 @@
 // One thread accepts connections (Serve) and hands them to workers (Work), each
-// of which serves one connection until it ends (HandleClient). Limits on size and
-// time keep a slow or hostile client from holding memory or a worker for long.
+// of which serves one connection until it ends (HandleClient). Limits on size
+// and time keep a slow or hostile client from holding memory or a worker for
+// long.
 
 #include "aster/server/http_server.h"
 
@@ -30,7 +31,7 @@ using api::Lower;
 
 constexpr size_t kMaxHeaderBytes = 64 * 1024;
 constexpr size_t kMaxBodyBytes = 16 * 1024 * 1024;  // 16 MiB JSON body cap
-constexpr int kSocketTimeoutSec = 30;  // one send without progress
+constexpr int kSocketTimeoutSec = 30;               // one send without progress
 // A request must arrive within this time, plus that of its body at the lowest
 // speed we put up with. Less when others wait for the connection's place.
 constexpr std::chrono::seconds kRequestTime{30};
@@ -46,7 +47,7 @@ void WakeListenSocket(const std::string& host, uint16_t port) {
   if (dest.empty() || dest == "0.0.0.0") dest = "127.0.0.1";
   const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) return;
-  sockaddr_in addr {};
+  sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_port = htons(port);
   if (::inet_pton(AF_INET, dest.c_str(), &addr.sin_addr) == 1) {
@@ -154,19 +155,32 @@ int ParseHead(std::string_view text, RequestHead* head) {
 
 const char* ReasonPhrase(int status) {
   switch (status) {
-    case 200: return "OK";
-    case 201: return "Created";
-    case 400: return "Bad Request";
-    case 401: return "Unauthorized";
-    case 404: return "Not Found";
-    case 405: return "Method Not Allowed";
-    case 408: return "Request Timeout";
-    case 411: return "Length Required";
-    case 413: return "Content Too Large";
-    case 429: return "Too Many Requests";
-    case 499: return "Query Stopped";
-    case 503: return "Service Unavailable";
-    default: return "Error";
+    case 200:
+      return "OK";
+    case 201:
+      return "Created";
+    case 400:
+      return "Bad Request";
+    case 401:
+      return "Unauthorized";
+    case 404:
+      return "Not Found";
+    case 405:
+      return "Method Not Allowed";
+    case 408:
+      return "Request Timeout";
+    case 411:
+      return "Length Required";
+    case 413:
+      return "Content Too Large";
+    case 429:
+      return "Too Many Requests";
+    case 499:
+      return "Query Stopped";
+    case 503:
+      return "Service Unavailable";
+    default:
+      return "Error";
   }
 }
 
@@ -209,7 +223,7 @@ Status HttpServer::Listen() {
   int yes = 1;
   ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
-  sockaddr_in addr {};
+  sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_port = htons(options_.port);
   if (::inet_pton(AF_INET, options_.host.c_str(), &addr.sin_addr) != 1) {
@@ -228,7 +242,7 @@ Status HttpServer::Listen() {
     listen_fd_ = -1;
     return Status::IoError("listen failed");
   }
-  sockaddr_in bound {};
+  sockaddr_in bound{};
   socklen_t len = sizeof(bound);
   if (::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&bound), &len) ==
       0) {
@@ -326,8 +340,8 @@ void HttpServer::HandleClient(int fd) {
     if (const int status =
             ParseHead(std::string_view(in).substr(0, head_end), &head);
         status != 0) {
-      return refuse(status, status == 413 ? "body too large"
-                                          : "malformed request");
+      return refuse(status,
+                    status == 413 ? "body too large" : "malformed request");
     }
     if (head.has_transfer_encoding) {
       return refuse(411, "Content-Length required");

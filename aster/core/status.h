@@ -65,15 +65,17 @@ class Status {
 template <typename T>
 class Result {
  public:
-  Result(T value) : value_(std::move(value)) {}          // NOLINT
-  Result(Status status) : value_(std::move(status)) {}   // NOLINT
+  Result(T value) : value_(std::move(value)) {}         // NOLINT
+  Result(Status status) : value_(std::move(status)) {}  // NOLINT
 
   bool ok() const { return std::holds_alternative<T>(value_); }
   const T& value() const& { return std::get<T>(value_); }
   T& value() & { return std::get<T>(value_); }
   // Lets `std::move(result).value()` and `Make().value()` move the value out.
   T&& value() && { return std::get<T>(std::move(value_)); }
-  Status status() const { return ok() ? Status::Ok() : std::get<Status>(value_); }
+  Status status() const {
+    return ok() ? Status::Ok() : std::get<Status>(value_);
+  }
 
  private:
   std::variant<T, Status> value_;

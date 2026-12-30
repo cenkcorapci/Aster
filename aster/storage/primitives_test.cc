@@ -34,7 +34,8 @@ Row MakeRow(const std::string& id, std::vector<float> vec, Timestamp ts,
 
 std::string TempPath(const char* name) {
   const char* dir = std::getenv("TEST_TMPDIR");
-  std::filesystem::path base = dir ? dir : std::filesystem::temp_directory_path();
+  std::filesystem::path base =
+      dir ? dir : std::filesystem::temp_directory_path();
   return (base / name).string();
 }
 
@@ -123,7 +124,8 @@ TEST(SegmentMerge, KeepsNewestAndFirstOnATie) {
   auto newer = Segment::Build(
       2, Metric::kL2,
       {MakeRow("a", {0.0f, 1.0f}, 2), MakeRow("c", {0.5f, 0.5f}, 1)});
-  auto tie_first = Segment::Build(3, Metric::kL2, {MakeRow("d", {1.0f, 1.0f}, 4)});
+  auto tie_first =
+      Segment::Build(3, Metric::kL2, {MakeRow("d", {1.0f, 1.0f}, 4)});
   auto tie_second =
       Segment::Build(4, Metric::kL2, {MakeRow("d", {0.0f, 0.0f}, 4)});
   SegmentMerge merge({older, newer, tie_first, tie_second}, {},

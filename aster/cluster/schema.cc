@@ -37,7 +37,9 @@ std::string Encoded(const Record& record) {
   return out.Take();
 }
 
-Status Joining() { return Status::Unavailable("this node is joining the cluster"); }
+Status Joining() {
+  return Status::Unavailable("this node is joining the cluster");
+}
 
 }  // namespace
 
@@ -69,8 +71,7 @@ RecordPtr ClusterCatalog::Known(const std::string& name) const {
   return it == entries_.end() ? nullptr : it->second->known;
 }
 
-Result<RecordPtr> ClusterCatalog::Lookup(
-    const std::string& name) const {
+Result<RecordPtr> ClusterCatalog::Lookup(const std::string& name) const {
   {
     std::lock_guard lock(mu_);
     if (!joined_) return Joining();
@@ -155,11 +156,11 @@ Status ClusterCatalog::Refresh() const {
     return answer.reply.ok() && Reader(answer.reply.body).Bool();
   };
   const Judge judge = [&](const std::vector<Answer>& answers) {
-    return static_cast<size_t>(std::count_if(answers.begin(), answers.end(),
-                                             joined)) >= others;
+    return static_cast<size_t>(
+               std::count_if(answers.begin(), answers.end(), joined)) >= others;
   };
-  const std::vector<Answer> answers = AskAll(
-      kRecords, payload.Take(), nodes, nodes.size(), Deadline(), judge);
+  const std::vector<Answer> answers =
+      AskAll(kRecords, payload.Take(), nodes, nodes.size(), Deadline(), judge);
   if (!judge(answers)) {
     return Status::Unavailable("cannot reach a majority of the cluster");
   }
@@ -333,8 +334,8 @@ Reply ClusterCatalog::Accept(std::string_view payload) const {
   return {Status::Ok(), false, out.Take()};
 }
 
-Result<RecordPtr> ClusterCatalog::Propose(
-    const std::string& name, const Change& change) {
+Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
+                                          const Change& change) {
   {
     std::lock_guard lock(mu_);
     if (!joined_) return Joining();
@@ -372,14 +373,13 @@ Result<RecordPtr> ClusterCatalog::Propose(
     prepare.Bytes(name);
     prepare.U64(ballot.round);
     prepare.Bytes(ballot.node);
-    std::vector<Answer> answers =
-        AskAll(kPrepare, prepare.Take(), node_ids_, node_ids_.size(), deadline,
-               judge);
+    std::vector<Answer> answers = AskAll(kPrepare, prepare.Take(), node_ids_,
+                                         node_ids_.size(), deadline, judge);
     learn_round(answers);
     if (!judge(answers)) {
-      const auto answered = std::count_if(
-          answers.begin(), answers.end(),
-          [](const Answer& answer) { return answer.reply.ok(); });
+      const auto answered =
+          std::count_if(answers.begin(), answers.end(),
+                        [](const Answer& answer) { return answer.reply.ok(); });
       // Others are ahead: worth another try. Too few are there: only for as
       // long as nodes that start together, or one that restarts, may take.
       if (Clock::now() >= patience &&
@@ -450,12 +450,12 @@ Result<RecordPtr> ClusterCatalog::Propose(
 
     // Once a majority knows, no quorum works with the old record any more.
     // Give the rest a moment, so that later requests find it everywhere.
-    std::vector<Answer> learned = AskAll(
-        kLearn, Encoded(next), node_ids_, node_ids_.size(),
-        std::min(deadline, Clock::now() + std::chrono::seconds(5)),
-        [&](const std::vector<Answer>& got) {
-          return got.size() == node_ids_.size();
-        });
+    std::vector<Answer> learned =
+        AskAll(kLearn, Encoded(next), node_ids_, node_ids_.size(),
+               std::min(deadline, Clock::now() + std::chrono::seconds(5)),
+               [&](const std::vector<Answer>& got) {
+                 return got.size() == node_ids_.size();
+               });
     if (auto st = Learn(next); !st.ok()) return st;
     if (!refused.ok()) return refused;
     if (static_cast<size_t>(std::count_if(
@@ -476,8 +476,9 @@ Result<std::vector<std::string>> ClusterCatalog::Place(
     const std::string& name, uint32_t factor,
     const std::vector<std::string>* keep) const {
   if (factor > node_ids_.size()) {
-    return Status::InvalidArgument(
-        "replication_factor " + std::to_string(factor) + " needs as many nodes");
+    return Status::InvalidArgument("replication_factor " +
+                                   std::to_string(factor) +
+                                   " needs as many nodes");
   }
   struct Candidate {
     bool kept, up;
@@ -517,16 +518,15 @@ Status ClusterCatalog::Rearrange(Record* record) const {
     return Status::Ok();
   }
   const std::vector<std::string>& now = record->replicas;
-  const uint32_t factor =
-      std::min<uint32_t>(record->info.replication.factor,
-                         static_cast<uint32_t>(node_ids_.size()));
+  const uint32_t factor = std::min<uint32_t>(
+      record->info.replication.factor, static_cast<uint32_t>(node_ids_.size()));
   auto nodes = Place(record->name, factor, nullptr);
   if (!nodes.ok()) return nodes.status();
-  const bool all_up = std::all_of(
-      nodes.value().begin(), nodes.value().end(), [&](const std::string& node) {
-        const Peer* const peer = FindPeer(node);
-        return peer == nullptr || peer->up();
-      });
+  const bool all_up = std::all_of(nodes.value().begin(), nodes.value().end(),
+                                  [&](const std::string& node) {
+                                    const Peer* const peer = FindPeer(node);
+                                    return peer == nullptr || peer->up();
+                                  });
   if (!all_up) {
     // Where it belongs is not possible now. What it has will do if it is as
     // many as it should be, even if some of them are down: they may be back
@@ -554,8 +554,8 @@ Status ClusterCatalog::CheckLevel(const CollectionInfo& info) const {
   for (const auto& peer : peers_) {
     if (peer->up() && peer->level() < 1) {
       return Status::Unavailable(
-          "columns, ttl and virtual nodes need Aster 1.9 on every node; node " + peer->id() +
-          " has an older release");
+          "columns, ttl and virtual nodes need Aster 1.9 on every node; node " +
+          peer->id() + " has an older release");
     }
   }
   return Status::Ok();
@@ -571,9 +571,8 @@ Status ClusterCatalog::Create(const CollectionInfo& requested,
   }
   Replication& replication = info.replication;
   if (replication.factor == 0) {
-    replication.factor =
-        std::min<uint32_t>(options_.replication_factor,
-                           static_cast<uint32_t>(node_ids_.size()));
+    replication.factor = std::min<uint32_t>(
+        options_.replication_factor, static_cast<uint32_t>(node_ids_.size()));
   }
   replication.write = replication.write.value_or(options_.write_consistency);
   replication.read = replication.read.value_or(options_.read_consistency);
@@ -592,10 +591,9 @@ Status ClusterCatalog::Create(const CollectionInfo& requested,
   const auto nodes = Place(info.name, replication.factor, &none);
   if (!nodes.ok()) return nodes.status();
   return [&] {
-    const auto made = Propose(
-        info.name, [&](const Record& current) -> Result<Record> {
-          if (current.exists() &&
-              (placeholder || current.info.configured())) {
+    const auto made =
+        Propose(info.name, [&](const Record& current) -> Result<Record> {
+          if (current.exists() && (placeholder || current.info.configured())) {
             return Status::InvalidArgument("collection already exists");
           }
           Record next;
@@ -798,8 +796,8 @@ Status ClusterCatalog::Load() {
       entry->value = std::make_shared<KnownRecord>(std::move(value).value());
     }
     const Record& record = known.value();
-    if (record.Has(self_) && record.info.configured() &&
-        entry->copy.applied && !local_->GetCollection(record.name)) {
+    if (record.Has(self_) && record.info.configured() && entry->copy.applied &&
+        !local_->GetCollection(record.name)) {
       // Somebody deleted the files.
       entry->copy = {};
     }

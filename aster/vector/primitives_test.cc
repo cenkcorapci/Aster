@@ -34,8 +34,8 @@ std::vector<float> RandomFloat(size_t n, std::mt19937& rng) {
 
 TEST(CodeKernels, Int8MatchesScalarAcrossLengths) {
   std::mt19937 rng(7);
-  for (size_t n : {0u, 1u, 7u, 8u, 15u, 16u, 31u, 32u, 63u, 64u, 127u, 128u,
-                   255u, 384u}) {
+  for (size_t n :
+       {0u, 1u, 7u, 8u, 15u, 16u, 31u, 32u, 63u, 64u, 127u, 128u, 255u, 384u}) {
     const auto a = RandomInt8(n, rng);
     const auto b = RandomInt8(n, rng);
     const Int8DotResult scalar = Int8DotNormScalar(a.data(), b.data(), n);
@@ -161,10 +161,9 @@ TEST(PackedQuery, PreciseMatchesScorePacked) {
   for (float& x : rows) x = std::uniform_real_distribution<float>(-1, 1)(rng);
   const auto query = RandomFloat(kDim, rng);
 
-  for (VectorEncoding enc :
-       {VectorEncoding::kFloat32, VectorEncoding::kFloat16,
-        VectorEncoding::kInt8Sq, VectorEncoding::kInt10,
-        VectorEncoding::kBinaryRabitq}) {
+  for (VectorEncoding enc : {VectorEncoding::kFloat32, VectorEncoding::kFloat16,
+                             VectorEncoding::kInt8Sq, VectorEncoding::kInt10,
+                             VectorEncoding::kBinaryRabitq}) {
     auto store = CompactVectorStore::Encode(enc, kDim, rows.data(), 4);
     ASSERT_TRUE(store.ok()) << store.status().message();
     for (Metric metric : {Metric::kL2, Metric::kDot, Metric::kCosine}) {
@@ -174,8 +173,9 @@ TEST(PackedQuery, PreciseMatchesScorePacked) {
         const float got = packed.Precise(slot);
         const float want =
             ReferenceScore(metric, enc, kDim, query, store.value(), slot);
-        EXPECT_NEAR(got, want, 2e-3f) << static_cast<int>(enc) << " "
-                                      << static_cast<int>(metric) << " " << slot;
+        EXPECT_NEAR(got, want, 2e-3f)
+            << static_cast<int>(enc) << " " << static_cast<int>(metric) << " "
+            << slot;
       }
     }
   }
@@ -268,8 +268,10 @@ TEST(CodeKernels, Float16KernelsAgreeWithEachOther) {
       rows[j] = row;
       for (size_t i = 0; i < n; ++i) {
         // Zero, the largest and a subnormal value among ordinary ones.
-        const float x = i == 3 ? 65504.0f : i == 5 ? 3e-6f : i == 6 ? 0.0f
-                                                                    : normal(rng);
+        const float x = i == 3   ? 65504.0f
+                        : i == 5 ? 3e-6f
+                        : i == 6 ? 0.0f
+                                 : normal(rng);
         const uint16_t bits = Float32ToFloat16Bits(x);
         row[2 * i] = static_cast<uint8_t>(bits);
         row[2 * i + 1] = static_cast<uint8_t>(bits >> 8);
@@ -284,9 +286,8 @@ TEST(CodeKernels, Float16KernelsAgreeWithEachOther) {
       EXPECT_EQ(dot[j], Float16Dot(query.data(), rows[j], n)) << n;
       Float16Decode(rows[j], n, decoded.data());
       for (size_t i = 0; i < n; ++i) {
-        EXPECT_EQ(decoded[i],
-                  Float16BitsToFloat32(static_cast<uint16_t>(
-                      rows[j][2 * i] | rows[j][2 * i + 1] << 8)));
+        EXPECT_EQ(decoded[i], Float16BitsToFloat32(static_cast<uint16_t>(
+                                  rows[j][2 * i] | rows[j][2 * i + 1] << 8)));
       }
     }
   }
@@ -298,7 +299,7 @@ TEST(PackedPairs, Float16PairsNeedNoDecodedCopy) {
   std::normal_distribution<float> normal;
   std::vector<float> rows(kRows * kDim);
   for (float& x : rows) x = normal(rng);
-  std::fill_n(rows.begin() + 2 * kDim, kDim, 0.0f);  // no direction
+  std::fill_n(rows.begin() + 2 * kDim, kDim, 0.0f);          // no direction
   std::copy_n(rows.begin(), kDim, rows.begin() + 5 * kDim);  // a copy of row 0
   auto store = CompactVectorStore::Encode(VectorEncoding::kFloat16, kDim,
                                           rows.data(), kRows);
@@ -318,11 +319,14 @@ TEST(PackedPairs, Float16PairsNeedNoDecodedCopy) {
           EXPECT_NEAR(scorer(a, b), want, 1e-4f * (1.0f + std::fabs(want)));
           EXPECT_EQ(scorer(a, b), scorer(b, a));
         }
-        if constexpr (requires(uint32_t* b, float* f) { scorer.Four(a, b, f); }) {
+        if constexpr (requires(uint32_t* b, float* f) {
+                        scorer.Four(a, b, f);
+                      }) {
           const uint32_t others[4] = {a, 5, 2, 8};
           float scores[4];
           scorer.Four(a, others, scores);
-          for (int j = 0; j < 4; ++j) EXPECT_EQ(scores[j], scorer(a, others[j]));
+          for (int j = 0; j < 4; ++j)
+            EXPECT_EQ(scores[j], scorer(a, others[j]));
         }
       }
       // The builder knows copies by this.

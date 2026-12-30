@@ -60,7 +60,8 @@ foo = "bar"
   auto res = LoadTomlConfigText("test.toml", text);
   ASSERT_FALSE(res.ok());
   EXPECT_NE(res.status().message().find("test.toml:2:"), std::string::npos);
-  EXPECT_NE(res.status().message().find("unknown key 'foo'"), std::string::npos);
+  EXPECT_NE(res.status().message().find("unknown key 'foo'"),
+            std::string::npos);
 }
 
 TEST(TomlConfigLoader, BadPortRangeReturnsClearError) {
@@ -89,8 +90,7 @@ host = "127.0.0.1
 )";
   auto res = LoadTomlConfigText("test.toml", text);
   ASSERT_FALSE(res.ok());
-  EXPECT_NE(res.status().message().find("server.host"),
-            std::string::npos);
+  EXPECT_NE(res.status().message().find("server.host"), std::string::npos);
   EXPECT_NE(res.status().message().find("double-quoted"), std::string::npos);
 }
 
@@ -132,13 +132,12 @@ repair_interval_seconds = 60
   EXPECT_EQ(cluster.read_consistency, Consistency::kOne);
   EXPECT_EQ(cluster.repair_interval_seconds, 60u);
   for (const char* bad :
-       {"nodes = \"a\"", "nodes = [\"a\"", "nodes = [a]", "nodes = [\"a\" \"b\"]",
-        "nodes = [,\"a\"]", "write_consistency = \"two\"",
-        "replication_factor = 0", "replication_factor = 65",
-        "request_timeout_ms = 60001", "x = 1", "node_id = \"\"",
-        "node_id = \"a\"\nnode_id = \"b\""}) {
-    EXPECT_FALSE(
-        LoadTomlConfigText("c", std::string("[cluster]\n") + bad).ok())
+       {"nodes = \"a\"", "nodes = [\"a\"", "nodes = [a]",
+        "nodes = [\"a\" \"b\"]", "nodes = [,\"a\"]",
+        "write_consistency = \"two\"", "replication_factor = 0",
+        "replication_factor = 65", "request_timeout_ms = 60001", "x = 1",
+        "node_id = \"\"", "node_id = \"a\"\nnode_id = \"b\""}) {
+    EXPECT_FALSE(LoadTomlConfigText("c", std::string("[cluster]\n") + bad).ok())
         << bad;
   }
 }
@@ -146,4 +145,3 @@ repair_interval_seconds = 60
 }  // namespace
 }  // namespace cli
 }  // namespace aster
-

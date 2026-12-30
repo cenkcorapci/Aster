@@ -38,10 +38,9 @@ void WriteF32LE(uint8_t* out, float v) {
 }
 
 float ReadF32LE(const uint8_t* p) {
-  uint32_t u = static_cast<uint32_t>(p[0]) |
-               (static_cast<uint32_t>(p[1]) << 8) |
-               (static_cast<uint32_t>(p[2]) << 16) |
-               (static_cast<uint32_t>(p[3]) << 24);
+  uint32_t u =
+      static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+      (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
   float v;
   std::memcpy(&v, &u, sizeof(v));
   return v;
@@ -83,8 +82,7 @@ Status EncodeOne(VectorEncoding enc, VectorView src, uint8_t* out) {
       for (uint32_t i = 0; i < dim; ++i) {
         max_abs = std::max(max_abs, std::fabs(src[i]));
       }
-      const float scale =
-          max_abs > 0.0f ? (max_abs / 127.0f) : 0.0f;
+      const float scale = max_abs > 0.0f ? (max_abs / 127.0f) : 0.0f;
       WriteF32LE(out, scale);
       for (uint32_t i = 0; i < dim; ++i) {
         int32_t q = 0;
@@ -116,7 +114,8 @@ Status EncodeOne(VectorEncoding enc, VectorView src, uint8_t* out) {
         }
         const int32_t code = (n + 2 + 512) / 4 - 128;  // rounds down
         out[4 + i] = static_cast<uint8_t>(static_cast<int8_t>(code));
-        extras[i / 4] |= static_cast<uint8_t>((n - 4 * code + 2) << (i % 4 * 2));
+        extras[i / 4] |=
+            static_cast<uint8_t>((n - 4 * code + 2) << (i % 4 * 2));
       }
       return Status::Ok();
     }
@@ -174,8 +173,9 @@ Status DecodeOne(VectorEncoding enc, uint32_t dim, const uint8_t* packed,
       return Status::Ok();
     }
     case VectorEncoding::kInt10:
-      Int10Decode(ReadF32LE(packed), reinterpret_cast<const int8_t*>(packed + 4),
-                  packed + 4 + dim, dim, out);
+      Int10Decode(ReadF32LE(packed),
+                  reinterpret_cast<const int8_t*>(packed + 4), packed + 4 + dim,
+                  dim, out);
       return Status::Ok();
     case VectorEncoding::kBinaryRabitq: {
       const float scale = ReadF32LE(packed);
@@ -229,8 +229,8 @@ uint64_t BytesPerVector(VectorEncoding enc, uint32_t dim) {
     case VectorEncoding::kInt8Sq:
       return static_cast<uint64_t>(dim) + 4u;
     case VectorEncoding::kInt10:
-      return static_cast<uint64_t>(dim) + (static_cast<uint64_t>(dim) + 3u) / 4u +
-             4u;
+      return static_cast<uint64_t>(dim) +
+             (static_cast<uint64_t>(dim) + 3u) / 4u + 4u;
     case VectorEncoding::kBinaryRabitq:
       return static_cast<uint64_t>((dim + 7u) / 8u) + 4u;
     case VectorEncoding::kBits:
@@ -276,9 +276,9 @@ Status VectorLayout::Encode(VectorView joined, uint8_t* out) const {
     const Part& part = parts_[i];
     if (!Has(joined, part)) continue;
     out[i / 8] = static_cast<uint8_t>(out[i / 8] | (1u << (i % 8)));
-    if (auto st = EncodeOne(part.encoding,
-                            joined.subspan(part.first, part.dimension),
-                            out + part.offset);
+    if (auto st =
+            EncodeOne(part.encoding, joined.subspan(part.first, part.dimension),
+                      out + part.offset);
         !st.ok()) {
       return st;
     }
@@ -295,8 +295,7 @@ Status VectorLayout::Decode(const uint8_t* codes,
     const Part& part = parts_[i];
     float* out = joined.data() + part.first;
     if (!Has(codes, i)) {
-      std::fill_n(out, part.dimension,
-                  std::numeric_limits<float>::quiet_NaN());
+      std::fill_n(out, part.dimension, std::numeric_limits<float>::quiet_NaN());
     } else if (auto st = DecodeOne(part.encoding, part.dimension,
                                    codes + part.offset, out);
                !st.ok()) {
@@ -316,8 +315,7 @@ uint16_t Float32ToFloat16Bits(float value) {
   if ((f & 0x7fffffffu) == 0) return static_cast<uint16_t>(sign);
   // NaN / Inf
   if (((f >> 23) & 0xff) == 0xff) {
-    return static_cast<uint16_t>(sign | 0x7c00u |
-                                 (mant ? 0x200u : 0));
+    return static_cast<uint16_t>(sign | 0x7c00u | (mant ? 0x200u : 0));
   }
   if (exp <= 0) {
     if (exp < -10) return static_cast<uint16_t>(sign);
@@ -414,8 +412,7 @@ Result<CompactVectorStore> CompactVectorStore::Encode(VectorEncoding enc,
   store.payload_size_ = store.owned_.size();
   for (size_t i = 0; i < count; ++i) {
     VectorView view(data + i * dim, dim);
-    if (auto st =
-            EncodeOne(enc, view, store.owned_.data() + i * store.stride_);
+    if (auto st = EncodeOne(enc, view, store.owned_.data() + i * store.stride_);
         !st.ok()) {
       return st;
     }
@@ -493,8 +490,8 @@ Result<CompactVectorStore> CompactVectorStore::FromMappedPayload(
 
 void CompactVectorStore::SetLayout(const VectorLayout& layout, uint64_t count) {
   layout_ = layout;
-  encoding_ = layout.named() ? VectorEncoding::kFloat32
-                             : layout.parts()[0].encoding;
+  encoding_ =
+      layout.named() ? VectorEncoding::kFloat32 : layout.parts()[0].encoding;
   dim_ = layout.dimension();
   count_ = static_cast<size_t>(count);
   stride_ = layout.stride();
@@ -535,8 +532,7 @@ float ScorePacked(Metric metric, VectorEncoding enc, uint32_t dim,
   switch (enc) {
     case VectorEncoding::kInt8Sq: {
       const float scale = ReadF32LE(packed.data());
-      const int8_t* codes =
-          reinterpret_cast<const int8_t*>(packed.data() + 4);
+      const int8_t* codes = reinterpret_cast<const int8_t*>(packed.data() + 4);
       if (metric == Metric::kL2) {
         return static_cast<float>(
             -Int8L2Reference(query.data(), codes, scale, dim));
@@ -570,9 +566,9 @@ float ScorePacked(Metric metric, VectorEncoding enc, uint32_t dim,
     case VectorEncoding::kFloat32: {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
       if (reinterpret_cast<uintptr_t>(packed.data()) % alignof(float) == 0) {
-        return Score(metric, query,
-                     VectorView(reinterpret_cast<const float*>(packed.data()),
-                                dim));
+        return Score(
+            metric, query,
+            VectorView(reinterpret_cast<const float*>(packed.data()), dim));
       }
 #endif
       thread_local std::vector<float> scratch;

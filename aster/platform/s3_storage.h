@@ -145,8 +145,8 @@ class S3Storage final : public StorageBackend {
   mutable std::mutex cache_mu_;
   using LruList = std::list<CacheKey>;
   LruList lru_;
-  std::unordered_map<CacheKey,
-                     std::pair<std::string, LruList::iterator>, CacheKeyHash>
+  std::unordered_map<CacheKey, std::pair<std::string, LruList::iterator>,
+                     CacheKeyHash>
       cache_;
   uint64_t cache_hits_ = 0;
   uint64_t cache_misses_ = 0;

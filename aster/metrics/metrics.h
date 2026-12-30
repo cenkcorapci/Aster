@@ -73,7 +73,8 @@ class MetricsRegistry {
 
   // Prometheus-conformant exposition for `/metrics` (passes
   // `promtool check metrics`): every name gets the `aster_` prefix, counters
-  // end in `_total`, latency histograms are converted from ms to seconds (`*_seconds`), and
+  // end in `_total`, latency histograms are converted from ms to seconds
+  // (`*_seconds`), and
   // `*_count` gauges are renamed so they cannot collide with histogram
   // `_count` series (segment_count -> aster_segments,
   // collection_count -> aster_collections).

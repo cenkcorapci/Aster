@@ -304,8 +304,7 @@ Result<Value> Decoder::DecodeValue() {
 }
 
 size_t SkipWs(std::string_view s, size_t i) {
-  while (i < s.size() &&
-         std::isspace(static_cast<unsigned char>(s[i]))) {
+  while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) {
     ++i;
   }
   return i;
@@ -649,8 +648,8 @@ bool Value::operator==(const Value& other) const {
   if (type() != other.type()) {
     if ((is_int() && other.is_float()) || (is_float() && other.is_int())) {
       const double a = is_int() ? static_cast<double>(as_int()) : as_float();
-      const double b =
-          other.is_int() ? static_cast<double>(other.as_int()) : other.as_float();
+      const double b = other.is_int() ? static_cast<double>(other.as_int())
+                                      : other.as_float();
       return a == b;
     }
     return false;

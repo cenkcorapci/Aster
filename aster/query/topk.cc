@@ -33,10 +33,10 @@ std::vector<SearchHit> MergeTopK(
   }
 
   const size_t k = std::min<size_t>(top_k, merged.size());
-  std::partial_sort(merged.begin(), merged.begin() + static_cast<std::ptrdiff_t>(k),
-                    merged.end(), [](const SearchHit& a, const SearchHit& b) {
-                      return a.score > b.score;
-                    });
+  std::partial_sort(
+      merged.begin(), merged.begin() + static_cast<std::ptrdiff_t>(k),
+      merged.end(),
+      [](const SearchHit& a, const SearchHit& b) { return a.score > b.score; });
   merged.resize(k);
   return merged;
 }

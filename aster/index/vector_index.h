@@ -83,11 +83,12 @@ std::unique_ptr<VectorIndex> BuildExactIndex(
 
 // Exact top_k over the given rows only (sorted ordinals, e.g. a tag filter's
 // matches). Rows without a vector and rows in `hidden` are skipped.
-std::vector<RowHit> ExactSearchOrdinals(
-    Metric metric, const RowTable& rows, const CompactVectorStore* packed,
-    const std::vector<uint32_t>* live_slots,
-    std::span<const uint32_t> ordinals, VectorView query, uint32_t top_k,
-    const RowMask* hidden = nullptr);
+std::vector<RowHit> ExactSearchOrdinals(Metric metric, const RowTable& rows,
+                                        const CompactVectorStore* packed,
+                                        const std::vector<uint32_t>* live_slots,
+                                        std::span<const uint32_t> ordinals,
+                                        VectorView query, uint32_t top_k,
+                                        const RowMask* hidden = nullptr);
 
 #if ASTER_ENABLE_HNSW
 // Segmented HNSW: build via HnswBuilder (hnsw_build.h); query via HnswSearch /
@@ -101,8 +102,7 @@ std::unique_ptr<VectorIndex> BuildHnswIndex(Metric metric, HnswParams params,
 // scored in place; otherwise the rows' vectors are copied into a dense store.
 // Null when the graph does not fit the rows.
 std::unique_ptr<VectorIndex> LoadHnswIndexFromGraph(
-    Metric metric, HnswGraph graph,
-    std::shared_ptr<const RowTable> rows,
+    Metric metric, HnswGraph graph, std::shared_ptr<const RowTable> rows,
     std::shared_ptr<const CompactVectorStore> packed = nullptr,
     std::shared_ptr<const std::vector<uint32_t>> live_slots = nullptr);
 std::unique_ptr<VectorIndex> LoadHnswIndexFromGraph(

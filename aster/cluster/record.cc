@@ -48,8 +48,10 @@ void Encode(const Record& record, Writer* out) {
   EncodeNames(record.target, out);
   const Replication& replication = record.info.replication;
   out->U32(replication.factor);
-  out->U8(static_cast<uint8_t>(replication.write.value_or(Consistency::kQuorum)));
-  out->U8(static_cast<uint8_t>(replication.read.value_or(Consistency::kQuorum)));
+  out->U8(
+      static_cast<uint8_t>(replication.write.value_or(Consistency::kQuorum)));
+  out->U8(
+      static_cast<uint8_t>(replication.read.value_or(Consistency::kQuorum)));
   out->Bytes(record.dropped || record.seq == 0 ? std::string()
                                                : Catalog::ToLine(record.info));
 }

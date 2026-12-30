@@ -85,16 +85,16 @@ double PercentileMs(std::vector<double>& ms, double p) {
 
 // Clustered deterministic vectors (fast + stable). We mimic recall_gate's
 // mild clustering but tune for the larger dimensionality.
-std::vector<float> MakeVector(uint32_t dim, int cluster_id, std::mt19937_64& rng,
-                               std::normal_distribution<float>& noise) {
+std::vector<float> MakeVector(uint32_t dim, int cluster_id,
+                              std::mt19937_64& rng,
+                              std::normal_distribution<float>& noise) {
   std::vector<float> v(dim);
   for (uint32_t d = 0; d < dim; ++d) {
     // Create sparse-ish “on” dimensions with a rotating pattern so the
     // distribution is not pure noise.
     const uint32_t period = 32u;
     const bool on =
-        ((d + static_cast<uint32_t>(cluster_id) * 3u) % period) <
-        (period / 4u);
+        ((d + static_cast<uint32_t>(cluster_id) * 3u) % period) < (period / 4u);
     const float center = on ? 1.0f : 0.0f;
     v[d] = center + noise(rng);
   }
@@ -135,8 +135,8 @@ bool Run(std::string_view scale, bool print, double p50_threshold_ms,
   const ScaleConfig& cfg = Resolve(scale);
 
   // CI might override thresholds, but defaults keep docs/tasks expectations.
-  const double gate_ms = p50_threshold_ms > 0.0 ? p50_threshold_ms
-                                                   : cfg.p50_threshold_ms;
+  const double gate_ms =
+      p50_threshold_ms > 0.0 ? p50_threshold_ms : cfg.p50_threshold_ms;
 
   // Build exactly one READY segment so the timed loop measures one ANN
   // search path without segment fan-out / reconciliation noise.
@@ -241,7 +241,8 @@ bool Run(std::string_view scale, bool print, double p50_threshold_ms,
   const double p95 = PercentileMs(lat_copy2, 95.0);
   double sum = 0.0;
   for (double x : lat_ms) sum += x;
-  const double avg = lat_ms.empty() ? 0.0 : sum / static_cast<double>(lat_ms.size());
+  const double avg =
+      lat_ms.empty() ? 0.0 : sum / static_cast<double>(lat_ms.size());
 
   Result r;
   r.scale = std::string(cfg.name);
@@ -263,41 +264,39 @@ bool Run(std::string_view scale, bool print, double p50_threshold_ms,
         "latency_bench scale=%s dim=%u n_base=%llu n_query=%u top_k=%u "
         "ef_search=%u warmup=%u measured=%u p50_ms=%.4f p95_ms=%.4f "
         "avg_ms=%.4f gate_p50_ms=%.2f %s\n",
-        r.scale.c_str(), r.dim,
-        static_cast<unsigned long long>(r.n_base), r.n_query, r.top_k,
-        r.ef_search, r.warmup, r.measured, r.p50_ms, r.p95_ms, r.avg_ms,
-        r.p50_threshold_ms, r.pass ? "PASS" : "FAIL");
+        r.scale.c_str(), r.dim, static_cast<unsigned long long>(r.n_base),
+        r.n_query, r.top_k, r.ef_search, r.warmup, r.measured, r.p50_ms,
+        r.p95_ms, r.avg_ms, r.p50_threshold_ms, r.pass ? "PASS" : "FAIL");
   }
 
   if (!out_json_path.empty()) {
     // Minimal JSON serialization with stable key ordering.
     char json[8192];
-    std::snprintf(
-        json, sizeof(json),
-        "{"
-        "\"scale\":\"%s\","
-        "\"dim\":%u,"
-        "\"n_base\":%llu,"
-        "\"n_query\":%u,"
-        "\"top_k\":%u,"
-        "\"ef_search\":%u,"
-        "\"warmup\":%u,"
-        "\"measured\":%u,"
-        "\"metric\":\"%s\","
-        "\"p50_ms\":%.6f,"
-        "\"p95_ms\":%.6f,"
-        "\"avg_ms\":%.6f,"
-        "\"p50_threshold_ms\":%.6f,"
-        "\"pass\":%s"
-        "}\n",
-        r.scale.c_str(), r.dim,
-        static_cast<unsigned long long>(r.n_base), r.n_query, r.top_k,
-        r.ef_search, r.warmup, r.measured,
-        r.metric == Metric::kL2   ? "l2"
-        : r.metric == Metric::kDot ? "dot"
-                                    : "cosine",
-        r.p50_ms, r.p95_ms, r.avg_ms, r.p50_threshold_ms,
-        r.pass ? "true" : "false");
+    std::snprintf(json, sizeof(json),
+                  "{"
+                  "\"scale\":\"%s\","
+                  "\"dim\":%u,"
+                  "\"n_base\":%llu,"
+                  "\"n_query\":%u,"
+                  "\"top_k\":%u,"
+                  "\"ef_search\":%u,"
+                  "\"warmup\":%u,"
+                  "\"measured\":%u,"
+                  "\"metric\":\"%s\","
+                  "\"p50_ms\":%.6f,"
+                  "\"p95_ms\":%.6f,"
+                  "\"avg_ms\":%.6f,"
+                  "\"p50_threshold_ms\":%.6f,"
+                  "\"pass\":%s"
+                  "}\n",
+                  r.scale.c_str(), r.dim,
+                  static_cast<unsigned long long>(r.n_base), r.n_query, r.top_k,
+                  r.ef_search, r.warmup, r.measured,
+                  r.metric == Metric::kL2    ? "l2"
+                  : r.metric == Metric::kDot ? "dot"
+                                             : "cosine",
+                  r.p50_ms, r.p95_ms, r.avg_ms, r.p50_threshold_ms,
+                  r.pass ? "true" : "false");
 
     FILE* f = std::fopen(std::string(out_json_path).c_str(), "w");
     if (!f) {
@@ -316,4 +315,3 @@ bool Run(std::string_view scale, bool print, double p50_threshold_ms,
 
 }  // namespace latency_bench
 }  // namespace aster
-

@@ -44,13 +44,15 @@ TEST(Column, NumbersCompareAndAdd) {
   const auto text = [](int64_t hundredths) {
     const int64_t a = std::abs(hundredths);
     const std::string cents = std::to_string(a % 100);
-    return *CanonicalNumber((hundredths < 0 ? "-" : "") + std::to_string(a / 100) +
-                            "." + (cents.size() < 2 ? "0" : "") + cents);
+    return *CanonicalNumber((hundredths < 0 ? "-" : "") +
+                            std::to_string(a / 100) + "." +
+                            (cents.size() < 2 ? "0" : "") + cents);
   };
   for (int i = 0; i < 20000; ++i) {
     const int64_t a = number(), b = number();
     const int c = CompareNumbers(text(a), text(b));
-    EXPECT_EQ((c > 0) - (c < 0), (a > b) - (a < b)) << text(a) << " " << text(b);
+    EXPECT_EQ((c > 0) - (c < 0), (a > b) - (a < b))
+        << text(a) << " " << text(b);
     EXPECT_EQ(AddNumbers(text(a), text(b)), text(a + b))
         << text(a) << " + " << text(b);
   }
@@ -59,11 +61,13 @@ TEST(Column, NumbersCompareAndAdd) {
 }
 
 TEST(Column, SparseRoundTrip) {
-  const auto value = SparseValue({{70000, 3, 4294967295u, 9}, {0.5f, -2, 1, 0}});
+  const auto value =
+      SparseValue({{70000, 3, 4294967295u, 9}, {0.5f, -2, 1, 0}});
   ASSERT_TRUE(value.ok());
   const auto back = SparseOf(value.value());
   ASSERT_TRUE(back.ok());
-  EXPECT_EQ(back.value().indices, (std::vector<uint32_t>{3, 70000, 4294967295u}));
+  EXPECT_EQ(back.value().indices,
+            (std::vector<uint32_t>{3, 70000, 4294967295u}));
   EXPECT_EQ(back.value().values, (std::vector<float>{-2, 0.5f, 1}));
   EXPECT_FALSE(SparseValue({{1, 1}, {1, 2}}).ok());
   EXPECT_FALSE(SparseValue({{1}, {1, 2}}).ok());
@@ -102,7 +106,8 @@ TEST(Column, SchemaChecksValues) {
   EXPECT_FALSE(schema.value().Check("\x01\xff").ok());
   EXPECT_FALSE(ColumnSchema::Make({{"a b", ColumnType::kInt}}).ok());
   EXPECT_FALSE(
-      ColumnSchema::Make({{"a", ColumnType::kInt}, {"a", ColumnType::kInt}}).ok());
+      ColumnSchema::Make({{"a", ColumnType::kInt}, {"a", ColumnType::kInt}})
+          .ok());
   EXPECT_FALSE(ColumnSchema::Make({{"a", ColumnType::kInt, true}}).ok());
 }
 
@@ -114,7 +119,9 @@ const std::vector<ColumnInfo> kAll = {
 
 std::string RandomFields(std::mt19937_64& rng, int style) {
   std::string fields;
-  const auto maybe = [&] { return style != 1 && (style == 0 || rng() % 3 > 0); };
+  const auto maybe = [&] {
+    return style != 1 && (style == 0 || rng() % 3 > 0);
+  };
   if (maybe()) {
     const uint64_t shift = style == 2 ? 0 : 40;
     AppendField(0, IntValue(static_cast<int64_t>(rng()) >> shift), &fields);
@@ -136,13 +143,15 @@ std::string RandomFields(std::mt19937_64& rng, int style) {
   }
   if (maybe()) {
     std::string text;
-    for (size_t n = rng() % 60; n > 0; --n) text += "w" + std::to_string(rng() % 999) + " ";
+    for (size_t n = rng() % 60; n > 0; --n)
+      text += "w" + std::to_string(rng() % 999) + " ";
     AppendField(4, text, &fields);
   }
   if (maybe()) AppendField(5, "{\"a\":" + std::to_string(rng()) + "}", &fields);
   if (maybe()) {
-    AppendField(6, SparseValue({{uint32_t(rng() % 1000), 5000}, {1.5f, 2}}).value(),
-                &fields);
+    AppendField(
+        6, SparseValue({{uint32_t(rng() % 1000), 5000}, {1.5f, 2}}).value(),
+        &fields);
   }
   return fields;
 }
@@ -156,7 +165,8 @@ TEST(ColumnStore, ReadsBackEveryRow) {
       std::vector<uint64_t> expiry;
       for (uint32_t i = 0; i < rows; ++i) {
         fields.push_back(RandomFields(rng, style));
-        expiry.push_back(style == 3 && i % 5 == 0 ? 1'700'000'000 + rng() % 9999 : 0);
+        expiry.push_back(style == 3 && i % 5 == 0 ? 1'700'000'000 + rng() % 9999
+                                                  : 0);
         builder.Add(fields.back(), expiry.back());
       }
       const std::string payload = std::move(builder).Finish();
@@ -174,7 +184,9 @@ TEST(ColumnStore, ReadsBackEveryRow) {
         std::string value;
         const auto expected = FindField(fields[i], 3);
         ASSERT_EQ(store.value().Get(3, i, &value), expected.has_value());
-        if (expected) { ASSERT_EQ(value, *expected); }
+        if (expected) {
+          ASSERT_EQ(value, *expected);
+        }
       }
       // A reader keeps chunks: every column, in any order of the rows.
       ColumnStore::Reader reader(store.value());
@@ -184,7 +196,9 @@ TEST(ColumnStore, ReadsBackEveryRow) {
         std::string value;
         const auto expected = FindField(fields[i], column);
         ASSERT_EQ(reader.Get(column, i, &value), expected.has_value());
-        if (expected) { ASSERT_EQ(value, *expected); }
+        if (expected) {
+          ASSERT_EQ(value, *expected);
+        }
       }
     }
   }
@@ -198,7 +212,8 @@ TEST(ColumnStore, IsSmall) {
   constexpr uint32_t kRows = 100'000;
   for (uint32_t i = 0; i < kRows; ++i) {
     std::string fields;
-    AppendField(0, FloatValue(static_cast<double>(rng() % 100000) / 100), &fields);
+    AppendField(0, FloatValue(static_cast<double>(rng() % 100000) / 100),
+                &fields);
     AppendField(1, "brand number " + std::to_string(rng() % 200), &fields);
     AppendField(2, IntValue(static_cast<int64_t>(rng() % 1000)), &fields);
     builder.Add(fields, 0);
@@ -228,14 +243,16 @@ TEST(ColumnStore, SurvivesDamage) {
     }
     const auto store = ColumnStore::Parse(damaged, 1500);
     if (!store.ok()) continue;
-    for (uint32_t row = 0; row < 1500; row += 97) (void)store.value().Fields(row);
+    for (uint32_t row = 0; row < 1500; row += 97)
+      (void)store.value().Fields(row);
   }
 }
 
 TEST(TextAnalyzer, CutsTextIntoWords) {
   TextOptions options;
-  EXPECT_EQ(TextAnalyzer(options).Words("The Café's  naïve-ish Œuvre, 3.5x don't"),
-            (Words{"the", "cafe", "naive", "ish", "oeuvre", "3", "5x", "dont"}));
+  EXPECT_EQ(
+      TextAnalyzer(options).Words("The Café's  naïve-ish Œuvre, 3.5x don't"),
+      (Words{"the", "cafe", "naive", "ish", "oeuvre", "3", "5x", "dont"}));
   EXPECT_EQ(TextAnalyzer(options).Words("東京タワー ok"),
             (Words{"東", "京", "タ", "ワ", "ー", "ok"}));
   EXPECT_EQ(TextAnalyzer(options).Words("ΟΔΟΣ Привет Ёлка"),
@@ -246,7 +263,8 @@ TEST(TextAnalyzer, CutsTextIntoWords) {
   EXPECT_EQ(TextAnalyzer(options).Words("CAFÉ"), (Words{"CAFÉ"}));
   options = {};
   options.tokenizer = TextOptions::Tokenizer::kWhitespace;
-  EXPECT_EQ(TextAnalyzer(options).Words(" AB-12/c  x\t"), (Words{"ab-12/c", "x"}));
+  EXPECT_EQ(TextAnalyzer(options).Words(" AB-12/c  x\t"),
+            (Words{"ab-12/c", "x"}));
   options = {};
   options.turkish = true;
   options.fold_accents = false;
@@ -272,16 +290,34 @@ TEST(TextAnalyzer, CutsTextIntoWords) {
 
 TEST(TextAnalyzer, StemsEnglish) {
   const std::map<std::string, std::string> expected = {
-      {"caresses", "caress"},   {"ponies", "poni"},    {"cats", "cat"},
-      {"feed", "feed"},         {"agreed", "agre"},    {"plastered", "plaster"},
-      {"motoring", "motor"},    {"sing", "sing"},      {"conflated", "conflat"},
-      {"hopping", "hop"},       {"falling", "fall"},   {"filing", "file"},
-      {"happy", "happi"},       {"sky", "sky"},        {"relational", "relat"},
-      {"conditional", "condit"}, {"vietnamization", "vietnam"},
-      {"triplicate", "triplic"}, {"hopefulness", "hope"},
-      {"goodness", "good"},     {"adoption", "adopt"}, {"replacement", "replac"},
-      {"rate", "rate"},         {"cease", "ceas"},     {"controll", "control"},
-      {"roll", "roll"},         {"connections", "connect"}, {"is", "is"}};
+      {"caresses", "caress"},
+      {"ponies", "poni"},
+      {"cats", "cat"},
+      {"feed", "feed"},
+      {"agreed", "agre"},
+      {"plastered", "plaster"},
+      {"motoring", "motor"},
+      {"sing", "sing"},
+      {"conflated", "conflat"},
+      {"hopping", "hop"},
+      {"falling", "fall"},
+      {"filing", "file"},
+      {"happy", "happi"},
+      {"sky", "sky"},
+      {"relational", "relat"},
+      {"conditional", "condit"},
+      {"vietnamization", "vietnam"},
+      {"triplicate", "triplic"},
+      {"hopefulness", "hope"},
+      {"goodness", "good"},
+      {"adoption", "adopt"},
+      {"replacement", "replac"},
+      {"rate", "rate"},
+      {"cease", "ceas"},
+      {"controll", "control"},
+      {"roll", "roll"},
+      {"connections", "connect"},
+      {"is", "is"}};
   for (const auto& [word, stem] : expected) EXPECT_EQ(StemEnglish(word), stem);
 }
 
@@ -296,8 +332,8 @@ TEST(Postings, LengthCodes) {
 struct Corpus {
   bool text;
   uint32_t rows;
-  std::vector<std::string> sparse;               // values, when not text
-  std::vector<std::vector<TermCount>> terms;     // when text
+  std::vector<std::string> sparse;            // values, when not text
+  std::vector<std::vector<TermCount>> terms;  // when text
   std::vector<uint32_t> lengths;
 
   std::string Build(uint32_t begin, uint32_t end) const {
@@ -371,7 +407,8 @@ void CheckSearches(const Corpus& corpus, const PostingIndex& index,
                        (rng() % 7 == 0 ? -1.0f : 1.0f);
       }
     }
-    for (const auto& [key, weight] : wanted) request.terms.push_back({key, weight});
+    for (const auto& [key, weight] : wanted)
+      request.terms.push_back({key, weight});
     RowMask hidden(corpus.rows), allowed(corpus.rows);
     for (uint32_t i = 0; i < corpus.rows; ++i) {
       if (rng() % 5 == 0) hidden.Insert(i);
@@ -391,8 +428,9 @@ void CheckSearches(const Corpus& corpus, const PostingIndex& index,
           const auto it = wanted.find(t.term);
           if (it == wanted.end()) continue;
           ++matched;
-          score += bm25.Score(it->second, static_cast<float>(t.count),
-                              bm25.Norm(LengthOfCode(LengthCode(corpus.lengths[i]))));
+          score += bm25.Score(
+              it->second, static_cast<float>(t.count),
+              bm25.Norm(LengthOfCode(LengthCode(corpus.lengths[i]))));
         }
       } else {
         score = SparseScore(request.terms, corpus.sparse[i], &matched);
@@ -473,7 +511,8 @@ TEST(Postings, MergeIsTheSameAsBuildingAnew) {
     const std::string expected = merged.Build(0, merged.rows);
     ASSERT_EQ(got.size(), expected.size());
     const auto differ = std::mismatch(got.begin(), got.end(), expected.begin());
-    EXPECT_TRUE(got == expected) << text << " at " << differ.first - got.begin();
+    EXPECT_TRUE(got == expected)
+        << text << " at " << differ.first - got.begin();
   }
 }
 

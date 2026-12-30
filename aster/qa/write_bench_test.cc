@@ -41,9 +41,9 @@ TEST(WriteBench, SmokeFlushAndCompact) {
     }
   }
   ASSERT_TRUE(db.Flush().ok());
-  const auto sec = std::chrono::duration<double>(
-                       std::chrono::steady_clock::now() - t0)
-                       .count();
+  const auto sec =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+          .count();
   const double ups = sec > 0.0 ? static_cast<double>(kRows) / sec : 0.0;
   std::printf("write_bench_smoke rows=%d upserts_per_sec=%.1f segments=%zu\n",
               kRows, ups, db.segment_count());

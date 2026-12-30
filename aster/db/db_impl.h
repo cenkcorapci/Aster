@@ -93,10 +93,9 @@ class Db::Impl {
   // A memtable and the rotated WAL files that can rebuild it.
   struct Stage {
     explicit Stage(const VectorSchema& schema)
-        : rows(schema.named()
-                   ? ConcurrentMemtable(schema.LayoutFor(0).parts(),
-                                        schema.metrics())
-                   : ConcurrentMemtable(schema.metrics()[0])) {}
+        : rows(schema.named() ? ConcurrentMemtable(schema.LayoutFor(0).parts(),
+                                                   schema.metrics())
+                              : ConcurrentMemtable(schema.metrics()[0])) {}
     ConcurrentMemtable rows;
     std::vector<std::string> wal_files;
     // steady_clock ticks of the first write; 0 while empty.
@@ -190,8 +189,8 @@ class Db::Impl {
     std::shared_ptr<Match> match = nullptr;  // null: a vector
   };
   // What a request asks for; empty when that cannot match anything.
-  Result<std::vector<Target>> ResolveTargets(const Reading& reading,
-                                             const SearchRequest& request) const;
+  Result<std::vector<Target>> ResolveTargets(
+      const Reading& reading, const SearchRequest& request) const;
   Result<Target> ResolveMatch(const Reading& reading, const MatchQuery& query,
                               const SearchRequest& request) const;
   // Score of a memtable's row, or NaN if it does not match.

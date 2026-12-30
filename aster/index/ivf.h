@@ -36,8 +36,8 @@ class IvfLists {
   static Result<IvfLists> Build(Metric metric, const IvfParams& params,
                                 const CompactVectorStore& vectors,
                                 std::span<const uint32_t> rows,
-                                std::span<const uint32_t> slots,
-                                uint64_t seed, unsigned threads,
+                                std::span<const uint32_t> slots, uint64_t seed,
+                                unsigned threads,
                                 const std::atomic<bool>* cancel = nullptr);
 
   // Reads a file image in place; `keep_alive` keeps it valid. Null: copies.

@@ -29,7 +29,7 @@ float RecallAtK(const std::vector<SearchHit>& approx,
 }
 
 std::vector<std::vector<float>> MakeCorpus(uint32_t dim, uint32_t n,
-                                             uint64_t seed) {
+                                           uint64_t seed) {
   // Deterministic vectors with mild cluster structure.
   std::mt19937_64 rng(seed);
   std::normal_distribution<float> noise(0.0f, 0.25f);
@@ -62,7 +62,7 @@ TEST(AccuracyProfile, RecallImprovesWithProfile) {
 
   const auto base = MakeCorpus(kDim, kBase, /*seed=*/0x51F70001ull);
   const auto queries = MakeCorpus(kDim, kQueries,
-                                   /*seed=*/0x9E3779B97F4A7C15ull);
+                                  /*seed=*/0x9E3779B97F4A7C15ull);
 
   // Same string IDs for exact + HNSW indexes.
   std::vector<std::string> ids;
@@ -91,7 +91,7 @@ TEST(AccuracyProfile, RecallImprovesWithProfile) {
     }
 
     auto hnsw = BuildHnswIndex(Metric::kL2, params, std::move(hnsw_entries),
-                                 /*rng_seed=*/7);
+                               /*rng_seed=*/7);
 
     float sum = 0.0f;
     for (uint32_t q = 0; q < kQueries; ++q) {

@@ -44,7 +44,8 @@ struct Lat {
   }
 };
 
-bool ReadFloats(const std::string& path, size_t count, std::vector<float>* out) {
+bool ReadFloats(const std::string& path, size_t count,
+                std::vector<float>* out) {
   std::ifstream in(path, std::ios::binary);
   if (!in) return false;
   out->resize(count);
@@ -53,7 +54,8 @@ bool ReadFloats(const std::string& path, size_t count, std::vector<float>* out) 
   return static_cast<size_t>(in.gcount()) == count * sizeof(float);
 }
 
-bool ReadInts(const std::string& path, size_t count, std::vector<int32_t>* out) {
+bool ReadInts(const std::string& path, size_t count,
+              std::vector<int32_t>* out) {
   std::ifstream in(path, std::ios::binary);
   if (!in) return false;
   out->resize(count);
@@ -95,7 +97,7 @@ int main(int argc, char** argv) {
   bool exact = false;
   bool single_upsert = false;
   double tagged = 0;  // percent of the rows
-  size_t self = 0;  // rows to search by their own vector
+  size_t self = 0;    // rows to search by their own vector
 
   for (int i = 1; i < argc; ++i) {
     auto need = [&](const char* flag) -> const char* {
@@ -136,8 +138,8 @@ int main(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--m") == 0) {
       m = static_cast<uint32_t>(std::strtoul(need("--m"), nullptr, 10));
     } else if (std::strcmp(argv[i], "--ef-construction") == 0) {
-      ef_construction =
-          static_cast<uint32_t>(std::strtoul(need("--ef-construction"), nullptr, 10));
+      ef_construction = static_cast<uint32_t>(
+          std::strtoul(need("--ef-construction"), nullptr, 10));
     } else if (std::strcmp(argv[i], "--metric") == 0) {
       metric_name = need("--metric");
     } else if (std::strcmp(argv[i], "--encoding") == 0) {
@@ -194,8 +196,9 @@ int main(int argc, char** argv) {
     for (size_t j = i; j < end; ++j) {
       aster::Row row;
       row.id = std::to_string(j);
-      row.vector.assign(train.begin() + static_cast<std::ptrdiff_t>(j * dim),
-                        train.begin() + static_cast<std::ptrdiff_t>((j + 1) * dim));
+      row.vector.assign(
+          train.begin() + static_cast<std::ptrdiff_t>(j * dim),
+          train.begin() + static_cast<std::ptrdiff_t>((j + 1) * dim));
       row.timestamp = static_cast<aster::Timestamp>(j + 1);
       if (static_cast<double>(j * 2654435761u % 1000000) < tagged * 1e4) {
         row.tags.insert("t");
@@ -289,7 +292,8 @@ int main(int argc, char** argv) {
     for (size_t qi = 0; qi < nq; ++qi) {
       const auto a = Clock::now();
       auto hits = search_one(qi, ef);
-      lat.Add(std::chrono::duration<double, std::milli>(Clock::now() - a).count());
+      lat.Add(
+          std::chrono::duration<double, std::milli>(Clock::now() - a).count());
       if (hits.size() != top_k) ++errors;
       std::unordered_set<int32_t> truth;
       for (uint32_t k = 0; k < top_k && k < k_gt; ++k) {
@@ -298,7 +302,8 @@ int main(int argc, char** argv) {
       if (!hits.empty() && hits[0].id == std::to_string(gt[qi * k_gt])) ++first;
       uint32_t hit = 0;
       for (const auto& h : hits) {
-        const int32_t id = static_cast<int32_t>(std::strtol(h.id.c_str(), nullptr, 10));
+        const int32_t id =
+            static_cast<int32_t>(std::strtol(h.id.c_str(), nullptr, 10));
         if (truth.count(id) != 0) ++hit;
       }
       recall_sum += static_cast<double>(hit) / static_cast<double>(top_k);
@@ -308,12 +313,14 @@ int main(int argc, char** argv) {
 
     std::printf(
         "n=%zu nq=%zu dim=%u metric=%s encoding=%s mode=%s m=%u efc=%u ef=%u "
-        "top_k=%u load_s=%.3f qps=%.1f mean_ms=%.5f p50_ms=%.3f p95_ms=%.3f recall@%u=%.4f "
+        "top_k=%u load_s=%.3f qps=%.1f mean_ms=%.5f p50_ms=%.3f p95_ms=%.3f "
+        "recall@%u=%.4f "
         "recall@1=%.4f errors=%llu\n",
         n, nq, dim, metric_name.c_str(), encoding_name.c_str(),
         exact ? "exact" : "hnsw", m, ef_construction, ef, top_k, load_sec,
         search_sec > 0 ? static_cast<double>(nq) / search_sec : 0.0, lat.Mean(),
-        lat.Pct(50), lat.Pct(95), top_k, nq > 0 ? recall_sum / static_cast<double>(nq) : 0.0,
+        lat.Pct(50), lat.Pct(95), top_k,
+        nq > 0 ? recall_sum / static_cast<double>(nq) : 0.0,
         nq > 0 ? static_cast<double>(first) / static_cast<double>(nq) : 0.0,
         static_cast<unsigned long long>(errors));
     if (self == 0) continue;
@@ -330,9 +337,8 @@ int main(int argc, char** argv) {
       req.ef_search = ef;
       const auto hits = db.Search(req);
       const float own = aster::Score(opt.metric, req.vector, req.vector);
-      if (hits.empty() ||
-          (hits[0].id != std::to_string(i) &&
-           hits[0].score < own - 1e-5f * (1 + std::abs(own)))) {
+      if (hits.empty() || (hits[0].id != std::to_string(i) &&
+                           hits[0].score < own - 1e-5f * (1 + std::abs(own)))) {
         ++missed;
       }
     }

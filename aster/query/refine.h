@@ -18,8 +18,18 @@ namespace aster {
 // but the hits, whose `fields` must have the columns used here.
 struct Refinement {
   enum class Op : uint8_t {
-    kEq, kNe, kLt, kLe, kGt, kGe, kIn, kNotIn, kPrefix, kContains,
-    kMissing, kPresent,
+    kEq,
+    kNe,
+    kLt,
+    kLe,
+    kGt,
+    kGe,
+    kIn,
+    kNotIn,
+    kPrefix,
+    kContains,
+    kMissing,
+    kPresent,
   };
   struct Condition {
     size_t column = 0;

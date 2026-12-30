@@ -65,7 +65,8 @@ Config Parse(int argc, char** argv) {
       Usage(argv[0]);
       std::exit(0);
     } else if (std::strcmp(argv[i], "--rows") == 0) {
-      c.rows = static_cast<uint64_t>(std::strtoull(need("--rows"), nullptr, 10));
+      c.rows =
+          static_cast<uint64_t>(std::strtoull(need("--rows"), nullptr, 10));
     } else if (std::strcmp(argv[i], "--dim") == 0) {
       c.dim = static_cast<uint32_t>(std::strtoul(need("--dim"), nullptr, 10));
     } else if (std::strcmp(argv[i], "--flush-every") == 0) {
@@ -145,7 +146,8 @@ int main(int argc, char** argv) {
 
   auto opened = aster::Db::Open(opt);
   if (!opened.ok()) {
-    std::fprintf(stderr, "open failed: %s\n", opened.status().message().c_str());
+    std::fprintf(stderr, "open failed: %s\n",
+                 opened.status().message().c_str());
     return 1;
   }
   auto& db = *opened.value();

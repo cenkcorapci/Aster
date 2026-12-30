@@ -1,16 +1,19 @@
-// Multi-tenant Catalog bench: many tenants × indexes with mixed dims/row counts.
+// Multi-tenant Catalog bench: many tenants × indexes with mixed dims/row
+// counts.
 //
 //   bazel run //aster/bench:multi-tenant-bench -- --help
-//   bazel run //aster/bench:multi-tenant-bench -- --profile smoke --data-dir /tmp/mt
+//   bazel run //aster/bench:multi-tenant-bench -- --profile smoke --data-dir
+//   /tmp/mt
 //
-// Emits progress + a final JSON report on stdout (and optionally --out-json PATH).
+// Emits progress + a final JSON report on stdout (and optionally --out-json
+// PATH).
 
 #include <sys/resource.h>
 #include <sys/stat.h>
 
-#include <cerrno>
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -108,27 +111,14 @@ std::vector<IndexSpec> ProfileSpecs(const std::string& profile) {
   }
   if (profile == "large") {
     return {
-        {64, 50000},
-        {128, 30000},
-        {256, 20000},
-        {384, 15000},
-        {768, 8000},
-        {1536, 4000},
-        {2048, 2000},
-        {4096, 500},
+        {64, 50000}, {128, 30000}, {256, 20000}, {384, 15000},
+        {768, 8000}, {1536, 4000}, {2048, 2000}, {4096, 500},
     };
   }
   // default
   return {
-      {64, 5000},
-      {128, 3000},
-      {256, 8000},
-      {384, 4000},
-      {768, 2000},
-      {1024, 1500},
-      {1536, 1000},
-      {2048, 500},
-      {4096, 128},
+      {64, 5000},   {128, 3000},  {256, 8000}, {384, 4000}, {768, 2000},
+      {1024, 1500}, {1536, 1000}, {2048, 500}, {4096, 128},
   };
 }
 
@@ -143,9 +133,11 @@ void PrintUsage(const char* argv0) {
       stderr,
       "Usage: %s --data-dir PATH [options]\n"
       "\n"
-      "  --profile smoke|default|large   Index dim×rows matrix (default: default)\n"
+      "  --profile smoke|default|large   Index dim×rows matrix (default: "
+      "default)\n"
       "  --tenants N                     Override tenant count\n"
-      "  --concurrent N                  Parallel tenant workers (default: auto)\n"
+      "  --concurrent N                  Parallel tenant workers (default: "
+      "auto)\n"
       "  --queries N                     Searches per index (default: 8)\n"
       "  --top-k N                       Search top_k (default: 10)\n"
       "  --out-json PATH                 Write final report JSON\n"
@@ -165,7 +157,8 @@ bool ParseArgs(int argc, char** argv, Config* cfg) {
       }
       return argv[++i];
     };
-    if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
+    if (std::strcmp(argv[i], "--help") == 0 ||
+        std::strcmp(argv[i], "-h") == 0) {
       PrintUsage(argv[0]);
       std::exit(0);
     } else if (std::strcmp(argv[i], "--data-dir") == 0) {
@@ -257,9 +250,9 @@ IndexResult RunIndex(aster::Catalog* catalog, const std::string& tenant,
   }
   r.upsert_ms =
       std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-  r.upsert_vps =
-      r.upsert_ms > 0 ? (1000.0 * static_cast<double>(spec.rows) / r.upsert_ms)
-                      : 0.0;
+  r.upsert_vps = r.upsert_ms > 0
+                     ? (1000.0 * static_cast<double>(spec.rows) / r.upsert_ms)
+                     : 0.0;
 
   t0 = Clock::now();
   if (!catalog->Flush(r.collection).ok()) {
@@ -321,8 +314,8 @@ TenantResult RunTenant(aster::Catalog* catalog, int tenant_id,
   for (size_t i = 0; i < specs.size(); ++i) {
     const size_t idx = (static_cast<size_t>(tenant_id) + i) % specs.size();
     const uint32_t seed = static_cast<uint32_t>(
-        10007u * static_cast<uint32_t>(tenant_id) + 17u * static_cast<uint32_t>(i) +
-        specs[idx].dimension);
+        10007u * static_cast<uint32_t>(tenant_id) +
+        17u * static_cast<uint32_t>(i) + specs[idx].dimension);
     auto ir = RunIndex(catalog, tr.tenant, specs[idx], cfg, seed);
     std::printf(
         "{\"phase\":\"index_done\",\"tenant\":\"%s\",\"collection\":\"%s\","
@@ -464,7 +457,8 @@ int main(int argc, char** argv) {
   if (cfg.tenants <= 0) cfg.tenants = ProfileTenants(cfg.profile);
   if (cfg.concurrent_tenants <= 0) {
     const int hw = static_cast<int>(std::thread::hardware_concurrency());
-    cfg.concurrent_tenants = std::max(1, std::min(cfg.tenants, hw > 0 ? hw : 4));
+    cfg.concurrent_tenants =
+        std::max(1, std::min(cfg.tenants, hw > 0 ? hw : 4));
   }
 
   if (::mkdir(cfg.data_dir.c_str(), 0755) != 0 && errno != EEXIST) {
@@ -526,7 +520,7 @@ int main(int argc, char** argv) {
 
   size_t rss_kb = 0;
 #if defined(__APPLE__) || defined(__linux__)
-  struct rusage ru {};
+  struct rusage ru{};
   if (getrusage(RUSAGE_SELF, &ru) == 0) {
 #if defined(__APPLE__)
     rss_kb = static_cast<size_t>(ru.ru_maxrss / 1024);  // Apple: bytes

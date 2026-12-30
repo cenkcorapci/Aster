@@ -2,20 +2,20 @@
 
 #include <chrono>
 #include <cmath>
-#include <cstring>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <set>
-#include <string>
 #include <stdexcept>
-#include <utility>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <thrift/protocol/TBinaryProtocol.h>
 #include <thrift/transport/TBufferTransports.h>
-#include <thrift/transport/TSocket.h>
 #include <thrift/transport/TSSLSocket.h>
+#include <thrift/transport/TSocket.h>
 
 #include "Aster.h"
 #include "aster/rpc/handler.h"
@@ -59,15 +59,13 @@ class AllowAllAccessManager
     return Decision::ALLOW;
   }
 
-  Decision verify(const std::string& /*host*/,
-                   const char* /*name*/,
-                   int /*size*/) noexcept override {
+  Decision verify(const std::string& /*host*/, const char* /*name*/,
+                  int /*size*/) noexcept override {
     return Decision::ALLOW;
   }
 
-  Decision verify(const sockaddr_storage& /*sa*/,
-                   const char* /*data*/,
-                   int /*size*/) noexcept override {
+  Decision verify(const sockaddr_storage& /*sa*/, const char* /*data*/,
+                  int /*size*/) noexcept override {
     return Decision::ALLOW;
   }
 };
@@ -86,10 +84,10 @@ std::pair<std::string, std::string> WriteSelfSignedCertKey(
   // We keep verification disabled on the client side
   // (`ThriftClient(..., /*tls_insecure=*/true)`) so this doesn't need to be
   // trusted by any external CA.
-  const std::string cmd = "openssl req -x509 -nodes -newkey rsa:2048 "
-                           "-keyout '" +
-                           key + "' -out '" + cert +
-                           "' -days 1 -subj /CN=localhost >/dev/null 2>&1";
+  const std::string cmd =
+      "openssl req -x509 -nodes -newkey rsa:2048 "
+      "-keyout '" +
+      key + "' -out '" + cert + "' -days 1 -subj /CN=localhost >/dev/null 2>&1";
   const int openssl_rc = std::system(cmd.c_str());
   if (openssl_rc != 0) {
     throw std::runtime_error("failed to generate TLS cert/key via openssl");
@@ -100,13 +98,12 @@ std::pair<std::string, std::string> WriteSelfSignedCertKey(
 class ThriftClient {
  public:
   explicit ThriftClient(uint16_t port, bool use_tls = false,
-                         bool tls_insecure = true,
-                         std::string trusted_cert_file = {})
+                        bool tls_insecure = true,
+                        std::string trusted_cert_file = {})
       : use_tls_(use_tls) {
     if (!use_tls_) {
-      socket_ =
-          std::make_shared<::apache::thrift::transport::TSocket>(
-              "127.0.0.1", static_cast<int>(port));
+      socket_ = std::make_shared<::apache::thrift::transport::TSocket>(
+          "127.0.0.1", static_cast<int>(port));
     } else {
       tls_factory_ =
           std::make_shared<::apache::thrift::transport::TSSLSocketFactory>(
@@ -115,15 +112,15 @@ class ThriftClient {
       if (!trusted_cert_file.empty()) {
         // Trust the server certificate so `TSSLSocket::authorize()` passes.
         tls_factory_->loadTrustedCertificates(trusted_cert_file.c_str(),
-                                               nullptr);
+                                              nullptr);
         tls_factory_->authenticate(true);
       } else {
         // "insecure" test mode: don't verify server cert.
         tls_factory_->authenticate(!tls_insecure);
       }
 
-      auto ssl_socket = tls_factory_->createSocket(
-          "127.0.0.1", static_cast<int>(port));
+      auto ssl_socket =
+          tls_factory_->createSocket("127.0.0.1", static_cast<int>(port));
       ssl_socket->server(false);
       socket_ = ssl_socket;
     }
@@ -189,33 +186,33 @@ TEST(ThriftServer, UpsertGetSearchPlaintextWhenTLSEnabled) {
   {
     ThriftClient plain_client(server.port(), /*use_tls=*/false);
 
-  CollectionConfig cfg;
-  cfg.__set_name("demo");
-  VectorConfig vc;
-  vc.__set_dimension(4);
-  vc.__set_metric(DistanceMetric::COSINE);
-  cfg.__set_vector(vc);
+    CollectionConfig cfg;
+    cfg.__set_name("demo");
+    VectorConfig vc;
+    vc.__set_dimension(4);
+    vc.__set_metric(DistanceMetric::COSINE);
+    cfg.__set_vector(vc);
     plain_client->createCollection(cfg.name);
     plain_client->configureCollection(cfg);
     plain_client->createCollection("pending");
 
-  const auto vec = MakeUnitVector(4, 7);
-  Document doc;
-  doc.__set_id("d1");
-  doc.__set_vector(EncodeVector(vec));
-  doc.__set_tags({"even"});
-  doc.__set_timestampMicros(1);
+    const auto vec = MakeUnitVector(4, 7);
+    Document doc;
+    doc.__set_id("d1");
+    doc.__set_vector(EncodeVector(vec));
+    doc.__set_tags({"even"});
+    doc.__set_timestampMicros(1);
 
-  // Lifecycle gating: upsert is rejected until configureCollection() ran.
-  Document pending_doc = doc;
-  pending_doc.__set_id("p1");
-  try {
-    plain_client->upsert("pending", pending_doc, ConsistencyLevel::ONE);
-    FAIL() << "expected upsert to throw for unconfigured collection";
-  } catch (const AsterError&) {
-  }
+    // Lifecycle gating: upsert is rejected until configureCollection() ran.
+    Document pending_doc = doc;
+    pending_doc.__set_id("p1");
+    try {
+      plain_client->upsert("pending", pending_doc, ConsistencyLevel::ONE);
+      FAIL() << "expected upsert to throw for unconfigured collection";
+    } catch (const AsterError&) {
+    }
 
-  plain_client->upsert("demo", doc, ConsistencyLevel::ONE);
+    plain_client->upsert("demo", doc, ConsistencyLevel::ONE);
 
     Document got;
     plain_client->get(got, "demo", "d1", ConsistencyLevel::ONE);
@@ -271,7 +268,7 @@ TEST(ThriftServer, UpsertGetSearchTLSClient) {
     // Destroy client before stopping the server to avoid TLS shutdown races.
     try {
       ThriftClient tls_client(server.port(), /*use_tls=*/true,
-                               /*tls_insecure=*/true, cert);
+                              /*tls_insecure=*/true, cert);
 
       CollectionConfig cfg2;
       cfg2.__set_name("demo_tls");
@@ -572,9 +569,9 @@ TEST(ThriftServer, SearchWithTagsAndEfSearch) {
     req.__set_vector(EncodeVector(vec));
     req.__set_topK(5);
     req.__set_efSearch(64);
-  std::set<std::string> tags;
-  tags.insert("keep");
-  req.__set_tags(tags);
+    std::set<std::string> tags;
+    tags.insert("keep");
+    req.__set_tags(tags);
     SearchResponse resp;
     client->search(resp, req);
     ASSERT_EQ(resp.hits.size(), 1u);

@@ -1,8 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <unistd.h>
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
-#include <algorithm>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -10,7 +11,6 @@
 #include <set>
 #include <string>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
 #include "aster/core/features.h"
@@ -197,12 +197,9 @@ TEST(Db, DurableOpenRecoversFlushedAndWalRows) {
     options.wal_sync = SyncPolicy::kNever;
     auto db = Db::Open(options);
     ASSERT_TRUE(db.ok()) << db.status().message();
-    ASSERT_TRUE(db.value()
-                    ->Upsert(MakeRow("flushed", {1.0f, 0.0f}, 10))
-                    .ok());
+    ASSERT_TRUE(db.value()->Upsert(MakeRow("flushed", {1.0f, 0.0f}, 10)).ok());
     ASSERT_TRUE(db.value()->Flush().ok());
-    ASSERT_TRUE(
-        db.value()->Upsert(MakeRow("wal-only", {0.0f, 1.0f}, 20)).ok());
+    ASSERT_TRUE(db.value()->Upsert(MakeRow("wal-only", {0.0f, 1.0f}, 20)).ok());
   }
 
   Db::Options options = SmallDb();
@@ -258,7 +255,8 @@ TEST(Db, MergesLeftoverSegmentsWhenIdle) {
     for (int i = 0; i < 50; ++i) {
       const float x = static_cast<float>(s * 40 + i);
       ASSERT_TRUE(db.Upsert(MakeRow("r" + std::to_string(s * 40 + i),
-                                    {x, static_cast<float>(s)}, s + 1)).ok());
+                                    {x, static_cast<float>(s)}, s + 1))
+                      .ok());
     }
     if (s == 2) ASSERT_TRUE(db.Delete("r0", 9).ok());
     ASSERT_TRUE(db.Flush().ok());
@@ -281,7 +279,8 @@ TEST(Db, IdleMergeLeavesUnevenSegmentsAndCanBeOff) {
   const auto fill = [](Db& db, int from, int n) {
     for (int i = from; i < from + n; ++i) {
       ASSERT_TRUE(db.Upsert(MakeRow("r" + std::to_string(i),
-                                    {static_cast<float>(i), 0.0f}, 1)).ok());
+                                    {static_cast<float>(i), 0.0f}, 1))
+                      .ok());
     }
     ASSERT_TRUE(db.Flush().ok());
   };
@@ -306,8 +305,8 @@ TEST(Db, FlushesALargeMemtableWhenIdle) {
   const auto fill = [](Db& db, int n) {
     std::vector<Row> rows;
     for (int i = 0; i < n; ++i) {
-      rows.push_back(MakeRow("r" + std::to_string(i),
-                             {static_cast<float>(i), 1.0f}, 1));
+      rows.push_back(
+          MakeRow("r" + std::to_string(i), {static_cast<float>(i), 1.0f}, 1));
     }
     ASSERT_TRUE(db.UpsertBatch(std::move(rows)).ok());
   };
@@ -502,8 +501,7 @@ TEST(Db, FilteredSearchMatchesExactSemanticsOnSegment) {
                                   static_cast<Timestamp>(i + 1)))
                     .ok());
   }
-  ASSERT_TRUE(
-      db.Upsert(MakeRow("tagged", {-1.0f, 0.0f}, 100, {"rare"})).ok());
+  ASSERT_TRUE(db.Upsert(MakeRow("tagged", {-1.0f, 0.0f}, 100, {"rare"})).ok());
   ASSERT_TRUE(db.Flush().ok());
 
   SearchRequest unfiltered;
@@ -597,7 +595,8 @@ TEST(Db, CorruptWalRowIsBoundsChecked) {
   auto reopened = Db::Open(options);
   EXPECT_TRUE(reopened.ok());
 
-  // Also verify a checksum-valid but malformed payload is rejected by DecodeRow.
+  // Also verify a checksum-valid but malformed payload is rejected by
+  // DecodeRow.
   ::remove(wal_path.c_str());
   auto wal = WalWriter::Open(wal_path, SyncPolicy::kNever);
   ASSERT_TRUE(wal.ok());
@@ -778,8 +777,7 @@ TEST(Db, SizeTieredPartialMergeLeavesOlderTierIntact) {
 
   for (int i = 0; i < 4; ++i) {
     ASSERT_TRUE(
-        db.Upsert(MakeRow("s" + std::to_string(i), {0.0f, 1.0f}, 10 + i))
-            .ok());
+        db.Upsert(MakeRow("s" + std::to_string(i), {0.0f, 1.0f}, 10 + i)).ok());
     ASSERT_TRUE(db.Flush().ok());
   }
   // Four size-1 segments merge; the size-4 segment stays.
@@ -1095,8 +1093,7 @@ TEST(Db, MemoryBudgetFlushReclaimsThenAccepts) {
       break;
     }
     ++accepted;
-    EXPECT_LE(db.approximate_write_memory_bytes(),
-              options.memory_budget_bytes);
+    EXPECT_LE(db.approximate_write_memory_bytes(), options.memory_budget_bytes);
   }
   // Synchronous flush inside EnsureWriteMemory should keep accepting until
   // a single row cannot fit — with these sizes all rows fit after flush.
@@ -1118,7 +1115,8 @@ TEST(Db, MemoryBudgetBoundedUnderWriteSoak) {
   for (int i = 0; i < kWrites; ++i) {
     // Rotate over a small key set so flushes + LWW keep working set bounded.
     const std::string id = "k" + std::to_string(i % 16);
-    Status st = db.Upsert(MakeRow(id, {1.0f, 0.0f}, static_cast<Timestamp>(i + 1)));
+    Status st =
+        db.Upsert(MakeRow(id, {1.0f, 0.0f}, static_cast<Timestamp>(i + 1)));
     if (!st.ok()) {
       EXPECT_EQ(st.code(), StatusCode::kResourceExhausted);
       ++rejected;
@@ -1126,8 +1124,7 @@ TEST(Db, MemoryBudgetBoundedUnderWriteSoak) {
     }
     peak_write_mem =
         std::max(peak_write_mem, db.approximate_write_memory_bytes());
-    EXPECT_LE(db.approximate_write_memory_bytes(),
-              options.memory_budget_bytes);
+    EXPECT_LE(db.approximate_write_memory_bytes(), options.memory_budget_bytes);
   }
 
   // Drain any pending background flush.
@@ -1142,8 +1139,8 @@ TEST(Db, MemoryBudgetBoundedUnderWriteSoak) {
   EXPECT_TRUE(db.Get("k0").has_value());
 }
 
-
-// What replicas in a cluster use: versions, deletes included, without the vectors.
+// What replicas in a cluster use: versions, deletes included, without the
+// vectors.
 TEST(DbTest, ReplicasCompareAndMergeRows) {
   Timestamp purge_before = 0;
   Db::Options options;
@@ -1156,15 +1153,19 @@ TEST(DbTest, ReplicasCompareAndMergeRows) {
   dead.tombstone = true;
   // Limits are for clients.
   ASSERT_TRUE(db.Merge({MakeRow("a", {1, 0}, 10), MakeRow("b", {2, 0}, 11),
-                        MakeRow("dead", {0, 0}, 5), dead}).ok());
+                        MakeRow("dead", {0, 0}, 5), dead})
+                  .ok());
   ASSERT_TRUE(db.Flush().ok());
   // An older version from another replica changes nothing.
-  ASSERT_TRUE(db.Merge({MakeRow("a", {9, 0}, 9), MakeRow("b", {3, 0}, 12)}).ok());
+  ASSERT_TRUE(
+      db.Merge({MakeRow("a", {9, 0}, 9), MakeRow("b", {3, 0}, 12)}).ok());
   const auto rows = [&] {
     std::map<std::string, std::pair<Timestamp, bool>> out;
-    db.ForEachRow([&](std::string_view id, const RowStamp& stamp, bool tombstone) {
-      EXPECT_TRUE(out.emplace(id, std::pair(stamp.timestamp, tombstone)).second);
-    });
+    db.ForEachRow(
+        [&](std::string_view id, const RowStamp& stamp, bool tombstone) {
+          EXPECT_TRUE(
+              out.emplace(id, std::pair(stamp.timestamp, tombstone)).second);
+        });
     return out;
   };
   const std::map<std::string, std::pair<Timestamp, bool>> all = {
@@ -1212,7 +1213,8 @@ TEST(Db, WideSearchesAreExact) {
     std::vector<float> v(16);
     for (float& x : v) x = normal(rng);
     all.push_back(v);
-    ASSERT_TRUE(db.Upsert({.id = std::to_string(i), .vector = v, .timestamp = 1}).ok());
+    ASSERT_TRUE(
+        db.Upsert({.id = std::to_string(i), .vector = v, .timestamp = 1}).ok());
   }
   ASSERT_TRUE(db.Flush().ok());
   ASSERT_TRUE(db.BuildPendingIndexes().ok());

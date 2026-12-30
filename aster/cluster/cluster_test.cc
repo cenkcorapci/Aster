@@ -36,8 +36,8 @@ uint16_t FreePort() {
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons(port);
-    const bool free = ::bind(fd, reinterpret_cast<sockaddr*>(&address),
-                             sizeof(address)) == 0;
+    const bool free =
+        ::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
     ::close(fd);
     if (free) return port;
   }
@@ -265,16 +265,19 @@ TEST(ClusterWireTest, RecordsSurviveAndGarbageIsRefused) {
   record.stage = 3;
   record.change = 99;
   record.info.name = "c";
-  record.info.vectors = {{.name = "title", .dimension = 3},
-                         {.name = "image", .dimension = 2,
-                          .metric = Metric::kL2}};
+  record.info.vectors = {
+      {.name = "title", .dimension = 3},
+      {.name = "image", .dimension = 2, .metric = Metric::kL2}};
   record.info.resource_limits.max_qps = 5;
-  record.info.columns = {
-      {"text", ColumnType::kText, true,
-       {.tokenizer = TextOptions::Tokenizer::kPrefix, .turkish = true,
-        .k1 = 0.1f, .stopwords_name = "english",
-        .stopwords = {"%41", "a,b", "\t"}}},
-      {"n", ColumnType::kBigNumber}};
+  record.info.columns = {{"text",
+                          ColumnType::kText,
+                          true,
+                          {.tokenizer = TextOptions::Tokenizer::kPrefix,
+                           .turkish = true,
+                           .k1 = 0.1f,
+                           .stopwords_name = "english",
+                           .stopwords = {"%41", "a,b", "\t"}}},
+                         {"n", ColumnType::kBigNumber}};
   record.info.ttl_seconds = 60;
   ASSERT_TRUE(Catalog::Check(&record.info).ok());
   record.info.replication = {2, Consistency::kAll, Consistency::kOne};
@@ -318,7 +321,8 @@ TEST_F(ClusterTest, EveryNodeServesEverything) {
   EXPECT_FALSE(At(1).CreateCollection(Plain("c")).ok());
   EXPECT_FALSE(At(1).CreateCollection(Plain("C")).ok());
   for (int i = 0; i < 30; ++i) {
-    ASSERT_TRUE(Put(i % 3, "d" + std::to_string(i), static_cast<float>(i)).ok());
+    ASSERT_TRUE(
+        Put(i % 3, "d" + std::to_string(i), static_cast<float>(i)).ok());
   }
   for (int node = 0; node < 3; ++node) {
     EXPECT_EQ(Get(node, "d7"), "7");
@@ -376,9 +380,10 @@ TEST_F(ClusterTest, NamedVectorsAndLimits) {
     Row row;
     row.id = std::to_string(i);
     ASSERT_TRUE(schema.value()
-                    ->vectors.Join({{"a", {static_cast<float>(i), 0}},
-                            {"b", {static_cast<float>(-i)}}},
-                           &row.vector)
+                    ->vectors
+                    .Join({{"a", {static_cast<float>(i), 0}},
+                           {"b", {static_cast<float>(-i)}}},
+                          &row.vector)
                     .ok());
     row.timestamp = Now();
     ASSERT_TRUE(At(i % 3).Write("c", {row}, {}).ok());
@@ -468,7 +473,8 @@ TEST_F(ClusterTest, ReplicationFactorCanChangeInUse) {
       }
       ++written;
       if (Get((i + 1) % 4, id) != std::to_string(i)) ++wrong;
-      if (i % 20 == 0 && Near((i + 2) % 4, static_cast<float>(i), 1) != id + " ") {
+      if (i % 20 == 0 &&
+          Near((i + 2) % 4, static_cast<float>(i), 1) != id + " ") {
         ++wrong;
       }
     }
@@ -484,15 +490,14 @@ TEST_F(ClusterTest, ReplicationFactorCanChangeInUse) {
   for (const uint32_t factor : {4u, 1u, 3u, 2u, 3u}) {
     CollectionChanges changes;
     changes.replication_factor = factor;
-    const auto changed = At(static_cast<int>(factor) % 4)
-                             .UpdateCollection("c", changes);
+    const auto changed =
+        At(static_cast<int>(factor) % 4).UpdateCollection("c", changes);
     ASSERT_TRUE(changed.ok()) << changed.status().message();
     EXPECT_EQ(changed.value().replication.factor, factor);
     ASSERT_TRUE(Eventually([&] {
       const auto now = At(1).Describe("c");
       return now.ok() && !now.value().moving &&
-             now.value().replicas.size() == factor &&
-             copies().size() == factor;
+             now.value().replicas.size() == factor && copies().size() == factor;
     })) << factor;
   }
   stop = true;
@@ -629,8 +634,9 @@ TEST_F(ClusterTest, DeletesAreRememberedUntilAllReplicasKnow) {
   StartAll(3);
   ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
   for (int i = 0; i < 10; ++i) {
-    ASSERT_TRUE(Put(0, std::to_string(i), static_cast<float>(i),
-                    Consistency::kAll).ok());
+    ASSERT_TRUE(
+        Put(0, std::to_string(i), static_cast<float>(i), Consistency::kAll)
+            .ok());
   }
   StopNode(2);
   for (int i = 0; i < 9; ++i) ASSERT_TRUE(Delete(0, std::to_string(i)).ok());
@@ -764,7 +770,8 @@ TEST_F(ClusterTest, AMoveToALostNodeIsGivenUp) {
   CollectionChanges changes;
   changes.replication_factor = 4;
   ASSERT_TRUE(At(other).UpdateCollection("c", changes).ok());
-  ASSERT_TRUE(Eventually([&] { return At(other).Describe("c").value().moving; }));
+  ASSERT_TRUE(
+      Eventually([&] { return At(other).Describe("c").value().moving; }));
   ASSERT_TRUE(Put(other, "5", 55).ok());
   ASSERT_TRUE(Delete(other, "6").ok());
   options_.nodes.erase(options_.nodes.begin() + without);
@@ -874,7 +881,8 @@ TEST_F(ClusterTest, ColumnsMatchesAndExpiry) {
     const std::string found =
         call(node, "POST", "c/search",
              R"({"match":{"column":"title","text":"lamp"},"columns":["price"],
-                 "refine":{"sort":"price"}})").body;
+                 "refine":{"sort":"price"}})")
+            .body;
     EXPECT_LT(found.find(R"("columns":{"price":2}})"),
               found.find(R"("columns":{"price":3}})"))
         << found;
@@ -985,7 +993,8 @@ TEST_F(ClusterTest, StopsQueriesOnAllNodes) {
       HttpRequest request;
       request.method = "POST";
       request.path = "/v1/collections/c/search";
-      request.body = R"({"top_k":1000,"match":{"column":"body","text":"one two"}})";
+      request.body =
+          R"({"top_k":1000,"match":{"column":"body","text":"one two"}})";
       request.client = "svc";
       while (!done) {
         const int status = api.Handle(request).status;
@@ -1048,19 +1057,18 @@ TEST_F(ClusterTest, HttpApi) {
                  "consistency=quorum")
                 .status,
             200);
-  EXPECT_EQ(call(2, "GET", "/v1/collections/c/docs/x", "", "consistency=all")
-                .status,
-            200);
-  EXPECT_EQ(call(2, "GET", "/v1/collections/c/docs/x", "", "consistency=x")
-                .status,
-            400);
+  EXPECT_EQ(
+      call(2, "GET", "/v1/collections/c/docs/x", "", "consistency=all").status,
+      200);
+  EXPECT_EQ(
+      call(2, "GET", "/v1/collections/c/docs/x", "", "consistency=x").status,
+      400);
   // How a collection is replicated is decided once.
-  EXPECT_EQ(call(1, "PATCH", "/v1/collections/c",
-                 R"({"read_consistency":"quorum"})")
-                .status,
-            400);
-  EXPECT_NE(call(1, "POST", "/v1/collections/c/search",
-                 R"({"vector":[1,2]})")
+  EXPECT_EQ(
+      call(1, "PATCH", "/v1/collections/c", R"({"read_consistency":"quorum"})")
+          .status,
+      400);
+  EXPECT_NE(call(1, "POST", "/v1/collections/c/search", R"({"vector":[1,2]})")
                 .body.find("\"id\":\"x\""),
             std::string::npos);
   const std::string cluster = call(1, "GET", "/v1/cluster").body;

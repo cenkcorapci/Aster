@@ -137,10 +137,8 @@ TEST(ResourceLimits, CatalogPersistsLimitsAndEnforces) {
     info.resource_limits.max_qps = 1;
     info.resource_limits.isolation = IsolationLevel::kDedicated;
     ASSERT_TRUE(cat.value()->CreateCollection(info).ok());
-    ASSERT_TRUE(
-        cat.value()->Upsert("c1", MakeRow("a", {1.0f, 0.0f}, 1)).ok());
-    auto st =
-        cat.value()->Upsert("c1", MakeRow("b", {0.0f, 1.0f}, 2));
+    ASSERT_TRUE(cat.value()->Upsert("c1", MakeRow("a", {1.0f, 0.0f}, 1)).ok());
+    auto st = cat.value()->Upsert("c1", MakeRow("b", {0.0f, 1.0f}, 2));
     EXPECT_EQ(st.code(), StatusCode::kResourceExhausted);
 
     SearchRequest req;
@@ -161,8 +159,7 @@ TEST(ResourceLimits, CatalogPersistsLimitsAndEnforces) {
   EXPECT_EQ(got->resource_limits.max_qps, 1u);
   EXPECT_EQ(got->resource_limits.isolation, IsolationLevel::kDedicated);
 
-  auto st =
-      reopened.value()->Upsert("c1", MakeRow("b", {0.0f, 1.0f}, 3));
+  auto st = reopened.value()->Upsert("c1", MakeRow("b", {0.0f, 1.0f}, 3));
   EXPECT_EQ(st.code(), StatusCode::kResourceExhausted);
 }
 

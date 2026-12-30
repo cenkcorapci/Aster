@@ -57,8 +57,9 @@ VectorField ToField(const VectorInfo& vector, const CollectionInfo& info) {
   return field;
 }
 
-// Those of the Db: a part of a split collection gets its share, and a tenth more
-// for documents as they are not spread evenly. Every part sees all searches.
+// Those of the Db: a part of a split collection gets its share, and a tenth
+// more for documents as they are not spread evenly. Every part sees all
+// searches.
 ResourceLimits LimitsOf(const CollectionInfo& info) {
   ResourceLimits limits = info.resource_limits;
   const uint64_t n = info.virtual_nodes;
@@ -105,7 +106,7 @@ bool ParseUnsigned(const std::string& s, T* out) {
 
 bool EnsureDir(const std::string& path) {
   if (path.empty()) return false;
-  struct stat st {};
+  struct stat st{};
   if (::stat(path.c_str(), &st) == 0) return S_ISDIR(st.st_mode);
   return ::mkdir(path.c_str(), 0755) == 0;
 }
@@ -116,7 +117,7 @@ bool EnsureDir(const std::string& path) {
 constexpr const char* kDropped = "DROPPED";
 
 bool IsDropped(const std::string& dir) {
-  struct stat st {};
+  struct stat st{};
   return ::lstat((dir + "/" + kDropped).c_str(), &st) == 0;
 }
 
@@ -131,7 +132,7 @@ void RemoveTree(const std::string& path) {
     const std::string name = ent->d_name;
     if (name == "." || name == ".." || name == kDropped) continue;
     const std::string child = path + "/" + name;
-    struct stat st {};
+    struct stat st{};
     // Not stat(): what a link points to is not ours.
     if (::lstat(child.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
       RemoveTree(child);
@@ -260,10 +261,9 @@ std::string Catalog::EncodingToString(VectorEncoding e) {
 }
 
 Result<VectorEncoding> Catalog::EncodingFromString(const std::string& s) {
-  for (const auto e :
-       {VectorEncoding::kFloat32, VectorEncoding::kFloat16,
-        VectorEncoding::kInt8Sq, VectorEncoding::kBinaryRabitq,
-        VectorEncoding::kBits, VectorEncoding::kInt10}) {
+  for (const auto e : {VectorEncoding::kFloat32, VectorEncoding::kFloat16,
+                       VectorEncoding::kInt8Sq, VectorEncoding::kBinaryRabitq,
+                       VectorEncoding::kBits, VectorEncoding::kInt10}) {
     if (EncodingToString(e) == s) return e;
   }
   return Status::InvalidArgument("unknown encoding");
@@ -329,8 +329,9 @@ Status Catalog::Check(CollectionInfo* info) {
   for (const ColumnInfo& column : info->columns) {
     // Both name scores in the answers to searches.
     if (column.name == "vector" ||
-        std::any_of(info->vectors.begin(), info->vectors.end(),
-                    [&](const VectorInfo& v) { return v.name == column.name; })) {
+        std::any_of(
+            info->vectors.begin(), info->vectors.end(),
+            [&](const VectorInfo& v) { return v.name == column.name; })) {
       return Status::InvalidArgument("column " + column.name +
                                      ": this is the name of a vector");
     }
@@ -409,7 +410,9 @@ void AppendEscaped(std::string_view text, std::string* out) {
 
 bool Unescape(std::string_view text, std::string* out) {
   const auto digit = [](char c) {
-    return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+    return c >= '0' && c <= '9'   ? c - '0'
+           : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                                  : -1;
   };
   for (size_t i = 0; i < text.size(); ++i) {
     if (text[i] != '%') {
@@ -469,7 +472,8 @@ bool ParseColumnText(const std::string& in, ColumnInfo* column) {
   TextOptions& text = column->text;
   uint32_t tokenizer = 0, stemmer = 0, flags = 0;
   const auto real = [](const std::string& s, float* out) {
-    const auto [end, error] = std::from_chars(s.data(), s.data() + s.size(), *out);
+    const auto [end, error] =
+        std::from_chars(s.data(), s.data() + s.size(), *out);
     return error == std::errc() && end == s.data() + s.size();
   };
   if (!ParseUnsigned(parts[2], &tokenizer) || tokenizer > 2 ||
@@ -505,9 +509,8 @@ std::string CatalogLine(const CollectionInfo& info) {
   out << info.name << '\t' << info.dimension << '\t'
       << (extended && !named ? kExtended : "")
       << (named ? "named" : Catalog::MetricToString(info.metric)) << '\t'
-      << ToString(info.storage_mode) << '\t'
-      << info.resource_limits.max_vectors << '\t'
-      << info.resource_limits.memory_budget_bytes << '\t'
+      << ToString(info.storage_mode) << '\t' << info.resource_limits.max_vectors
+      << '\t' << info.resource_limits.memory_budget_bytes << '\t'
       << info.resource_limits.max_qps << '\t'
       << info.resource_limits.storage_quota_bytes << '\t'
       << ToString(info.resource_limits.isolation);
@@ -612,7 +615,8 @@ bool ParseCatalogLine(const std::string& line, CollectionInfo* info) {
         }
         info->epoch = parts[1];
       } else if (key == "column") {
-        if (!ParseColumnText(value, &info->columns.emplace_back())) return false;
+        if (!ParseColumnText(value, &info->columns.emplace_back()))
+          return false;
       } else {
         return false;  // of a later release
       }
@@ -697,10 +701,8 @@ Result<std::shared_ptr<Db>> Catalog::OpenDb(const CollectionInfo& info) const {
   options.max_segments_before_compact = options_.max_segments_before_compact;
   options.idle_compaction_ms = options_.idle_compaction_ms;
   if (options_.purge_tombstones_before) {
-    options.purge_tombstones_before =
-        [ask = options_.purge_tombstones_before, name = info.name] {
-          return ask(name);
-        };
+    options.purge_tombstones_before = [ask = options_.purge_tombstones_before,
+                                       name = info.name] { return ask(name); };
   }
   options.storage_mode = info.storage_mode;
   options.object_store = options_.object_store;
@@ -785,13 +787,13 @@ Status Catalog::AddPlaceholder(const std::string& name) {
     return Status(StatusCode::kUnavailable, "collection is being dropped");
   }
   // File systems may ignore case. Two collections must not share a directory.
-  struct stat mine {};
+  struct stat mine{};
   if (::stat(CollectionDir(name).c_str(), &mine) == 0) {
     if (!S_ISDIR(mine.st_mode)) {
       return Status::InvalidArgument("reserved collection name");
     }
     const auto taken = [&](const std::string& other) {
-      struct stat theirs {};
+      struct stat theirs{};
       return ::stat(CollectionDir(other).c_str(), &theirs) == 0 &&
              theirs.st_ino == mine.st_ino && theirs.st_dev == mine.st_dev;
     };
@@ -1025,7 +1027,8 @@ Result<std::shared_ptr<Db>> Catalog::LookupDb(const std::string& name) const {
   auto it = dbs_.find(name);
   if (it == dbs_.end()) {
     auto info_it = infos_.find(name);
-    if (info_it == infos_.end()) return Status::NotFound("collection not found");
+    if (info_it == infos_.end())
+      return Status::NotFound("collection not found");
     if (!info_it->second.configured()) {
       return Status(StatusCode::kUnavailable, "collection not configured");
     }
@@ -1063,9 +1066,9 @@ Result<std::optional<Row>> Catalog::Read(const std::string& collection,
   return Get(collection, id);
 }
 
-Result<std::vector<SearchHit>> Catalog::Find(
-    const std::string& collection, const SearchRequest& request,
-    std::optional<Consistency>) const {
+Result<std::vector<SearchHit>> Catalog::Find(const std::string& collection,
+                                             const SearchRequest& request,
+                                             std::optional<Consistency>) const {
   return Search(collection, request);
 }
 
@@ -1173,8 +1176,7 @@ Result<std::shared_ptr<const CollectionShape>> Catalog::Shape(
                       : missing.status();
 }
 
-Status Catalog::Flush(const std::string& collection,
-                      CatalogFlushStats* stats) {
+Status Catalog::Flush(const std::string& collection, CatalogFlushStats* stats) {
   std::shared_ptr<Db> db;
   {
     std::lock_guard lock(mu_);
@@ -1193,8 +1195,7 @@ Status Catalog::Flush(const std::string& collection,
   if (stats != nullptr) {
     stats->memtable_flush_seconds =
         std::chrono::duration<double>(t1 - t0).count();
-    stats->index_build_seconds =
-        std::chrono::duration<double>(t2 - t1).count();
+    stats->index_build_seconds = std::chrono::duration<double>(t2 - t1).count();
   }
   return st;
 }

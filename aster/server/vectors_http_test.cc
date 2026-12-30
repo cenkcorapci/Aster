@@ -4,13 +4,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <string>
 #include <thread>
-#include <chrono>
 #include <vector>
 
 #include "aster/server/catalog.h"
@@ -77,8 +77,8 @@ class VectorsHttp : public testing::Test {
 TEST_F(VectorsHttp, EveryMetricEncodingAndIndex) {
   int n = 0;
   for (const std::string metric : {"l2", "dot", "cosine", "l1"}) {
-    for (const std::string encoding : {"float32", "float16", "int10", "int8",
-                                       "binary"}) {
+    for (const std::string encoding :
+         {"float32", "float16", "int10", "int8", "binary"}) {
       for (const std::string index : {"hnsw", "ivf", "flat"}) {
         const std::string c = "c" + std::to_string(n++);
         Ok("PUT", c,
@@ -109,9 +109,9 @@ TEST_F(VectorsHttp, FastTags) {
   Ok("PUT", "c/docs/a", R"({"vector":[1,1],"tags":["x"]})");
   Ok("PUT", "c/docs/b", R"({"vector":[1,2]})");
   for (const std::string fast : {"true", "false"}) {
-    EXPECT_EQ(Hits("c", R"({"vector":[1,2],"tags":["x"],"fast_tags":)" + fast +
-                            "}"),
-              "a");
+    EXPECT_EQ(
+        Hits("c", R"({"vector":[1,2],"tags":["x"],"fast_tags":)" + fast + "}"),
+        "a");
   }
   for (const std::string bad : {"1", "\"true\"", "[]"}) {
     EXPECT_EQ(
@@ -127,17 +127,19 @@ TEST_F(VectorsHttp, BitVectors) {
     EXPECT_EQ(json::GetString(Call("GET", metric).body, "encoding"), "bits");
     Ok("PUT", metric + "/docs/a", R"({"vector":[1,1,0,0]})");
     Ok("PUT", metric + "/docs/b", R"({"vector":[1,1,1,0]})");
-    EXPECT_EQ(Call("PUT", metric + "/docs/c", R"({"vector":[1,0.5,0,0]})").status,
-              400);
+    EXPECT_EQ(
+        Call("PUT", metric + "/docs/c", R"({"vector":[1,0.5,0,0]})").status,
+        400);
     EXPECT_EQ(Hits(metric, R"({"vector":[1,1,0,0]})"), "a,b");
     EXPECT_EQ(Hits(metric, R"({"vector":[2,1,0,0]})").substr(0, 3), "400");
     Ok("POST", metric + "/flush");
     const std::string hits =
         Call("POST", metric + "/search", R"({"vector":[1,1,0,0]})").body;
-    EXPECT_EQ(hits,
-              metric == "hamming"
-                  ? R"({"hits":[{"id":"a","score":0},{"id":"b","score":-1}]})"
-                  : R"({"hits":[{"id":"a","score":1},{"id":"b","score":0.6666667}]})");
+    EXPECT_EQ(
+        hits,
+        metric == "hamming"
+            ? R"({"hits":[{"id":"a","score":0},{"id":"b","score":-1}]})"
+            : R"({"hits":[{"id":"a","score":1},{"id":"b","score":0.6666667}]})");
     EXPECT_NE(Call("GET", metric + "/docs/b").body.find("[1,1,1,0]"),
               std::string::npos);
   }
@@ -168,10 +170,8 @@ TEST_F(VectorsHttp, NamedVectors) {
     SCOPED_TRACE(state);
     if (state == std::string("segment")) Ok("POST", "shop/flush");
     if (state == std::string("restarted")) Restart();
-    EXPECT_EQ(Hits("shop", R"({"vectors":{"title":[1,0]}})"),
-              "title,both,far");
-    EXPECT_EQ(Hits("shop",
-                   R"({"vectors":{"title":[1,0],"image":[1,0,0]}})"),
+    EXPECT_EQ(Hits("shop", R"({"vectors":{"title":[1,0]}})"), "title,both,far");
+    EXPECT_EQ(Hits("shop", R"({"vectors":{"title":[1,0],"image":[1,0,0]}})"),
               "both,far,image,title");
     EXPECT_EQ(Hits("shop",
                    R"({"vectors":{"title":[1,0],"image":[1,0,0]},"top_k":1,
@@ -190,8 +190,9 @@ TEST_F(VectorsHttp, NamedVectors) {
         Call("POST", "shop/search",
              R"({"vectors":{"title":[1,0],"image":[1,0,0]},"top_k":4})")
             .body;
-    EXPECT_NE(hit.find(R"("id":"title","score":0.016393442,"scores":{"title":1})"),
-              std::string::npos)
+    EXPECT_NE(
+        hit.find(R"("id":"title","score":0.016393442,"scores":{"title":1})"),
+        std::string::npos)
         << hit;
     const std::string doc = Call("GET", "shop/docs/title").body;
     EXPECT_NE(doc.find(R"("vectors":{"title":[1,0]},"tags":[])"),
@@ -222,23 +223,33 @@ TEST_F(VectorsHttp, RefusesBadRequests) {
                           const std::string& body) {
     return Call(method, path, body).status;
   };
-  for (const char* body :
-       {R"({"dimension":2,"metric":"manhattan"})",
-        R"({"dimension":2,"metric":7})", R"({"dimension":2,"index":"tree"})",
-        R"({"dimension":2,"encoding":"int4"})",
-        R"({"dimension":2,"encoding":"bits"})",
-        R"({"dimension":2,"metric":"hamming","encoding":"int8"})",
-        R"({"dimension":2,"ivf_lists":0})", R"({"dimension":2,"hnsw_m":"x"})",
-        R"({"dimension":"2"})", R"({"dimension":2.5})", R"({"vectors":{}})",
-        R"({"vectors":[]})", R"({"vectors":{"a":3}})",
-        R"({"vectors":{"a":{}}})", R"({"vectors":{"":{"dimension":2}}})",
-        R"({"vectors":{"a:b":{"dimension":2}}})",
-        R"({"vectors":{"a\tb":{"dimension":2}}})",
-        R"({"vectors":{"a":{"dimension":2},"a":{"dimension":2}}})",
-        R"({"vectors":{"a":{"dimension":2}},"dimension":2})",
-        R"({"vectors":{"a":{"dimension":9000}}})",
-        R"({"vectors":{"a":{"dimension":8192},"b":{"dimension":8192},"c":{"dimension":1}}})",
-        "{}", "", "[", "{\"dimension\""}) {
+  for (
+      const char* body :
+      {R"({"dimension":2,"metric":"manhattan"})",
+       R"({"dimension":2,"metric":7})",
+       R"({"dimension":2,"index":"tree"})",
+       R"({"dimension":2,"encoding":"int4"})",
+       R"({"dimension":2,"encoding":"bits"})",
+       R"({"dimension":2,"metric":"hamming","encoding":"int8"})",
+       R"({"dimension":2,"ivf_lists":0})",
+       R"({"dimension":2,"hnsw_m":"x"})",
+       R"({"dimension":"2"})",
+       R"({"dimension":2.5})",
+       R"({"vectors":{}})",
+       R"({"vectors":[]})",
+       R"({"vectors":{"a":3}})",
+       R"({"vectors":{"a":{}}})",
+       R"({"vectors":{"":{"dimension":2}}})",
+       R"({"vectors":{"a:b":{"dimension":2}}})",
+       R"({"vectors":{"a\tb":{"dimension":2}}})",
+       R"({"vectors":{"a":{"dimension":2},"a":{"dimension":2}}})",
+       R"({"vectors":{"a":{"dimension":2}},"dimension":2})",
+       R"({"vectors":{"a":{"dimension":9000}}})",
+       R"({"vectors":{"a":{"dimension":8192},"b":{"dimension":8192},"c":{"dimension":1}}})",
+       "{}",
+       "",
+       "[",
+       "{\"dimension\""}) {
     EXPECT_EQ(status("PUT", "bad", body), 400) << body;
   }
   EXPECT_EQ(status("GET", "bad", ""), 404);
@@ -262,8 +273,9 @@ TEST_F(VectorsHttp, RefusesBadRequests) {
   }
   EXPECT_EQ(status("PUT", "none/docs/x", R"({"vectors":{"a":[1,2]}})"), 404);
   EXPECT_EQ(status("DELETE", "one/docs/x?timestamp=abc", ""), 400);
-  EXPECT_EQ(status("DELETE", "one/docs/x?timestamp=99999999999999999999999", ""),
-            400);
+  EXPECT_EQ(
+      status("DELETE", "one/docs/x?timestamp=99999999999999999999999", ""),
+      400);
 
   Ok("PUT", "two/docs/x", R"({"vectors":{"a":[1,2]}})");
   for (const char* body :
@@ -293,9 +305,9 @@ TEST_F(VectorsHttp, RefusesBadRequests) {
 TEST_F(VectorsHttp, NumbersKeepTheirPrecision) {
   Ok("PUT", "c", R"({"dimension":3,"metric":"l2"})");
   Ok("PUT", "c/docs/a", R"({"vector":[0.12345679,1.8446743e+19,-1e-07]})");
-  EXPECT_NE(Call("GET", "c/docs/a")
-                .body.find("[0.12345679,1.8446743e+19,-1e-07]"),
-            std::string::npos)
+  EXPECT_NE(
+      Call("GET", "c/docs/a").body.find("[0.12345679,1.8446743e+19,-1e-07]"),
+      std::string::npos)
       << Call("GET", "c/docs/a").body;
   // An infinite distance is still valid JSON.
   const std::string hits =
@@ -338,7 +350,8 @@ TEST_F(VectorsHttp, CatalogFile) {
         "a\t3\tl2\tHOT\t1", "a\t3\tl2\tHOT\tx\t0\t0\t0\tshared",
         "a\t3\tl2\tHOT\t0\t0\t0\t0\tshared\t0\t0\t0\tfloat32",
         "a\t3\tnamed\tHOT\t0\t0\t0\t0\tshared\t0\t0\t0\tfloat32\thnsw\t0\t0",
-        "n\t3\tnamed\tHOT\t0\t0\t0\t0\tshared\t0\t0\t0\tfloat32\thnsw\t0\t0\ta:3",
+        "n\t3\tnamed\tHOT\t0\t0\t0\t0\tshared\t0\t0\t0\tfloat32\thnsw\t0\t0\ta:"
+        "3",
         "../a\t3\tl2"}) {
     std::ofstream(dir_ + "/CATALOG", std::ios::trunc) << bad << "\n";
     EXPECT_FALSE(Catalog::Open(options).ok()) << bad;
@@ -363,7 +376,9 @@ TEST_F(VectorsHttp, OwnSettingsWinOnCreate) {
      "i":{"dimension":2,"index":"ivf","ivf_probes":3}}})");
   const auto setting = [&](const char* vector, const char* key) {
     const std::string body = Call("GET", "c").body;
-    return *json::Object(body).GetObject("vectors")->GetObject(vector)
+    return *json::Object(body)
+                .GetObject("vectors")
+                ->GetObject(vector)
                 ->GetNumber(key);
   };
   EXPECT_EQ(setting("a", "hnsw_ef_search"), 70);
@@ -437,12 +452,15 @@ TEST_F(VectorsHttp, RefusesManyNamesAtOnce) {
     list += comma + '"' + std::to_string(i) + '"';
   }
   const auto begin = std::chrono::steady_clock::now();
-  EXPECT_EQ(Call("POST", "c/search",
-                 R"({"like":"x","weights":{)" + names + "}}").status, 400);
-  EXPECT_EQ(Call("POST", "c/search",
-                 R"({"vectors":{)" + names + "}}").status, 400);
-  EXPECT_EQ(Call("POST", "c/search",
-                 R"({"like":"x","fields":[)" + list + "]}").status, 400);
+  EXPECT_EQ(
+      Call("POST", "c/search", R"({"like":"x","weights":{)" + names + "}}")
+          .status,
+      400);
+  EXPECT_EQ(Call("POST", "c/search", R"({"vectors":{)" + names + "}}").status,
+            400);
+  EXPECT_EQ(Call("POST", "c/search", R"({"like":"x","fields":[)" + list + "]}")
+                .status,
+            400);
   EXPECT_EQ(Call("PUT", "d", R"({"vectors":{)" + names + "}}").status, 400);
   EXPECT_LT(std::chrono::steady_clock::now() - begin, std::chrono::seconds(5));
 }
@@ -450,12 +468,15 @@ TEST_F(VectorsHttp, RefusesManyNamesAtOnce) {
 TEST_F(VectorsHttp, AnswersAreUtf8) {
   Ok("PUT", "c", R"({"dimension":2})");
   EXPECT_EQ(Call("PUT", "c/docs/%FF", R"({"vector":[1,0]})").status, 400);
-  EXPECT_EQ(Call("PUT", "c/docs/a", "{\"vector\":[1,0],\"tags\":[\"\xC3\"]}")
-                .status, 400);
+  EXPECT_EQ(
+      Call("PUT", "c/docs/a", "{\"vector\":[1,0],\"tags\":[\"\xC3\"]}").status,
+      400);
   Ok("PUT", "c/docs/a", R"({"vector":[1,0],"tags":["\ud800","\ud83d\ude00"]})");
   EXPECT_TRUE(json::IsUtf8(Call("GET", "c/docs/a").body));
-  EXPECT_EQ(json::Escape("a\xFF\xE2\x82" "b\xE2\x82\xAC"),
-            "a\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD" "b\xE2\x82\xAC");
+  EXPECT_EQ(json::Escape("a\xFF\xE2\x82"
+                         "b\xE2\x82\xAC"),
+            "a\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD"
+            "b\xE2\x82\xAC");
   for (const char* bad : {"\xC0\x80", "\xE0\x80\x80", "\xED\xA0\x80",
                           "\xF4\x90\x80\x80", "12345678\x80", "\xF0\x9F\x98"}) {
     EXPECT_FALSE(json::IsUtf8(bad));
@@ -467,8 +488,8 @@ TEST_F(VectorsHttp, RefusesMalformedJson) {
   Ok("PUT", "c", R"({"dimension":2})");
   for (const char* bad :
        {R"({"vector":[1,0]} trailing)", R"({"vector":[1,0],"x":bogus})",
-        R"({"vector":[01,1]})",
-        R"({"vector":[1,-.5]})", R"({"vector":[1,2.]})", R"([1])", ""}) {
+        R"({"vector":[01,1]})", R"({"vector":[1,-.5]})", R"({"vector":[1,2.]})",
+        R"([1])", ""}) {
     EXPECT_EQ(Call("POST", "c/search", bad).status, 400) << bad;
   }
   Ok("POST", "c/search", " {\"vector\":[-0.5,1E2],\"x\":[null,true]} \n");
@@ -488,7 +509,8 @@ TEST(JsonObject, ReadsOnlyItsOwnMembers) {
   EXPECT_EQ(object.GetObject("a")->GetInt("b"), 1);
   for (const std::string bad :
        {"", "[]", "{", "{\"a\"", "{\"a\":", "{\"a\":}", "{\"a\":[", "{\"a\":\"",
-        "{\"a\":{\"b\":1}", "{a:1}", "{\"a\":1,}", "{\"a\":1 \"b\":2}", "{\"a\\", "{\"a\":\"\\"}) {
+        "{\"a\":{\"b\":1}", "{a:1}", "{\"a\":1,}", "{\"a\":1 \"b\":2}",
+        "{\"a\\", "{\"a\":\"\\"}) {
     EXPECT_TRUE(json::Object(bad).members().empty()) << bad;
   }
   // Deeply nested text must not exhaust the stack.

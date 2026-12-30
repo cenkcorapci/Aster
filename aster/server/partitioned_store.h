@@ -52,7 +52,9 @@ class PartitionedStore : public CollectionStore {
   Status Flush(const std::string& collection,
                CatalogFlushStats* stats = nullptr) override;
   Status Compact(const std::string& collection) override;
-  Status FlushAll(size_t* flushed) override { return store_->FlushAll(flushed); }
+  Status FlushAll(size_t* flushed) override {
+    return store_->FlushAll(flushed);
+  }
   Result<std::shared_ptr<const CollectionShape>> Shape(
       const std::string& collection) const override;
   UsageStats Usage() const override;
@@ -81,9 +83,9 @@ class PartitionedStore : public CollectionStore {
       const std::function<Status(size_t part, const std::string& name)>& work)
       const;
   // The same for one of them.
-  Status OnPart(const std::string& name, const CollectionShape& shape,
-                size_t part,
-                const std::function<Status(const std::string& name)>& work) const;
+  Status OnPart(
+      const std::string& name, const CollectionShape& shape, size_t part,
+      const std::function<Status(const std::string& name)>& work) const;
   Status MakeParts(const std::string& name) const;
   // Drops parts of collections that are gone.
   void Sweep() const;

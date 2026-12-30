@@ -30,7 +30,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 double RssMb() {
-  struct rusage ru {};
+  struct rusage ru{};
   if (getrusage(RUSAGE_SELF, &ru) != 0) return 0.0;
 #if defined(__APPLE__)
   return static_cast<double>(ru.ru_maxrss) / (1024.0 * 1024.0);
@@ -159,7 +159,7 @@ void PrintResult(const RunResult& r) {
 }
 
 aster::Db::Options BaseOpt(uint32_t dim, aster::VectorEncoding enc,
-                            const std::string& dir) {
+                           const std::string& dir) {
   aster::Db::Options opt;
   opt.dimension = dim;
   opt.metric = aster::Metric::kL2;
@@ -193,7 +193,8 @@ RunResult RunSingle(size_t n, uint32_t dim, aster::VectorEncoding enc,
   auto opt = BaseOpt(dim, enc, dir);
   auto opened = aster::Db::Open(opt);
   if (!opened.ok()) {
-    std::fprintf(stderr, "single open: %s\n", opened.status().message().c_str());
+    std::fprintf(stderr, "single open: %s\n",
+                 opened.status().message().c_str());
     ++r.errors;
     return r;
   }
@@ -213,8 +214,8 @@ RunResult RunSingle(size_t n, uint32_t dim, aster::VectorEncoding enc,
     row.timestamp = static_cast<aster::Timestamp>(i + 1);
     const auto a = Clock::now();
     if (!db->Upsert(std::move(row)).ok()) ++r.errors;
-    write_lat.Add(std::chrono::duration<double, std::milli>(Clock::now() - a)
-                      .count());
+    write_lat.Add(
+        std::chrono::duration<double, std::milli>(Clock::now() - a).count());
   }
   if (!db->Flush().ok()) ++r.errors;
   r.load_sec = std::chrono::duration<double>(Clock::now() - t0).count();
@@ -320,8 +321,8 @@ RunResult RunCluster3(size_t n, uint32_t dim, aster::VectorEncoding enc,
     row.timestamp = static_cast<aster::Timestamp>(i + 1);
     const auto a = Clock::now();
     if (!coord->Write(row, aster::ConsistencyLevel::kQuorum).ok()) ++r.errors;
-    write_lat.Add(std::chrono::duration<double, std::milli>(Clock::now() - a)
-                      .count());
+    write_lat.Add(
+        std::chrono::duration<double, std::milli>(Clock::now() - a).count());
   }
   for (auto& [_, db] : dbs) {
     if (!db->Flush().ok()) ++r.errors;
@@ -423,7 +424,8 @@ int main(int argc, char** argv) {
       return argv[++i];
     };
     if (std::strcmp(argv[i], "--single-n") == 0) {
-      single_n = static_cast<size_t>(std::strtoull(need("--single-n"), nullptr, 10));
+      single_n =
+          static_cast<size_t>(std::strtoull(need("--single-n"), nullptr, 10));
     } else if (std::strcmp(argv[i], "--cluster-n") == 0) {
       cluster_n =
           static_cast<size_t>(std::strtoull(need("--cluster-n"), nullptr, 10));

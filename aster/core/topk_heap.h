@@ -18,7 +18,9 @@ class TopKHeap {
     uint32_t ordinal;
   };
 
-  explicit TopKHeap(uint32_t k) : k_(k) { entries_.reserve(std::min(k, 4096u)); }
+  explicit TopKHeap(uint32_t k) : k_(k) {
+    entries_.reserve(std::min(k, 4096u));
+  }
 
   bool full() const { return entries_.size() >= k_; }
   size_t size() const { return entries_.size(); }

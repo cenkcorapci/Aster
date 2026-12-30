@@ -21,9 +21,9 @@ void AppendU32(std::string& out, uint32_t v) {
 }
 
 uint16_t ReadU16(std::string_view b, size_t& off) {
-  const uint16_t v = static_cast<uint8_t>(b[off]) |
-                     (static_cast<uint16_t>(static_cast<uint8_t>(b[off + 1]))
-                      << 8);
+  const uint16_t v =
+      static_cast<uint8_t>(b[off]) |
+      (static_cast<uint16_t>(static_cast<uint8_t>(b[off + 1])) << 8);
   off += 2;
   return v;
 }
@@ -73,8 +73,8 @@ std::string TagBitmap::SerializeDense(uint32_t universe_size) const {
   std::string bits(nbytes, '\0');
   for (uint32_t o : ordinals_) {
     if (o >= universe_size) continue;
-    bits[o / 8] = static_cast<char>(static_cast<uint8_t>(bits[o / 8]) |
-                                    (1u << (o % 8)));
+    bits[o / 8] =
+        static_cast<char>(static_cast<uint8_t>(bits[o / 8]) | (1u << (o % 8)));
   }
   return bits;
 }
@@ -101,7 +101,8 @@ TagBitmap TagBitmap::DeserializeDense(std::string_view blob,
 
 void TagIndexBuilder::Add(std::string_view tag, uint32_t row) {
   auto it = tags_.find(tag);
-  if (it == tags_.end()) it = tags_.emplace(std::string(tag), TagBitmap{}).first;
+  if (it == tags_.end())
+    it = tags_.emplace(std::string(tag), TagBitmap{}).first;
   it->second.Add(row);
 }
 
@@ -139,9 +140,9 @@ void TagIndex::IndexRows() {
 }
 
 size_t TagIndex::MemoryUsage() const {
-  size_t bytes = tags_.capacity() * sizeof(Tag) +
-                 (row_begin_.capacity() + row_tags_.capacity()) *
-                     sizeof(uint32_t);
+  size_t bytes =
+      tags_.capacity() * sizeof(Tag) +
+      (row_begin_.capacity() + row_tags_.capacity()) * sizeof(uint32_t);
   for (const auto& [_, rows] : tags_) {
     bytes += rows.ordinals().capacity() * sizeof(uint32_t);
   }
@@ -171,9 +172,9 @@ TagIndex::Filter::Filter(const TagIndex& index,
   for (const std::string& tag : wanted) {
     const TagBitmap* rows = index.Find(tag);
     if (rows == nullptr) return;  // an estimate of 0
-    const auto at = std::partition_point(
-        index.tags_.begin(), index.tags_.end(),
-        [&](const Tag& t) { return t.first < tag; });
+    const auto at =
+        std::partition_point(index.tags_.begin(), index.tags_.end(),
+                             [&](const Tag& t) { return t.first < tag; });
     tags_.push_back(static_cast<uint32_t>(at - index.tags_.begin()));
     if (rarest == nullptr || rows->Cardinality() < rarest->size()) {
       rarest = &rows->ordinals();
@@ -275,8 +276,8 @@ bool TagIndex::ParseTag(std::string_view payload, size_t& off) {
   if (left() < blob_len) return false;
   TagBitmap rows;
   if ((word & kListFlag) == 0) {
-    rows = TagBitmap::DeserializeDense(payload.substr(off, blob_len),
-                                       row_count_);
+    rows =
+        TagBitmap::DeserializeDense(payload.substr(off, blob_len), row_count_);
     off += blob_len;
   } else {
     if (blob_len % 4 != 0) return false;

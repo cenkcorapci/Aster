@@ -105,9 +105,9 @@ class DbModel : public ::testing::TestWithParam<Config> {
     }
   }
 
-  // Scores of the best `k` rows with all of `tags`, by brute force. A graph that
-  // a merge extended may have a row that no path leads to. Such a row may be
-  // missing from `hits`, but must be stored; it is counted and left out.
+  // Scores of the best `k` rows with all of `tags`, by brute force. A graph
+  // that a merge extended may have a row that no path leads to. Such a row may
+  // be missing from `hits`, but must be stored; it is counted and left out.
   std::vector<float> BestScores(const std::vector<float>& query, size_t k,
                                 const std::set<std::string>& tags,
                                 const std::vector<SearchHit>& hits) {

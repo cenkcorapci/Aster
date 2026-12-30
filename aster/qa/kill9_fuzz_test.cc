@@ -9,7 +9,8 @@
 //
 // Duration:
 //   ASTER_FUZZ_SECONDS   default 15 (CI); set 3600 for the 1h exit criterion
-//   ASTER_FUZZ_ROUNDS    optional hard cap on crash rounds (overrides time if set)
+//   ASTER_FUZZ_ROUNDS    optional hard cap on crash rounds (overrides time if
+//   set)
 
 #include <gtest/gtest.h>
 
@@ -75,9 +76,9 @@ Db::Options FuzzOptions(const std::string& dir) {
 
 std::string MakeDir(const std::string& suffix) {
   static std::atomic<uint64_t> seq{0};
-  const std::string dir =
-      std::string(::testing::TempDir()) + "/aster_kill9_" + suffix + "_" +
-      std::to_string(::getpid()) + "_" + std::to_string(seq.fetch_add(1));
+  const std::string dir = std::string(::testing::TempDir()) + "/aster_kill9_" +
+                          suffix + "_" + std::to_string(::getpid()) + "_" +
+                          std::to_string(seq.fetch_add(1));
   if (::mkdir(dir.c_str(), 0755) != 0 && errno != EEXIST) {
     return {};
   }
@@ -285,17 +286,15 @@ TEST(Kill9Fuzz, CrashRecovery) {
       if (ok) ++close_rounds;
     }
     ASSERT_TRUE(ok) << "fuzz round failed mode="
-                    << (use_kill ? "sigkill" : "close")
-                    << " round=" << rounds;
+                    << (use_kill ? "sigkill" : "close") << " round=" << rounds;
     total_ops += ops;
     ++rounds;
   }
 
   ASSERT_GE(rounds, 1);
-  std::printf(
-      "kill9_fuzz seconds=%d rounds=%d close=%d sigkill=%d ops=%lld\n",
-      seconds, rounds, close_rounds, kill_rounds,
-      static_cast<long long>(total_ops));
+  std::printf("kill9_fuzz seconds=%d rounds=%d close=%d sigkill=%d ops=%lld\n",
+              seconds, rounds, close_rounds, kill_rounds,
+              static_cast<long long>(total_ops));
 }
 
 }  // namespace

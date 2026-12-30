@@ -95,8 +95,9 @@ Status PartitionedStore::ForEachPart(
   std::vector<Status> results(n);
   Pool().ParallelFor(n, 1, [&](size_t begin, size_t end) {
     for (size_t i = begin; i < end; ++i) {
-      results[i] = OnPart(name, shape, i,
-                          [&](const std::string& part) { return work(i, part); });
+      results[i] = OnPart(name, shape, i, [&](const std::string& part) {
+        return work(i, part);
+      });
     }
   });
   for (const Status& status : results) {
@@ -172,7 +173,8 @@ Status PartitionedStore::CreateCollectionCreated(const std::string& name) {
 }
 
 Status PartitionedStore::ConfigureCollection(const CollectionInfo& info) {
-  if (IsPart(info.name)) return Status::InvalidArgument("invalid collection name");
+  if (IsPart(info.name))
+    return Status::InvalidArgument("invalid collection name");
   return info.virtual_nodes == 1 ? store_->ConfigureCollection(info)
                                  : CreateCollection(info);
 }
@@ -204,8 +206,9 @@ Result<CollectionInfo> PartitionedStore::UpdateCollection(
   if (!shape.ok()) return shape.status();
   const Status st = ForEachPart(
       name, *shape.value(), [&](size_t part, const std::string& part_name) {
-        return part == 0 ? Status::Ok()
-                         : store_->UpdateCollection(part_name, changes).status();
+        return part == 0
+                   ? Status::Ok()
+                   : store_->UpdateCollection(part_name, changes).status();
       });
   if (!st.ok()) return st;
   return Describe(name);
@@ -217,13 +220,13 @@ Status PartitionedStore::DropCollection(const std::string& name) {
   if (auto st = store_->DropCollection(name); !st.ok()) return st;
   if (shape.ok() && shape.value()->virtual_nodes > 1) {
     // It is gone. What fails here is left to a later Sweep().
-    Pool().ParallelFor(
-        shape.value()->virtual_nodes - 1, 1, [&](size_t begin, size_t end) {
-          for (size_t i = begin; i < end; ++i) {
-            (void)store_->DropCollection(
-                PartName(name, shape.value()->epoch, i + 1));
-          }
-        });
+    Pool().ParallelFor(shape.value()->virtual_nodes - 1, 1,
+                       [&](size_t begin, size_t end) {
+                         for (size_t i = begin; i < end; ++i) {
+                           (void)store_->DropCollection(
+                               PartName(name, shape.value()->epoch, i + 1));
+                         }
+                       });
   }
   return Status::Ok();
 }
@@ -289,7 +292,8 @@ Status PartitionedStore::Write(const std::string& collection,
                     return store_->Write(part, rows, options);
                   });
   }
-  // The parts check their own. If one refused, others would have written theirs.
+  // The parts check their own. If one refused, others would have written
+  // theirs.
   for (const Row& row : rows) {
     if (!HasStorableNames(row)) {
       return Status::InvalidArgument("id or tag too long");
@@ -302,11 +306,10 @@ Status PartitionedStore::Write(const std::string& collection,
   for (Row& row : rows) {
     by_part[PartOf(row.id, n)].push_back(std::move(row));
   }
-  return ForEachPart(
-      collection, shape, [&](size_t i, const std::string& part) {
-        if (by_part[i].empty()) return Status::Ok();
-        return store_->Write(part, by_part[i], options);
-      });
+  return ForEachPart(collection, shape, [&](size_t i, const std::string& part) {
+    if (by_part[i].empty()) return Status::Ok();
+    return store_->Write(part, by_part[i], options);
+  });
 }
 
 Status PartitionedStore::Remove(const std::string& collection, const RowId& id,
@@ -327,14 +330,14 @@ Result<std::optional<Row>> PartitionedStore::Read(
   const auto got = Shape(collection);
   if (!got.ok()) return got.status();
   std::optional<Row> row;
-  const Status st = OnPart(
-      collection, *got.value(), PartOf(id, got.value()->virtual_nodes),
-      [&](const std::string& part) {
-        auto read = store_->Read(part, id, consistency);
-        if (!read.ok()) return read.status();
-        row = std::move(read).value();
-        return Status::Ok();
-      });
+  const Status st =
+      OnPart(collection, *got.value(), PartOf(id, got.value()->virtual_nodes),
+             [&](const std::string& part) {
+               auto read = store_->Read(part, id, consistency);
+               if (!read.ok()) return read.status();
+               row = std::move(read).value();
+               return Status::Ok();
+             });
   if (!st.ok()) return st;
   return row;
 }
@@ -401,8 +404,9 @@ Result<std::vector<SearchHit>> PartitionedStore::Find(
                        return a.score > b.score;
                      });
   }
-  hits.erase(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(
-                               std::min<size_t>(offset, hits.size())));
+  hits.erase(hits.begin(),
+             hits.begin() + static_cast<std::ptrdiff_t>(
+                                std::min<size_t>(offset, hits.size())));
   if (hits.size() > top_k) hits.resize(top_k);
   return hits;
 }
@@ -412,10 +416,10 @@ Status PartitionedStore::Flush(const std::string& collection,
   const auto shape = Shape(collection);
   if (!shape.ok()) return shape.status();
   std::vector<CatalogFlushStats> each(shape.value()->virtual_nodes);
-  const Status st = ForEachPart(
-      collection, *shape.value(), [&](size_t i, const std::string& part) {
-        return store_->Flush(part, &each[i]);
-      });
+  const Status st = ForEachPart(collection, *shape.value(),
+                                [&](size_t i, const std::string& part) {
+                                  return store_->Flush(part, &each[i]);
+                                });
   for (const CatalogFlushStats& s : each) {
     if (stats == nullptr) break;
     stats->memtable_flush_seconds =
@@ -431,9 +435,9 @@ Status PartitionedStore::Compact(const std::string& collection) {
   if (!shape.ok()) return shape.status();
   // One after the other: a merge uses all cores already.
   for (size_t i = 0; i < shape.value()->virtual_nodes; ++i) {
-    const Status st = OnPart(
-        collection, *shape.value(), i,
-        [&](const std::string& part) { return store_->Compact(part); });
+    const Status st =
+        OnPart(collection, *shape.value(), i,
+               [&](const std::string& part) { return store_->Compact(part); });
     if (!st.ok()) return st;
   }
   return Status::Ok();
@@ -450,13 +454,13 @@ Result<CollectionStats> PartitionedStore::Statistics(
   const auto shape = Shape(collection);
   if (!shape.ok()) return shape.status();
   std::vector<CollectionStats> each(shape.value()->virtual_nodes);
-  const Status st = ForEachPart(
-      collection, *shape.value(), [&](size_t i, const std::string& part) {
-        auto stats = store_->Statistics(part);
-        if (!stats.ok()) return stats.status();
-        each[i] = std::move(stats).value();
-        return Status::Ok();
-      });
+  const Status st = ForEachPart(collection, *shape.value(),
+                                [&](size_t i, const std::string& part) {
+                                  auto stats = store_->Statistics(part);
+                                  if (!stats.ok()) return stats.status();
+                                  each[i] = std::move(stats).value();
+                                  return Status::Ok();
+                                });
   if (!st.ok()) return st;
   CollectionStats sum = std::move(each[0]);
   for (size_t i = 1; i < each.size(); ++i) {
@@ -466,7 +470,8 @@ Result<CollectionStats> PartitionedStore::Statistics(
     sum.write_memory_bytes += each[i].write_memory_bytes;
     sum.compaction_backlog += each[i].compaction_backlog;
     sum.column_bytes += each[i].column_bytes;
-    sum.idle_merge_pending = sum.idle_merge_pending || each[i].idle_merge_pending;
+    sum.idle_merge_pending =
+        sum.idle_merge_pending || each[i].idle_merge_pending;
   }
   return sum;
 }

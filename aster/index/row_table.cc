@@ -180,8 +180,8 @@ Result<std::shared_ptr<const RowTable>> RowTableBuilder::Finish() && {
   std::shared_ptr<RowTable> table(new RowTable());
   table->records_ = owned->records;
   table->metadata_ = owned->metadata;
-  table->owned_bytes_ = owned->records.capacity() +
-                        owned->metadata.capacity() + owned->columns.capacity();
+  table->owned_bytes_ = owned->records.capacity() + owned->metadata.capacity() +
+                        owned->columns.capacity();
   table->tags_ =
       std::move(tags_).Finish(static_cast<uint32_t>(offsets_.size()));
   table->offsets_ = std::move(offsets_);

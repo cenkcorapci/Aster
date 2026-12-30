@@ -2,7 +2,8 @@
 //
 // Usage:
 //   bazel run -c opt //aster/qa:latency_bench -- --scale=smoke
-//   bazel run -c opt //aster/qa:latency_bench -- --scale=ci --out-json /tmp/lat.json
+//   bazel run -c opt //aster/qa:latency_bench -- --scale=ci --out-json
+//   /tmp/lat.json
 //
 // The CI gate uses the `ci` scale (1M×384d, ef_search=128) and checks:
 //   p50_ms < 5.0
@@ -49,8 +50,7 @@ int main(int argc, char** argv) {
 
   aster::latency_bench::Result r;
   const bool ok = aster::latency_bench::Run(scale, print, p50_threshold_ms,
-                                              out_json_path, &r);
+                                            out_json_path, &r);
   // Use distinct exit codes so CI can differentiate harness vs gate failure.
   return ok ? 0 : 2;
 }
-

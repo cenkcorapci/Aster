@@ -64,12 +64,12 @@ std::vector<Bucket> DigestOf(const Db& db, Timestamp purge_before) {
 std::unordered_map<RowId, RowVersion> VersionsOf(
     const Db& db, const std::vector<bool>& buckets, Timestamp purge_before) {
   std::unordered_map<RowId, RowVersion> versions;
-  db.ForEachRow([&](std::string_view id, const RowStamp& stamp,
-                    bool tombstone) {
-    if (!buckets[BucketOf(id)]) return;
-    versions[RowId(id)] = {stamp, tombstone,
-                           tombstone && stamp.timestamp < purge_before};
-  });
+  db.ForEachRow(
+      [&](std::string_view id, const RowStamp& stamp, bool tombstone) {
+        if (!buckets[BucketOf(id)]) return;
+        versions[RowId(id)] = {stamp, tombstone,
+                               tombstone && stamp.timestamp < purge_before};
+      });
   return versions;
 }
 
@@ -181,10 +181,10 @@ Status ClusterCatalog::Start(Catalog::Options local) {
       });
   for (const NodeAddress& node : options_.nodes) {
     if (node.id == self_) continue;
-    peers_.push_back(std::make_unique<Peer>(Peer::Options{
-        self_, node.id, node.host, node.port, options_.key}));
-    states_[node.id] = {node.id, peers_.back()->address(), false, false, false,
-                        "no contact yet"};
+    peers_.push_back(std::make_unique<Peer>(
+        Peer::Options{self_, node.id, node.host, node.port, options_.key}));
+    states_[node.id] = {node.id, peers_.back()->address(), false, false,
+                        false,   "no contact yet"};
   }
   if (auto st = server_->Start(); !st.ok()) return st;
   for (const auto& peer : peers_) {
@@ -437,11 +437,11 @@ bool ClusterCatalog::MaintainCollection(const EntryPtr& entry) {
     if (lost) return end_move(/*give_up=*/true);
     Writer payload;
     Encode(*record, &payload);
-    const std::vector<Answer> answers = AskAll(
-        kState, payload.Take(), record->target, record->target.size(),
-        Deadline(), [&](const std::vector<Answer>& got) {
-          return got.size() == record->target.size();
-        });
+    const std::vector<Answer> answers =
+        AskAll(kState, payload.Take(), record->target, record->target.size(),
+               Deadline(), [&](const std::vector<Answer>& got) {
+                 return got.size() == record->target.size();
+               });
     if (LearnFrom(answers)) return true;
     const bool all_ready =
         answers.size() == record->target.size() &&
@@ -514,8 +514,8 @@ void ClusterCatalog::UpdatePurgeBound(const std::string& name, Entry& entry) {
   }
   // Requests that are older than the delete must be over as well.
   all = all && entry.late_tombstone < oldest &&
-        entry.late_tombstone + std::min(2 * kMaxTimeoutMs,
-                                        options_.tombstone_margin_ms) <
+        entry.late_tombstone +
+                std::min(2 * kMaxTimeoutMs, options_.tombstone_margin_ms) <
             WallMs();
   bounds_->Set(name, all && oldest > options_.tombstone_margin_ms
                          ? (oldest - options_.tombstone_margin_ms) * 1000
@@ -584,8 +584,8 @@ Status ClusterCatalog::Sync(const EntryPtr& entry, const RecordPtr& record,
       any = true;
       rows += std::max(mine[next].rows, theirs[next].rows);
       buckets[next] = true;
-      bits[next / 8] = static_cast<char>(
-          static_cast<uint8_t>(bits[next / 8]) | (1u << (next % 8)));
+      bits[next / 8] = static_cast<char>(static_cast<uint8_t>(bits[next / 8]) |
+                                         (1u << (next % 8)));
     }
     if (!any) break;
     Writer payload;
@@ -637,8 +637,8 @@ Status ClusterCatalog::Sync(const EntryPtr& entry, const RecordPtr& record,
       if (Stopping()) return Status::Unavailable("shutting down");
       const std::vector<RowId> ids(
           get.begin() + static_cast<std::ptrdiff_t>(i),
-          get.begin() + static_cast<std::ptrdiff_t>(
-                            std::min(i + kPushRows, get.size())));
+          get.begin() +
+              static_cast<std::ptrdiff_t>(std::min(i + kPushRows, get.size())));
       auto fetched = FetchRows(*record, node, ids, deadline());
       if (!fetched.ok()) return fetched.status();
       Writer merge;

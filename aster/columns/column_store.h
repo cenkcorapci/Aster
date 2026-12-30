@@ -76,7 +76,13 @@ class ColumnStore {
 
  private:
   friend class ColumnStoreBuilder;
-  enum class Kind : uint8_t { kInts = 1, kDoubles, kDictionary, kChunks, kPostings };
+  enum class Kind : uint8_t {
+    kInts = 1,
+    kDoubles,
+    kDictionary,
+    kChunks,
+    kPostings
+  };
   struct Stream {
     uint8_t column = 0;
     Kind kind = Kind::kInts;

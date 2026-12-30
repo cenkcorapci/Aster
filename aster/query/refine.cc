@@ -28,32 +28,44 @@ bool Meets(const Refinement::Condition& condition,
     return CompareValues(type, *value, other) == 0;
   };
   if (condition.op == Op::kIn || condition.op == Op::kNotIn) {
-    const bool found = std::binary_search(
-        listed.begin(), listed.end(), *value,
-        [&](std::string_view a, std::string_view b) {
-          return CompareValues(type, a, b) < 0;
-        });
+    const bool found =
+        std::binary_search(listed.begin(), listed.end(), *value,
+                           [&](std::string_view a, std::string_view b) {
+                             return CompareValues(type, a, b) < 0;
+                           });
     return found == (condition.op == Op::kIn);
   }
   const std::string& other = condition.values[0];
   switch (condition.op) {
-    case Op::kEq: return equals(other);
-    case Op::kNe: return !equals(other);
-    case Op::kLt: return CompareValues(type, *value, other) < 0;
-    case Op::kLe: return CompareValues(type, *value, other) <= 0;
-    case Op::kGt: return CompareValues(type, *value, other) > 0;
-    case Op::kGe: return CompareValues(type, *value, other) >= 0;
-    case Op::kPrefix: return value->starts_with(other);
-    case Op::kContains: return value->find(other) != std::string_view::npos;
-    default: return false;
+    case Op::kEq:
+      return equals(other);
+    case Op::kNe:
+      return !equals(other);
+    case Op::kLt:
+      return CompareValues(type, *value, other) < 0;
+    case Op::kLe:
+      return CompareValues(type, *value, other) <= 0;
+    case Op::kGt:
+      return CompareValues(type, *value, other) > 0;
+    case Op::kGe:
+      return CompareValues(type, *value, other) >= 0;
+    case Op::kPrefix:
+      return value->starts_with(other);
+    case Op::kContains:
+      return value->find(other) != std::string_view::npos;
+    default:
+      return false;
   }
 }
 
 double ToDouble(ColumnType type, std::string_view value) {
   switch (type) {
-    case ColumnType::kInt: return static_cast<double>(IntOf(value));
-    case ColumnType::kFloat: return FloatOf(value);
-    default: return std::strtod(std::string(value).c_str(), nullptr);
+    case ColumnType::kInt:
+      return static_cast<double>(IntOf(value));
+    case ColumnType::kFloat:
+      return FloatOf(value);
+    default:
+      return std::strtod(std::string(value).c_str(), nullptr);
   }
 }
 
@@ -73,10 +85,12 @@ class Accumulator {
       case Function::kCount:
         return;
       case Function::kMin:
-        if (count_ == 1 || CompareValues(type_, value, best_) < 0) best_ = value;
+        if (count_ == 1 || CompareValues(type_, value, best_) < 0)
+          best_ = value;
         return;
       case Function::kMax:
-        if (count_ == 1 || CompareValues(type_, value, best_) > 0) best_ = value;
+        if (count_ == 1 || CompareValues(type_, value, best_) > 0)
+          best_ = value;
         return;
       case Function::kSum:
       case Function::kAvg:
@@ -113,9 +127,10 @@ class Accumulator {
         break;
     }
     if (count_ == 0) return {ColumnType::kFloat, std::nullopt};
-    const double sum = type_ == ColumnType::kBigNumber ? ToDouble(type_, number_)
-                       : type_ == ColumnType::kInt     ? static_cast<double>(whole_)
-                                                       : sum_;
+    const double sum = type_ == ColumnType::kBigNumber
+                           ? ToDouble(type_, number_)
+                       : type_ == ColumnType::kInt ? static_cast<double>(whole_)
+                                                   : sum_;
     return Float(sum / static_cast<double>(count_));
   }
 
@@ -262,8 +277,9 @@ RefinedHits Refine(const Refinement& refinement, const ColumnSchema& schema,
         const bool zero = type_of(*refinement.group_by) == ColumnType::kFloat &&
                           FloatOf(*value) == 0.0;
         static const std::string kZero = FloatValue(0.0);
-        index = by_value.try_emplace(zero ? std::string_view(kZero) : *value,
-                                     groups.size())
+        index = by_value
+                    .try_emplace(zero ? std::string_view(kZero) : *value,
+                                 groups.size())
                     .first->second;
       } else {
         if (!without_value) without_value = groups.size();
@@ -272,7 +288,8 @@ RefinedHits Refine(const Refinement& refinement, const ColumnSchema& schema,
     }
     if (index == groups.size()) {
       Group& added = groups.emplace_back();
-      if (refinement.group_by) added.value = value_of(row, *refinement.group_by);
+      if (refinement.group_by)
+        added.value = value_of(row, *refinement.group_by);
       for (const Refinement::Aggregate& aggregate : refinement.aggregates) {
         added.aggregates.emplace_back(aggregate, schema);
       }

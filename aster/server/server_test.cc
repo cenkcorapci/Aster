@@ -5,19 +5,19 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 
+#include <unistd.h>
 #include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <random>
 #include <sstream>
-#include <filesystem>
 #include <string>
 #include <thread>
 #include <unordered_set>
-#include <unistd.h>
 #include <vector>
 
 #include "aster/server/catalog.h"
@@ -47,7 +47,8 @@ std::vector<float> MakeUnitVector(uint32_t dim, uint32_t seed) {
     v[i] = static_cast<float>((x % 2001) / 1000.0 - 1.0);
     norm2 += static_cast<double>(v[i]) * v[i];
   }
-  const float inv = norm2 > 0.0 ? static_cast<float>(1.0 / std::sqrt(norm2)) : 1.0f;
+  const float inv =
+      norm2 > 0.0 ? static_cast<float>(1.0 / std::sqrt(norm2)) : 1.0f;
   for (float& x : v) x *= inv;
   return v;
 }
@@ -318,19 +319,16 @@ TEST(HttpApi, EndToEndLocalhost) {
     return handler.Handle(req);
   };
 
-  auto created =
-      http("PUT", "/v1/collections/demo",
-           R"({"dimension":2,"metric":"cosine"})");
+  auto created = http("PUT", "/v1/collections/demo",
+                      R"({"dimension":2,"metric":"cosine"})");
   EXPECT_EQ(created.status, 201);
 
-  auto upserted =
-      http("PUT", "/v1/collections/demo/docs/d1",
-           R"({"vector":[1.0,0.0],"tags":["x"],"timestamp":1})");
+  auto upserted = http("PUT", "/v1/collections/demo/docs/d1",
+                       R"({"vector":[1.0,0.0],"tags":["x"],"timestamp":1})");
   EXPECT_EQ(upserted.status, 200);
 
-  auto searched =
-      http("POST", "/v1/collections/demo/search",
-           R"({"vector":[1.0,0.0],"top_k":3})");
+  auto searched = http("POST", "/v1/collections/demo/search",
+                       R"({"vector":[1.0,0.0],"top_k":3})");
   EXPECT_EQ(searched.status, 200);
   EXPECT_NE(searched.body.find("d1"), std::string::npos);
 
@@ -338,8 +336,7 @@ TEST(HttpApi, EndToEndLocalhost) {
   EXPECT_EQ(usage.status, 200);
   EXPECT_NE(usage.body.find("upserts"), std::string::npos);
 
-  auto denied = handler.Handle(
-      HttpRequest{"GET", "/v1/usage", "", "", "bad"});
+  auto denied = handler.Handle(HttpRequest{"GET", "/v1/usage", "", "", "bad"});
   EXPECT_EQ(denied.status, 401);
 
   auto health = handler.Handle(HttpRequest{"GET", "/health", "", "", ""});
@@ -357,8 +354,7 @@ class HighDimTest : public ::testing::TestWithParam<uint32_t> {};
 
 TEST_P(HighDimTest, CatalogUpsertSearchFlushReopen) {
   const uint32_t dim = GetParam();
-  const std::string dir =
-      TempDir(("aster_dim_" + std::to_string(dim)).c_str());
+  const std::string dir = TempDir(("aster_dim_" + std::to_string(dim)).c_str());
   Catalog::Options opt;
   opt.data_dir = dir;
   opt.wal_sync = SyncPolicy::kNever;
@@ -373,7 +369,8 @@ TEST_P(HighDimTest, CatalogUpsertSearchFlushReopen) {
 
   const auto target = MakeUnitVector(dim, /*seed=*/7);
   auto decoy = MakeUnitVector(dim, /*seed=*/99);
-  // Guarantee decoy is not identical/near-identical to the query (dim=1 cosine).
+  // Guarantee decoy is not identical/near-identical to the query (dim=1
+  // cosine).
   if (dim == 1) {
     decoy[0] = -target[0];
   } else {
@@ -465,24 +462,23 @@ TEST(HttpApi, RejectsOversizedDimensionAndBadDocId) {
   ASSERT_TRUE(cat.ok());
   ApiHandler handler(cat.value().get());
 
-  auto huge = handler.Handle(HttpRequest{
-      "PUT", "/v1/collections/big", "",
-      R"({"dimension":99999,"metric":"cosine"})", ""});
+  auto huge = handler.Handle(
+      HttpRequest{"PUT", "/v1/collections/big", "",
+                  R"({"dimension":99999,"metric":"cosine"})", ""});
   EXPECT_EQ(huge.status, 400);
 
   auto created = handler.Handle(HttpRequest{
-      "PUT", "/v1/collections/ok", "",
-      R"({"dimension":2,"metric":"l2"})", ""});
+      "PUT", "/v1/collections/ok", "", R"({"dimension":2,"metric":"l2"})", ""});
   ASSERT_EQ(created.status, 201);
 
-  auto bad_id = handler.Handle(HttpRequest{
-      "PUT", "/v1/collections/ok/docs/..", "",
-      R"({"vector":[1,0],"timestamp":1})", ""});
+  auto bad_id =
+      handler.Handle(HttpRequest{"PUT", "/v1/collections/ok/docs/..", "",
+                                 R"({"vector":[1,0],"timestamp":1})", ""});
   EXPECT_EQ(bad_id.status, 400);
 
-  auto bad_topk = handler.Handle(HttpRequest{
-      "POST", "/v1/collections/ok/search", "",
-      R"({"vector":[1,0],"top_k":100000})", ""});
+  auto bad_topk =
+      handler.Handle(HttpRequest{"POST", "/v1/collections/ok/search", "",
+                                 R"({"vector":[1,0],"top_k":100000})", ""});
   EXPECT_EQ(bad_topk.status, 400);
 }
 
@@ -496,7 +492,9 @@ TEST(Json, UnescapesStringsAndRoundTripsControlChars) {
   ASSERT_TRUE(a.has_value());
   ASSERT_EQ(a->size(), 2u);
   EXPECT_EQ((*a)[0], "x\ny");
-  EXPECT_EQ(json::Escape(std::string("a\x01" "b")), "a\\u0001b");
+  EXPECT_EQ(json::Escape(std::string("a\x01"
+                                     "b")),
+            "a\\u0001b");
 }
 
 TEST(Json, GetNumberAndMissingKeys) {
@@ -565,12 +563,12 @@ TEST(HttpApi, FullRouteCoverage) {
     return handler.Handle(req);
   };
 
-  auto created = http("PUT", "/v1/collections/full",
-                      R"({"dimension":2,"metric":"l2"})");
+  auto created =
+      http("PUT", "/v1/collections/full", R"({"dimension":2,"metric":"l2"})");
   EXPECT_EQ(created.status, 201);
 
-  auto exists = http("PUT", "/v1/collections/full",
-                     R"({"dimension":2,"metric":"l2"})");
+  auto exists =
+      http("PUT", "/v1/collections/full", R"({"dimension":2,"metric":"l2"})");
   EXPECT_EQ(exists.status, 200);
   EXPECT_NE(exists.body.find("exists"), std::string::npos);
 
@@ -586,8 +584,9 @@ TEST(HttpApi, FullRouteCoverage) {
                          R"({"dimension":2,"metric":"invalid"})");
   EXPECT_EQ(bad_metric.status, 400);
 
-  auto upserted = http("PUT", "/v1/collections/full/docs/d1",
-                       R"({"vector":[1.0,0.0],"tags":["t"],"metadata":"cb","timestamp":1})");
+  auto upserted = http(
+      "PUT", "/v1/collections/full/docs/d1",
+      R"({"vector":[1.0,0.0],"tags":["t"],"metadata":"cb","timestamp":1})");
   EXPECT_EQ(upserted.status, 200);
 
   auto got_doc = http("GET", "/v1/collections/full/docs/d1");
@@ -596,19 +595,23 @@ TEST(HttpApi, FullRouteCoverage) {
   EXPECT_NE(got_doc.body.find("\"t\""), std::string::npos);
 
   // Percent-encoded document ids are decoded before routing.
-  auto enc_put = http("PUT", "/v1/collections/full/docs/a%20b%25c",
-                      R"({"vector":[0.0,1.0],"metadata":"m\n2","timestamp":2})");
+  auto enc_put =
+      http("PUT", "/v1/collections/full/docs/a%20b%25c",
+           R"({"vector":[0.0,1.0],"metadata":"m\n2","timestamp":2})");
   EXPECT_EQ(enc_put.status, 200);
   auto enc_get = http("GET", "/v1/collections/full/docs/a%20b%25c");
   EXPECT_EQ(enc_get.status, 200);
   EXPECT_NE(enc_get.body.find("\"id\":\"a b%c\""), std::string::npos);
   EXPECT_NE(enc_get.body.find("\"metadata\":\"m\\n2\""), std::string::npos);
   EXPECT_EQ(http("GET", "/v1/collections/full/docs/a%2Fb").status, 400);
-  EXPECT_EQ(http("DELETE", "/v1/collections/full/docs/a%20b%25c", "",
-                 "timestamp=3").status, 200);
+  EXPECT_EQ(
+      http("DELETE", "/v1/collections/full/docs/a%20b%25c", "", "timestamp=3")
+          .status,
+      200);
 
-  auto searched = http("POST", "/v1/collections/full/search",
-                       R"({"vector":[1.0,0.0],"top_k":2,"ef_search":64,"tags":["t"]})");
+  auto searched =
+      http("POST", "/v1/collections/full/search",
+           R"({"vector":[1.0,0.0],"top_k":2,"ef_search":64,"tags":["t"]})");
   EXPECT_EQ(searched.status, 200);
   EXPECT_NE(searched.body.find("d1"), std::string::npos);
 
@@ -629,8 +632,8 @@ TEST(HttpApi, FullRouteCoverage) {
   auto compacted = http("POST", "/v1/collections/full/compact");
   EXPECT_EQ(compacted.status, 200);
 
-  auto deleted = http("DELETE", "/v1/collections/full/docs/d1", "",
-                      "timestamp=99");
+  auto deleted =
+      http("DELETE", "/v1/collections/full/docs/d1", "", "timestamp=99");
   EXPECT_EQ(deleted.status, 200);
 
   auto missing_doc = http("GET", "/v1/collections/full/docs/d1");
@@ -660,9 +663,9 @@ TEST(HttpApi, FullRouteCoverage) {
                      R"({"vector":[1.0,0.0],"ef_search":-1})");
   EXPECT_EQ(bad_ef.status, 400);
 
-  auto bad_limits = handler.Handle(HttpRequest{
-      "PUT", "/v1/collections/lim", "",
-      R"({"dimension":2,"metric":"l2","max_vectors":-1})", ""});
+  auto bad_limits = handler.Handle(
+      HttpRequest{"PUT", "/v1/collections/lim", "",
+                  R"({"dimension":2,"metric":"l2","max_vectors":-1})", ""});
   EXPECT_EQ(bad_limits.status, 400);
 
   auto dropped = http("DELETE", "/v1/collections/full");
@@ -684,24 +687,24 @@ TEST(HttpApi, ResourceLimitsReturn429) {
       R"({"dimension":2,"metric":"l2","max_vectors":1,"max_qps":1})", ""});
   ASSERT_EQ(created.status, 201);
 
-  auto first = handler.Handle(HttpRequest{
-      "PUT", "/v1/collections/limited/docs/d1", "",
-      R"({"vector":[1.0,0.0],"timestamp":1})", ""});
+  auto first =
+      handler.Handle(HttpRequest{"PUT", "/v1/collections/limited/docs/d1", "",
+                                 R"({"vector":[1.0,0.0],"timestamp":1})", ""});
   EXPECT_EQ(first.status, 200);
 
-  auto second = handler.Handle(HttpRequest{
-      "PUT", "/v1/collections/limited/docs/d2", "",
-      R"({"vector":[0.0,1.0],"timestamp":2})", ""});
+  auto second =
+      handler.Handle(HttpRequest{"PUT", "/v1/collections/limited/docs/d2", "",
+                                 R"({"vector":[0.0,1.0],"timestamp":2})", ""});
   EXPECT_EQ(second.status, 429);
 
-  auto search = handler.Handle(HttpRequest{
-      "POST", "/v1/collections/limited/search", "",
-      R"({"vector":[1.0,0.0],"top_k":1})", ""});
+  auto search =
+      handler.Handle(HttpRequest{"POST", "/v1/collections/limited/search", "",
+                                 R"({"vector":[1.0,0.0],"top_k":1})", ""});
   EXPECT_EQ(search.status, 200);
 
-  auto search2 = handler.Handle(HttpRequest{
-      "POST", "/v1/collections/limited/search", "",
-      R"({"vector":[1.0,0.0],"top_k":1})", ""});
+  auto search2 =
+      handler.Handle(HttpRequest{"POST", "/v1/collections/limited/search", "",
+                                 R"({"vector":[1.0,0.0],"top_k":1})", ""});
   EXPECT_EQ(search2.status, 429);
 }
 
@@ -756,7 +759,8 @@ TEST(HttpApi, DescribesAndChangesCollections) {
     return call("PUT", path + "/docs/" + id, R"({"vector":[1,0]})").status;
   };
 
-  ASSERT_EQ(call("PUT", path, R"({"dimension":2,"max_vectors":1})").status, 201);
+  ASSERT_EQ(call("PUT", path, R"({"dimension":2,"max_vectors":1})").status,
+            201);
   EXPECT_EQ(setting("max_vectors"), 1);
   EXPECT_EQ(setting("max_qps"), 0);
 #if ASTER_ENABLE_HNSW
@@ -882,7 +886,7 @@ TEST(Catalog, ChangedSearchDefaultAppliesToExistingGraphs) {
 std::string RawHttpRequest(uint16_t port, const std::string& request) {
   const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) return {};
-  sockaddr_in addr {};
+  sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_port = htons(port);
   ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
@@ -921,14 +925,16 @@ TEST(HttpServer, RejectsMalformedHttpRequests) {
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
   const std::string bad_len =
-      "POST /v1/collections/x/search HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n";
+      "POST /v1/collections/x/search HTTP/1.1\r\nContent-Length: "
+      "99999999\r\n\r\n";
   EXPECT_NE(RawHttpRequest(port, bad_len).find(" 413 "), std::string::npos);
 
   const std::string bad_digits =
       "POST /v1/collections/x/search HTTP/1.1\r\nContent-Length: 12abc\r\n\r\n";
   EXPECT_NE(RawHttpRequest(port, bad_digits).find(" 400 "), std::string::npos);
   // Behind a proxy that reads this as a length, the body would be a request.
-  EXPECT_NE(RawHttpRequest(port, "GET /health HTTP/1.1\r\nContent-Length : 1\r\n\r\nx")
+  EXPECT_NE(RawHttpRequest(
+                port, "GET /health HTTP/1.1\r\nContent-Length : 1\r\n\r\nx")
                 .find(" 400 "),
             std::string::npos);
 
@@ -972,9 +978,9 @@ TEST(HttpServer, RawSocketHandleClient) {
   const std::string auth_resp = RawHttpRequest(port2, auth_req);
   EXPECT_NE(auth_resp.find("200"), std::string::npos);
 
-  auto created = handler.Handle(HttpRequest{
-      "PUT", "/v1/collections/demo", "",
-      R"({"dimension":2,"metric":"l2"})", ""});
+  auto created =
+      handler.Handle(HttpRequest{"PUT", "/v1/collections/demo", "",
+                                 R"({"dimension":2,"metric":"l2"})", ""});
   ASSERT_EQ(created.status, 201);
 
   const std::string body = R"({"vector":[1.0,0.0],"timestamp":1})";
@@ -1189,8 +1195,8 @@ TEST(HttpServer, ServesConcurrentReadersAndBatchWriters) {
   LiveServer server("aster_http_concurrent");
   {
     PersistentClient client(server.port());
-    client.Send(
-        Request("PUT", "/v1/collections/c", R"({"dimension":2,"metric":"l2"})"));
+    client.Send(Request("PUT", "/v1/collections/c",
+                        R"({"dimension":2,"metric":"l2"})"));
     ASSERT_NE(client.Receive().find("201"), std::string::npos);
   }
   constexpr int kThreads = 6, kRounds = 40, kDocs = 5;
@@ -1252,8 +1258,8 @@ TEST(HttpServer, DropAndRecreateWhileSearching) {
   for (int i = 0; i < 30; ++i) {
     client.Send(Request("PUT", "/v1/collections/d", R"({"dimension":2})"));
     EXPECT_NE(client.Receive().find("201"), std::string::npos);
-    client.Send(Request("PUT", "/v1/collections/d/docs/x",
-                        R"({"vector":[1,0]})"));
+    client.Send(
+        Request("PUT", "/v1/collections/d/docs/x", R"({"vector":[1,0]})"));
     EXPECT_NE(client.Receive().find("200"), std::string::npos);
     client.Send(Request("DELETE", "/v1/collections/d", ""));
     EXPECT_NE(client.Receive().find("200"), std::string::npos);
@@ -1274,30 +1280,37 @@ TEST(ApiHandler, BatchUpsertValidatesEveryDocument) {
     return handler.Handle({"POST", "/v1/collections/b/docs", "", body, ""});
   };
   EXPECT_EQ(post(R"({"docs":[{"id":"a","vector":[1,0]}]})").status, 404);
-  ASSERT_EQ(handler.Handle({"PUT", "/v1/collections/b", "",
-                            R"({"dimension":2,"metric":"l2"})", ""}).status,
+  ASSERT_EQ(handler
+                .Handle({"PUT", "/v1/collections/b", "",
+                         R"({"dimension":2,"metric":"l2"})", ""})
+                .status,
             201);
   EXPECT_EQ(post(R"({"docs":[
       {"id":"a","vector":[1,0],"tags":["t"],"metadata":"br}ace \"q\" ]"},
-      {"id":"b","vector":[0,1],"timestamp":7}]})").status, 200);
-  const auto a = handler.Handle({"GET", "/v1/collections/b/docs/a", "", "", ""});
+      {"id":"b","vector":[0,1],"timestamp":7}]})")
+                .status,
+            200);
+  const auto a =
+      handler.Handle({"GET", "/v1/collections/b/docs/a", "", "", ""});
   EXPECT_NE(a.body.find(R"(br}ace \"q\" ])"), std::string::npos);
   EXPECT_NE(a.body.find(R"("tags":["t"])"), std::string::npos);
-  const auto b = handler.Handle({"GET", "/v1/collections/b/docs/b", "", "", ""});
+  const auto b =
+      handler.Handle({"GET", "/v1/collections/b/docs/b", "", "", ""});
   EXPECT_NE(b.body.find("\"timestamp\":7"), std::string::npos);
   EXPECT_EQ(post(R"({"docs":[]})").status, 200);
 
   // Nothing of a rejected batch is applied.
-  for (const char* bad : {
-           R"({"docs":[{"id":"n","vector":[1,1]},{"id":"m","vector":[1]}]})",
-           R"({"docs":[{"id":"n","vector":[1,1]},{"id":"n","vector":[1,1]}]})",
-           R"({"docs":[{"id":"n","vector":[1,1]},{"vector":[1,1]}]})",
-           R"({"docs":[{"id":"n","vector":[1,1]},{"id":"m"}]})",
-           R"({"docs":[{"id":"n","vector":[1,1]})", R"({"docs":3})", "{}"}) {
+  for (const char* bad :
+       {R"({"docs":[{"id":"n","vector":[1,1]},{"id":"m","vector":[1]}]})",
+        R"({"docs":[{"id":"n","vector":[1,1]},{"id":"n","vector":[1,1]}]})",
+        R"({"docs":[{"id":"n","vector":[1,1]},{"vector":[1,1]}]})",
+        R"({"docs":[{"id":"n","vector":[1,1]},{"id":"m"}]})",
+        R"({"docs":[{"id":"n","vector":[1,1]})", R"({"docs":3})", "{}"}) {
     EXPECT_EQ(post(bad).status, 400) << bad;
   }
   EXPECT_EQ(
-      handler.Handle({"GET", "/v1/collections/b/docs/n", "", "", ""}).status, 404);
+      handler.Handle({"GET", "/v1/collections/b/docs/n", "", "", ""}).status,
+      404);
 }
 
 // The fast number parser must agree with strtof to the last bit.
@@ -1315,7 +1328,10 @@ TEST(Json, FloatArrayMatchesStrtof) {
     const uint32_t bits = static_cast<uint32_t>(rng());
     const float f = std::bit_cast<float>(bits);
     if (!std::isfinite(f)) continue;
-    std::snprintf(buf, sizeof(buf), i % 3 == 0 ? "%.17g" : i % 3 == 1 ? "%.9g" : "%.6g",
+    std::snprintf(buf, sizeof(buf),
+                  i % 3 == 0   ? "%.17g"
+                  : i % 3 == 1 ? "%.9g"
+                               : "%.6g",
                   static_cast<double>(f));
     numbers.push_back(buf);
     std::snprintf(buf, sizeof(buf), "%.*f", 1 + static_cast<int>(rng() % 18),
@@ -1334,8 +1350,8 @@ TEST(Json, FloatArrayMatchesStrtof) {
               std::bit_cast<uint32_t>(std::strtof(numbers[i].c_str(), nullptr)))
         << numbers[i];
   }
-  for (const char* bad : {"[1,,2]", "[1 2]", "[x]", "[1", "[-]", "[1,", "[1e39]", "[nan]",
-                          "[inf]", "[0x1]"}) {
+  for (const char* bad : {"[1,,2]", "[1 2]", "[x]", "[1", "[-]", "[1,",
+                          "[1e39]", "[nan]", "[inf]", "[0x1]"}) {
     EXPECT_FALSE(json::GetFloatArray(std::string("{\"v\":") + bad, "v")) << bad;
   }
 }
@@ -1348,7 +1364,6 @@ TEST(HttpServer, ListenRejectsBadHost) {
   HttpServer server(hop, handler);
   EXPECT_FALSE(server.Listen().ok());
 }
-
 
 TEST(ApiHandler, ASingleServerSaysThatItIsNoCluster) {
   const auto dir = std::filesystem::path(::testing::TempDir()) / "no_cluster";
@@ -1380,16 +1395,20 @@ TEST(ApiHandler, ASingleServerSaysThatItIsNoCluster) {
                  R"("write_consistency":"all"})")
                 .status,
             201);
-  EXPECT_EQ(call("PATCH", "/v1/collections/c", R"({"replication_factor":3})")
+  EXPECT_EQ(
+      call("PATCH", "/v1/collections/c", R"({"replication_factor":3})").status,
+      400);
+  EXPECT_EQ(call("PATCH", "/v1/collections/c", R"({"read_consistency":"most"})")
                 .status,
             400);
-  EXPECT_EQ(call("PATCH", "/v1/collections/c",
-                 R"({"read_consistency":"most"})").status, 400);
   // Levels are taken, for programs that also run against a cluster.
   EXPECT_EQ(call("PUT", "/v1/collections/c/docs/a", R"({"vector":[1]})",
-                 "consistency=all").status, 200);
-  EXPECT_EQ(call("GET", "/v1/collections/c/docs/a", "", "consistency=most")
-                .status, 400);
+                 "consistency=all")
+                .status,
+            200);
+  EXPECT_EQ(
+      call("GET", "/v1/collections/c/docs/a", "", "consistency=most").status,
+      400);
   EXPECT_EQ(call("GET", "/v1/collections/c").body.find("replicas"),
             std::string::npos);
 }

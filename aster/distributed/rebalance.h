@@ -41,8 +41,7 @@ NodeId PrimaryFor(const Ring& ring, const RowId& key);
 // universe. The returned plan's migrations assume `leaving` is still readable
 // until copies complete — callers must drain before destroying the node.
 RebalancePlan PlanRemoveNode(const Ring& ring, const NodeId& leaving,
-                             uint32_t rf,
-                             const std::vector<RowId>& keys);
+                             uint32_t rf, const std::vector<RowId>& keys);
 
 // Build a rebalance plan for adding `joining` to `ring`.
 RebalancePlan PlanAddNode(const Ring& ring, const NodeId& joining, uint32_t rf,
@@ -55,7 +54,7 @@ bool ReplicationSatisfied(const Ring& ring, uint32_t rf,
                           const std::vector<RowId>& keys);
 
 // Keys for which `node` is among the RF replicas.
-std::vector<RowId> KeysHeldBy(const Ring& ring, const NodeId& node,
-                              uint32_t rf, const std::vector<RowId>& keys);
+std::vector<RowId> KeysHeldBy(const Ring& ring, const NodeId& node, uint32_t rf,
+                              const std::vector<RowId>& keys);
 
 }  // namespace aster

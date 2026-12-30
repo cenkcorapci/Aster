@@ -313,7 +313,8 @@ void F16Neon(const float* q, const uint8_t* const* c, size_t n, float* out) {
     }
   };
   size_t i = 0;
-  for (; i + 16 <= n; i += 16) step(q + i, [c](size_t j) { return c[j]; }, 2 * i);
+  for (; i + 16 <= n; i += 16)
+    step(q + i, [c](size_t j) { return c[j]; }, 2 * i);
   if (i < n) {
     const F16Tail tail(q, c, kCount, i, n);
     step(tail.q, [&tail](size_t j) { return tail.c[j]; }, 0);
@@ -350,8 +351,8 @@ bool CpuHasDotprod() {
 #if defined(ASTER_CODES_X86)
 
 __attribute__((target("avx2"))) inline int32_t HSum256i(__m256i v) {
-  __m128i s = _mm_add_epi32(_mm256_castsi256_si128(v),
-                            _mm256_extracti128_si256(v, 1));
+  __m128i s =
+      _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
   s = _mm_add_epi32(s, _mm_shuffle_epi32(s, _MM_SHUFFLE(1, 0, 3, 2)));
   s = _mm_add_epi32(s, _mm_shuffle_epi32(s, _MM_SHUFFLE(2, 3, 0, 1)));
   return _mm_cvtsi128_si32(s);
@@ -555,8 +556,9 @@ __attribute__((target("popcnt"))) uint32_t HammingPopcnt(const uint8_t* a,
   return sum;
 }
 
-__attribute__((target("popcnt"))) uint32_t CommonBitsPopcnt(
-    const uint8_t* a, const uint8_t* b, size_t bytes) {
+__attribute__((target("popcnt"))) uint32_t CommonBitsPopcnt(const uint8_t* a,
+                                                            const uint8_t* b,
+                                                            size_t bytes) {
   uint32_t sum = 0;
   size_t i = 0;
   for (; i + 8 <= bytes; i += 8) {
@@ -579,18 +581,19 @@ struct Kernels {
   int32_t (*dot)(const int8_t*, const int8_t*, size_t) = &DotScalar32;
   const char* int8_name = "scalar";
   float (*i8_l2)(const float*, float, const int8_t*, size_t) = &I8L2Scalar;
-  float (*i8_float_dot)(const float*, const int8_t*, size_t) =
-      &I8FloatDotScalar;
-  using F16Kernel = void (*)(const float*, const uint8_t* const*, size_t, float*);
+  float (*i8_float_dot)(const float*, const int8_t*,
+                        size_t) = &I8FloatDotScalar;
+  using F16Kernel = void (*)(const float*, const uint8_t* const*, size_t,
+                             float*);
   F16Kernel f16_l2 = &F16Singles<&F16L2Scalar, 1>;
   F16Kernel f16_dot = &F16Singles<&F16DotScalar, 1>;
   F16Kernel f16_l2_4 = &F16Singles<&F16L2Scalar, 4>;
   F16Kernel f16_dot_4 = &F16Singles<&F16DotScalar, 4>;
   void (*f16_decode)(const uint8_t*, size_t, float*) = &F16DecodeScalar;
-  uint32_t (*hamming)(const uint8_t*, const uint8_t*, size_t) =
-      &HammingPortable;
-  uint32_t (*common)(const uint8_t*, const uint8_t*, size_t) =
-      &CommonBitsPortable;
+  uint32_t (*hamming)(const uint8_t*, const uint8_t*,
+                      size_t) = &HammingPortable;
+  uint32_t (*common)(const uint8_t*, const uint8_t*,
+                     size_t) = &CommonBitsPortable;
 };
 
 Kernels SelectKernels() {

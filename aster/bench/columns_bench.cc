@@ -30,7 +30,8 @@ double Seconds(auto&& f) {
 int main(int argc, char** argv) {
   const int rows = argc > 1 ? std::atoi(argv[1]) : 100'000;
   const int dimension = argc > 2 ? std::atoi(argv[2]) : 128;
-  const auto dir = std::filesystem::temp_directory_path() / "aster_columns_bench";
+  const auto dir =
+      std::filesystem::temp_directory_path() / "aster_columns_bench";
   std::filesystem::remove_all(dir);
   Catalog::Options options;
   options.data_dir = dir.string();
@@ -57,7 +58,8 @@ int main(int argc, char** argv) {
     for (int i = 0; i < dimension; ++i) {
       if (i > 0) out += ',';
       char text[24];
-      std::snprintf(text, sizeof(text), "%.4f", static_cast<double>(normal(rng)));
+      std::snprintf(text, sizeof(text), "%.4f",
+                    static_cast<double>(normal(rng)));
       out += text;
     }
     return out + "]";
@@ -67,14 +69,17 @@ int main(int argc, char** argv) {
     std::string out;
     for (int i = 0; i < words; ++i) {
       const double u = std::uniform_real_distribution<double>(0, 1)(rng);
-      out += (i > 0 ? " w" : "w") + std::to_string(static_cast<int>(std::pow(50'000.0, u)));
+      out += (i > 0 ? " w" : "w") +
+             std::to_string(static_cast<int>(std::pow(50'000.0, u)));
     }
     return out;
   };
   const std::string vectors = "{\"dimension\":" + std::to_string(dimension);
-  const std::string columns = R"(,"columns":{"title":{"type":"string","search":true},
+  const std::string columns =
+      R"(,"columns":{"title":{"type":"string","search":true},
       "price":"float","stock":"int","brand":"string","notes":"text"})";
-  for (const auto& [name, config] : std::vector<std::pair<std::string, std::string>>{
+  for (const auto& [name, config] :
+       std::vector<std::pair<std::string, std::string>>{
            {"plain", vectors + "}"},
            {"columns", vectors + columns + "}"},
            {"split", vectors + columns + ",\"virtual_nodes\":8}"}}) {
@@ -85,12 +90,14 @@ int main(int argc, char** argv) {
         std::string body = "{\"docs\":[";
         for (int k = 0; k < 500 && i < rows; ++k, ++i) {
           if (k > 0) body += ',';
-          body += "{\"id\":\"" + std::to_string(i) + "\",\"vector\":" + vector();
+          body +=
+              "{\"id\":\"" + std::to_string(i) + "\",\"vector\":" + vector();
           const std::string extra =
-              ",\"columns\":{\"title\":\"" + text(8) + "\",\"price\":" +
-              std::to_string(rng() % 100'000 / 100) + ".99,\"stock\":" +
-              std::to_string(rng() % 1000) + ",\"brand\":\"brand " +
-              std::to_string(rng() % 2000) + "\",\"notes\":\"" + text(40) + "\"}";
+              ",\"columns\":{\"title\":\"" + text(8) +
+              "\",\"price\":" + std::to_string(rng() % 100'000 / 100) +
+              ".99,\"stock\":" + std::to_string(rng() % 1000) +
+              ",\"brand\":\"brand " + std::to_string(rng() % 2000) +
+              "\",\"notes\":\"" + text(40) + "\"}";
           if (name != "plain") body += extra;
           body += '}';
         }
@@ -100,37 +107,43 @@ int main(int argc, char** argv) {
       call("POST", name + "/compact", "");
     });
     uint64_t bytes = 0;
-    for (const auto& file : std::filesystem::recursive_directory_iterator(dir)) {
+    for (const auto& file :
+         std::filesystem::recursive_directory_iterator(dir)) {
       std::error_code gone;  // files of a merge may vanish meanwhile
       const auto size = file.file_size(gone);
       if (!gone && file.path().string().find("/" + name) != std::string::npos) {
         bytes += size;
       }
     }
-    std::printf("%s: %d rows of %d dimensions in %.1f s, %.0f bytes each on disk\n",
-                name.c_str(), rows, dimension, load,
-                static_cast<double>(bytes) / rows);
-    const auto measure = [&](const char* what, const std::function<std::string()>& body) {
+    std::printf(
+        "%s: %d rows of %d dimensions in %.1f s, %.0f bytes each on disk\n",
+        name.c_str(), rows, dimension, load, static_cast<double>(bytes) / rows);
+    const auto measure = [&](const char* what,
+                             const std::function<std::string()>& body) {
       std::vector<double> times;
       double all = 0;
       while (times.size() < 2000 && all < 2) {
         const std::string request = body();
-        times.push_back(Seconds([&] { call("POST", name + "/search", request); }));
+        times.push_back(
+            Seconds([&] { call("POST", name + "/search", request); }));
         all += times.back();
       }
       std::sort(times.begin(), times.end());
       std::printf("  %-34s p50 %7.3f ms  p99 %7.3f ms\n", what,
-                  times[times.size() / 2] * 1e3, times[times.size() * 99 / 100] * 1e3);
+                  times[times.size() / 2] * 1e3,
+                  times[times.size() * 99 / 100] * 1e3);
     };
     const auto near = [&] { return "{\"vector\":" + vector(); };
     measure("vector", [&] { return near() + "}"; });
     if (name == "plain") continue;
-    measure("and return all columns", [&] { return near() + R"(,"columns":["*"]})"; });
+    measure("and return all columns",
+            [&] { return near() + R"(,"columns":["*"]})"; });
     measure("words", [&] {
       return R"({"match":{"column":"title","text":")" + text(3) + "\"}}";
     });
     measure("vector + words", [&] {
-      return near() + R"(,"match":{"column":"title","text":")" + text(3) + "\"}}";
+      return near() + R"(,"match":{"column":"title","text":")" + text(3) +
+             "\"}}";
     });
     for (const std::string candidates : {"100", "1000", "10000"}) {
       measure(("filter, sort " + candidates).c_str(), [&] {

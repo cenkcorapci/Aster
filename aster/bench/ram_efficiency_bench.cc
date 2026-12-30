@@ -18,7 +18,7 @@
 namespace {
 
 double RssMb() {
-  struct rusage ru {};
+  struct rusage ru{};
   if (getrusage(RUSAGE_SELF, &ru) != 0) return 0.0;
 #if defined(__APPLE__)
   return static_cast<double>(ru.ru_maxrss) / (1024.0 * 1024.0);
@@ -55,7 +55,8 @@ int main(int argc, char** argv) {
     enc = aster::VectorEncoding::kBinaryRabitq;
   }
 
-  ::system(("rm -rf '" + data_dir + "' && mkdir -p '" + data_dir + "'").c_str());
+  ::system(
+      ("rm -rf '" + data_dir + "' && mkdir -p '" + data_dir + "'").c_str());
 
   aster::Db::Options opt;
   opt.dimension = dim;
@@ -68,7 +69,8 @@ int main(int argc, char** argv) {
 
   auto opened = aster::Db::Open(opt);
   if (!opened.ok()) {
-    std::fprintf(stderr, "open failed: %s\n", opened.status().message().c_str());
+    std::fprintf(stderr, "open failed: %s\n",
+                 opened.status().message().c_str());
     return 1;
   }
   auto db = std::move(opened.value());
@@ -96,7 +98,8 @@ int main(int argc, char** argv) {
   db.reset();
   opened = aster::Db::Open(opt);
   if (!opened.ok()) {
-    std::fprintf(stderr, "reopen failed: %s\n", opened.status().message().c_str());
+    std::fprintf(stderr, "reopen failed: %s\n",
+                 opened.status().message().c_str());
     return 1;
   }
   db = std::move(opened.value());
@@ -136,14 +139,13 @@ int main(int argc, char** argv) {
       "file_backed=%s\n"
       "rss_max_mb_before=%.2f rss_max_mb_after=%.2f\n"
       "reduction_vs_raw=%.1f%%\n",
-      n, dim, encoding,
-      static_cast<unsigned long long>(raw_f32),
+      n, dim, encoding, static_cast<unsigned long long>(raw_f32),
       static_cast<unsigned long long>(logical_sum ? logical_sum : logical),
-      static_cast<unsigned long long>(heap),
-      heap == 0 ? "yes" : "no", rss_before, rss_after,
-      raw_f32 > 0
-          ? (100.0 * (1.0 - static_cast<double>(heap) / static_cast<double>(raw_f32)))
-          : 0.0);
+      static_cast<unsigned long long>(heap), heap == 0 ? "yes" : "no",
+      rss_before, rss_after,
+      raw_f32 > 0 ? (100.0 * (1.0 - static_cast<double>(heap) /
+                                        static_cast<double>(raw_f32)))
+                  : 0.0);
 
   if (heap != 0) {
     std::fprintf(stderr,

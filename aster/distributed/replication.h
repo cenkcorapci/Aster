@@ -70,8 +70,7 @@ class Coordinator {
 
   explicit Coordinator(CoordinatorOptions options);
 
-  size_t RequiredAcks(ConsistencyLevel consistency,
-                      size_t replica_count) const;
+  size_t RequiredAcks(ConsistencyLevel consistency, size_t replica_count) const;
   std::vector<NodeId> ReplicasFor(const RowId& id) const;
   Status PersistHint(const NodeId& target, const Row& row);
 

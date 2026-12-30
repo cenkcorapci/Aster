@@ -24,29 +24,29 @@ std::vector<float> MakeVector(uint32_t dim, uint32_t i) {
 #if ASTER_ENABLE_HNSW
 
 TEST(AccuracyProfile, HnswParamsMappingExact) {
-  const HnswParams cost = HnswParamsFromAccuracyProfile(
-      AccuracyProfile::kCostOptimized);
+  const HnswParams cost =
+      HnswParamsFromAccuracyProfile(AccuracyProfile::kCostOptimized);
   EXPECT_EQ(cost.m, 8u);
   EXPECT_EQ(cost.ef_construction, 50u);
   EXPECT_EQ(cost.ef_search_default, 32u);
   EXPECT_EQ(cost.max_layers, 16u);
 
-  const HnswParams balanced = HnswParamsFromAccuracyProfile(
-      AccuracyProfile::kBalanced);
+  const HnswParams balanced =
+      HnswParamsFromAccuracyProfile(AccuracyProfile::kBalanced);
   EXPECT_EQ(balanced.m, 16u);
   EXPECT_EQ(balanced.ef_construction, 128u);
   EXPECT_EQ(balanced.ef_search_default, 64u);
   EXPECT_EQ(balanced.max_layers, 16u);
 
-  const HnswParams high = HnswParamsFromAccuracyProfile(
-      AccuracyProfile::kHighRecall);
+  const HnswParams high =
+      HnswParamsFromAccuracyProfile(AccuracyProfile::kHighRecall);
   EXPECT_EQ(high.m, 32u);
   EXPECT_EQ(high.ef_construction, 250u);
   EXPECT_EQ(high.ef_search_default, 256u);
   EXPECT_EQ(high.max_layers, 16u);
 
-  const HnswParams max = HnswParamsFromAccuracyProfile(
-      AccuracyProfile::kMaxRecall);
+  const HnswParams max =
+      HnswParamsFromAccuracyProfile(AccuracyProfile::kMaxRecall);
   EXPECT_EQ(max.m, 48u);
   EXPECT_EQ(max.ef_construction, 500u);
   EXPECT_EQ(max.ef_search_default, 768u);
@@ -54,8 +54,7 @@ TEST(AccuracyProfile, HnswParamsMappingExact) {
 }
 
 TEST(AccuracyProfile, DbPersistsHnswParamsAndUsesEfSearchDefault) {
-  const std::string dir =
-      ::testing::TempDir() + "/aster_acc_profile_persist";
+  const std::string dir = ::testing::TempDir() + "/aster_acc_profile_persist";
 
   const AccuracyProfile profile = AccuracyProfile::kMaxRecall;
   const HnswParams expected = HnswParamsFromAccuracyProfile(profile);
@@ -67,7 +66,8 @@ TEST(AccuracyProfile, DbPersistsHnswParamsAndUsesEfSearchDefault) {
   opt.wal_sync = SyncPolicy::kNever;
   opt.memtable_flush_bytes = 1ull << 20;
   opt.memtable_flush_ms = 0;
-  opt.background_index_build = false;  // deterministic: call BuildPendingIndexes()
+  opt.background_index_build =
+      false;  // deterministic: call BuildPendingIndexes()
   opt.compaction_tier_threshold = 0;
   opt.max_segments_before_compact = 0;
   opt.accuracy_profile = profile;
@@ -120,4 +120,3 @@ TEST(AccuracyProfile, DbPersistsHnswParamsAndUsesEfSearchDefault) {
 #endif  // ASTER_ENABLE_HNSW
 
 }  // namespace aster
-

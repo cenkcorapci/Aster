@@ -46,9 +46,13 @@ TEST(TagIndex, FilterAgreesWithMatching) {
   }
   const TagIndex index = TagIndex::Build(rows);
   for (const std::set<std::string>& wanted :
-       std::vector<std::set<std::string>>{
-           {"a"}, {"b"}, {"a", "b"}, {"a", "c"}, {"a", "b", "c"}, {"x"},
-           {"a", "x"}}) {
+       std::vector<std::set<std::string>>{{"a"},
+                                          {"b"},
+                                          {"a", "b"},
+                                          {"a", "c"},
+                                          {"a", "b", "c"},
+                                          {"x"},
+                                          {"a", "x"}}) {
     const TagIndex::Filter filter(index, wanted);
     const TagBitmap matching = index.Matching(wanted);
     if (index.Find(*wanted.rbegin()) == nullptr) {
@@ -111,8 +115,8 @@ TEST(TagIndex, PayloadRoundTrip) {
 TEST(TagIndex, ListsRoundTripAndAreSmallerForRareTags) {
   std::vector<Row> rows;
   for (int i = 0; i < 2000; ++i) {
-    rows.push_back(MakeRow(std::to_string(i),
-                           {"all", "user-" + std::to_string(i)}));
+    rows.push_back(
+        MakeRow(std::to_string(i), {"all", "user-" + std::to_string(i)}));
   }
   const TagIndex index = TagIndex::Build(rows);
   const std::string lists = index.SerializePayload(/*lists=*/true);

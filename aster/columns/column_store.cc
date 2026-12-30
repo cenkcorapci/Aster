@@ -33,11 +33,11 @@ constexpr uint32_t kBlockRows = 1024;
 constexpr size_t kBlockHeadBytes = 16;
 constexpr size_t kPresenceBytes = kBlockRows / 8;
 enum Mode : uint8_t {
-  kNothing = 0,    // no row has a value
-  kPacked = 1,     // base + number
-  kPackedGaps = 2, // 0: no value, else base + number - 1
-  kRaw64 = 3,      // presence bits, 8 bytes each
-  kRaw32 = 4,      // presence bits, float32
+  kNothing = 0,     // no row has a value
+  kPacked = 1,      // base + number
+  kPackedGaps = 2,  // 0: no value, else base + number - 1
+  kRaw64 = 3,       // presence bits, 8 bytes each
+  kRaw32 = 4,       // presence bits, float32
 };
 
 constexpr double kPowers[] = {1e0, 1e1, 1e2,  1e3,  1e4,  1e5,  1e6, 1e7,
@@ -83,7 +83,8 @@ uint32_t BlocksOf(uint32_t rows) {
 // The bits of a number, or nullopt.
 std::optional<int64_t> NumberAt(std::string_view stream, uint32_t row,
                                 bool doubles) {
-  const uint8_t* head = Bytes(stream) + size_t{row / kBlockRows} * kBlockHeadBytes;
+  const uint8_t* head =
+      Bytes(stream) + size_t{row / kBlockRows} * kBlockHeadBytes;
   const auto base = LoadLe<uint64_t>(head);
   const uint8_t* data = Bytes(stream) + LoadLe<uint32_t>(head + 8);
   const uint32_t i = row % kBlockRows;
@@ -280,7 +281,8 @@ uint64_t ColumnStore::BytesBefore(uint32_t row) const {
     if (high == 0) continue;
     while (high - low > 1) {
       const uint32_t middle = low + (high - low) / 2;
-      (LoadLe<uint32_t>(heads + 8 * size_t{middle}) <= row ? low : high) = middle;
+      (LoadLe<uint32_t>(heads + 8 * size_t{middle}) <= row ? low : high) =
+          middle;
     }
     const uint8_t* const head = heads + 8 * size_t{low};
     const uint64_t first = LoadLe<uint32_t>(head);
@@ -333,13 +335,16 @@ bool ColumnStore::GetFrom(const Stream& stream, uint32_t row,
       }
       const uint8_t* offsets = p + 8 + 4 * *code;
       const auto from = LoadLe<uint32_t>(offsets);
-      value->assign(s.substr(begin + from, LoadLe<uint32_t>(offsets + 4) - from));
+      value->assign(
+          s.substr(begin + from, LoadLe<uint32_t>(offsets + 4) - from));
       return true;
     }
     case Kind::kChunks: {
       // Last chunk that begins at or before the row.
       size_t low = 0, high = LoadLe<uint32_t>(p);
-      const auto first = [&](size_t i) { return LoadLe<uint32_t>(p + 4 + 8 * i); };
+      const auto first = [&](size_t i) {
+        return LoadLe<uint32_t>(p + 4 + 8 * i);
+      };
       while (high - low > 1) {
         const size_t middle = (low + high) / 2;
         (first(middle) <= row ? low : high) = middle;
@@ -349,7 +354,8 @@ bool ColumnStore::GetFrom(const Stream& stream, uint32_t row,
       const std::string_view chunk = s.substr(from, to - from);
       const uint32_t rows = first(low + 1) - first(low);
       if (kept != nullptr) {
-        if (kept->of != chunk.data() && !Unfold(chunk, rows, kept)) return false;
+        if (kept->of != chunk.data() && !Unfold(chunk, rows, kept))
+          return false;
         const uint32_t i = row - first(low);
         if (i + 1 >= kept->begins.size()) return false;
         const uint32_t begin = kept->begins[i] & ~kAbsent;
@@ -368,7 +374,8 @@ bool ColumnStore::GetFrom(const Stream& stream, uint32_t row,
         if (i < row - first(low)) skip += size == 0 ? 0 : size - 1;
         if (i == row - first(low)) length = size;
       }
-      if (length == 0 || skip > rest.size() || length - 1 > rest.size() - skip) {
+      if (length == 0 || skip > rest.size() ||
+          length - 1 > rest.size() - skip) {
         return false;
       }
       value->assign(rest.substr(skip, length - 1));
@@ -384,7 +391,8 @@ std::string ColumnStore::Fields(uint32_t row) const {
   std::string fields, value;
   for (const Stream& stream : streams_) {  // in the order of the columns
     if (stream.kind == Kind::kPostings || stream.column == kExpiry) continue;
-    if (GetFrom(stream, row, &value)) AppendField(stream.column, value, &fields);
+    if (GetFrom(stream, row, &value))
+      AppendField(stream.column, value, &fields);
   }
   return fields;
 }
@@ -415,9 +423,9 @@ bool ColumnStore::Unfold(std::string_view chunk, uint32_t rows,
 bool ColumnStore::Reader::Get(size_t column, uint32_t row, std::string* value) {
   const Stream* stream = store_->Find(column);
   return stream != nullptr && row < store_->rows_ &&
-         store_->GetFrom(*stream, row, value,
-                         &chunks_[static_cast<size_t>(
-                             stream - store_->streams_.data())]);
+         store_->GetFrom(
+             *stream, row, value,
+             &chunks_[static_cast<size_t>(stream - store_->streams_.data())]);
 }
 
 std::string ColumnStore::Reader::Fields(uint32_t row) {
@@ -509,8 +517,8 @@ class ColumnStoreBuilder::NumberWriter {
     return true;
   }
 
-  void Pack(uint32_t n, bool full, const std::array<int64_t, kBlockRows>& numbers,
-            Head* head) {
+  void Pack(uint32_t n, bool full,
+            const std::array<int64_t, kBlockRows>& numbers, Head* head) {
     int64_t low = std::numeric_limits<int64_t>::max();
     int64_t high = std::numeric_limits<int64_t>::min();
     for (uint32_t i = 0; i < n; ++i) {
@@ -529,10 +537,9 @@ class ColumnStoreBuilder::NumberWriter {
     head->bits = static_cast<uint8_t>(BitsFor(range + shift));
     BitPacker packer(head->bits, &data_);
     for (uint32_t i = 0; i < kBlockRows; ++i) {
-      packer.Add(i < n && present_[i]
-                     ? static_cast<uint64_t>(numbers[i]) -
-                           static_cast<uint64_t>(low) + shift
-                     : 0);
+      packer.Add(i < n && present_[i] ? static_cast<uint64_t>(numbers[i]) -
+                                            static_cast<uint64_t>(low) + shift
+                                      : 0);
     }
     packer.Finish();
     data_.append(kPackPadding, '\0');
@@ -542,9 +549,9 @@ class ColumnStoreBuilder::NumberWriter {
     bool narrow = doubles_;
     for (uint32_t i = 0; i < n && narrow; ++i) {
       const double v = std::bit_cast<double>(values_[i]);
-      narrow = !present_[i] ||
-               (std::fabs(v) <= std::numeric_limits<float>::max() &&
-                static_cast<double>(static_cast<float>(v)) == v);
+      narrow =
+          !present_[i] || (std::fabs(v) <= std::numeric_limits<float>::max() &&
+                           static_cast<double>(static_cast<float>(v)) == v);
     }
     head->mode = narrow ? kRaw32 : kRaw64;
     head->exponent = 0;
@@ -657,8 +664,8 @@ class ColumnStoreBuilder::BytesWriter {
     first_ = rows_;
 #if ASTER_COLUMN_ZSTD
     std::string packed(ZSTD_compressBound(image.size()), '\0');
-    const size_t size = ZSTD_compress(packed.data(), packed.size(), image.data(),
-                                      image.size(), kZstdLevel);
+    const size_t size = ZSTD_compress(packed.data(), packed.size(),
+                                      image.data(), image.size(), kZstdLevel);
     if (!ZSTD_isError(size) && size < image.size() / 8 * 7) {
       AddData(1, std::string_view(packed).substr(0, size));
       return;

@@ -39,7 +39,7 @@ uint64_t DirBytes(const std::string& path) {
     const std::string name = ent->d_name;
     if (name == "." || name == "..") continue;
     const std::string child = path + "/" + name;
-    struct stat st {};
+    struct stat st{};
     if (::stat(child.c_str(), &st) != 0) continue;
     if (S_ISDIR(st.st_mode)) {
       total += DirBytes(child);
@@ -82,11 +82,10 @@ TEST(Integration, DurableLifecycleSearchAndRecovery) {
     for (int i = 0; i < 50; ++i) {
       std::vector<float> v = {static_cast<float>(i), 0.1f, 0.2f, 0.3f};
       std::set<std::string> tags = {i % 2 == 0 ? "even" : "odd"};
-      ASSERT_TRUE(
-          db.value()
-              ->Upsert(MakeRow("doc-" + std::to_string(i), v,
-                               static_cast<Timestamp>(i + 1), tags))
-              .ok());
+      ASSERT_TRUE(db.value()
+                      ->Upsert(MakeRow("doc-" + std::to_string(i), v,
+                                       static_cast<Timestamp>(i + 1), tags))
+                      .ok());
       if ((i + 1) % 10 == 0) {
         ASSERT_TRUE(db.value()->Flush().ok());
       }
@@ -153,7 +152,8 @@ TEST(Integration, PosixLayoutWithSstableAndManifest) {
 
   auto loaded = ReadManifest(man);
   ASSERT_TRUE(loaded.ok());
-  auto reader = SstableReader::Open(root + "/" + loaded.value().segments[0].path);
+  auto reader =
+      SstableReader::Open(root + "/" + loaded.value().segments[0].path);
   ASSERT_TRUE(reader.ok());
   EXPECT_TRUE(reader.value()->Get("a").has_value());
   EXPECT_TRUE(reader.value()->Get("b").has_value());
@@ -237,8 +237,8 @@ TEST(Integration, LwwAcrossSegmentsAfterReopen) {
   ASSERT_TRUE(row.has_value());
   EXPECT_FLOAT_EQ(row->vector[0], 0.0f);
   EXPECT_FLOAT_EQ(row->vector[1], 1.0f);
-  EXPECT_FLOAT_EQ(Score(Metric::kDot, row->vector, std::vector<float>{0.0f, 1.0f}),
-                  1.0f);
+  EXPECT_FLOAT_EQ(
+      Score(Metric::kDot, row->vector, std::vector<float>{0.0f, 1.0f}), 1.0f);
 }
 
 // Simulates an update/delete-heavy workload and asserts disk usage shrinks
@@ -267,7 +267,8 @@ TEST(Integration, StorageUsageSimulationUpdateDeleteCompactDrop) {
   auto MakeVec = [&](int seed) {
     std::vector<float> v(kDim);
     for (uint32_t i = 0; i < kDim; ++i) {
-      v[i] = static_cast<float>((seed * 31 + static_cast<int>(i)) % 100) / 100.0f;
+      v[i] =
+          static_cast<float>((seed * 31 + static_cast<int>(i)) % 100) / 100.0f;
     }
     return v;
   };
@@ -326,7 +327,7 @@ TEST(Integration, StorageUsageSimulationUpdateDeleteCompactDrop) {
 
   // Phase 4: drop must remove the collection directory entirely.
   ASSERT_TRUE(cat.value()->DropCollection("sim").ok());
-  struct stat st {};
+  struct stat st{};
   EXPECT_NE(::stat(col_dir.c_str(), &st), 0);
   EXPECT_EQ(CountFilesWithPrefix(root, "seg_"), 0);
 }
@@ -356,7 +357,8 @@ TEST(Integration, OpenRemovesOrphansAfterSimulatedCrashFlush) {
 
   // Orphan from a "crashed" compaction write that never made the manifest.
   std::vector<Row> junk = {MakeRow("orphan", std::vector<float>(8, 9.0f), 99)};
-  ASSERT_TRUE(WriteSstable(dir + "/seg_000777.ast", 777, Metric::kL2, junk).ok());
+  ASSERT_TRUE(
+      WriteSstable(dir + "/seg_000777.ast", 777, Metric::kL2, junk).ok());
   EXPECT_EQ(CountFilesWithPrefix(dir, "seg_"), 2);
 
   auto reopened = Db::Open(options);
@@ -386,12 +388,13 @@ TEST(Integration, HttpApiCatalogParity) {
   };
 
   ASSERT_EQ(http("PUT", "/v1/collections/http",
-                 R"({"dimension":4,"metric":"cosine"})").status,
+                 R"({"dimension":4,"metric":"cosine"})")
+                .status,
             201);
-  ASSERT_EQ(
-      http("PUT", "/v1/collections/http/docs/h1",
-           R"({"vector":[1.0,0.0,0.0,0.0],"timestamp":1})").status,
-      200);
+  ASSERT_EQ(http("PUT", "/v1/collections/http/docs/h1",
+                 R"({"vector":[1.0,0.0,0.0,0.0],"timestamp":1})")
+                .status,
+            200);
 
   auto got = cat.value()->Get("http", "h1");
   ASSERT_TRUE(got.ok());
@@ -430,7 +433,8 @@ TEST(Integration, HnswSearchMatchesExactAfterFlush) {
     }
     double norm2 = 0.0;
     for (float x : v) norm2 += x * x;
-    const float inv = norm2 > 0 ? static_cast<float>(1.0 / std::sqrt(norm2)) : 1.0f;
+    const float inv =
+        norm2 > 0 ? static_cast<float>(1.0 / std::sqrt(norm2)) : 1.0f;
     for (float& x : v) x *= inv;
     ASSERT_TRUE(db.value()
                     ->Upsert(MakeRow("d" + std::to_string(i), v,
@@ -487,11 +491,10 @@ TEST(Integration, CompactEncodingInt8DiskAndMemory) {
     for (size_t i = 0; i < kN; ++i) {
       std::vector<float> v(kDim, 0.0f);
       v[i % kDim] = 1.0f;
-      ASSERT_TRUE(
-          db.value()
-              ->Upsert(MakeRow("v" + std::to_string(i), std::move(v),
-                               static_cast<Timestamp>(i + 1)))
-              .ok());
+      ASSERT_TRUE(db.value()
+                      ->Upsert(MakeRow("v" + std::to_string(i), std::move(v),
+                                       static_cast<Timestamp>(i + 1)))
+                      .ok());
     }
     ASSERT_TRUE(db.value()->Flush().ok());
     EXPECT_EQ(db.value()->segment_count(), 1u);
@@ -528,9 +531,8 @@ TEST(Integration, CompactEncodingInt8DiskAndMemory) {
 
 TEST(Integration, CompactEncodingBinaryBeatsInt8OnDisk) {
   auto Run = [](VectorEncoding enc) -> uint64_t {
-    const std::string dir =
-        ::testing::TempDir() + "/aster_integ_enc_" +
-        std::to_string(static_cast<int>(enc));
+    const std::string dir = ::testing::TempDir() + "/aster_integ_enc_" +
+                            std::to_string(static_cast<int>(enc));
     constexpr uint32_t kDim = 512;
     constexpr size_t kN = 128;
     Db::Options options;
@@ -549,11 +551,10 @@ TEST(Integration, CompactEncodingBinaryBeatsInt8OnDisk) {
     for (size_t i = 0; i < kN; ++i) {
       std::vector<float> v(kDim, 0.0f);
       v[i % kDim] = 1.0f;
-      EXPECT_TRUE(
-          db.value()
-              ->Upsert(MakeRow("v" + std::to_string(i), std::move(v),
-                               static_cast<Timestamp>(i + 1)))
-              .ok());
+      EXPECT_TRUE(db.value()
+                      ->Upsert(MakeRow("v" + std::to_string(i), std::move(v),
+                                       static_cast<Timestamp>(i + 1)))
+                      .ok());
     }
     EXPECT_TRUE(db.value()->Flush().ok());
     return DirBytes(dir);

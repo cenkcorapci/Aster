@@ -64,9 +64,7 @@ uint32_t HnswGraph::MaxDegreeForLayer(uint16_t layer) const {
   return layer == 0 ? HnswLayer0MaxDegree(params_) : params_.m;
 }
 
-uint8_t HnswGraph::NodeLevel(uint32_t node) const {
-  return levels_[node];
-}
+uint8_t HnswGraph::NodeLevel(uint32_t node) const { return levels_[node]; }
 
 uint32_t HnswGraph::RowOrdinal(uint32_t node) const {
   return row_ordinals_[node];
@@ -222,9 +220,8 @@ bool HnswGraph::operator==(const HnswGraph& other) const {
         params_.ef_search_default == other.params_.ef_search_default &&
         params_.max_layers == other.params_.max_layers &&
         segment_id_ == other.segment_id_ &&
-        entry_point_ == other.entry_point_ &&
-        max_level_ == other.max_level_ && levels_ == other.levels_ &&
-        row_ordinals_ == other.row_ordinals_)) {
+        entry_point_ == other.entry_point_ && max_level_ == other.max_level_ &&
+        levels_ == other.levels_ && row_ordinals_ == other.row_ordinals_)) {
     return false;
   }
   // Compare lists, not storage: one graph may be compact and the other not.

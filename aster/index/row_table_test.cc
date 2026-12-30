@@ -70,16 +70,17 @@ TEST(RowTable, ViewsEncodedRowsAndRefusesDamage) {
   const auto source = RowTable::FromRows(SomeRows()).value();
   const std::string records(source->records());
   const std::string metadata(source->metadata_block());
-  const auto view = RowTable::FromEncoded(records, metadata, 4,
-                                          source->tag_index(), nullptr);
+  const auto view =
+      RowTable::FromEncoded(records, metadata, 4, source->tag_index(), nullptr);
   ASSERT_TRUE(view.ok());
   ExpectRows(*view.value(), SomeRows());
   EXPECT_EQ(view.value()->id(0).data(), records.data() + 2);
 
   for (size_t size = 0; size < records.size(); ++size) {
-    EXPECT_FALSE(RowTable::FromEncoded(std::string_view(records).substr(0, size),
-                                       metadata, 4, {}, nullptr)
-                     .ok());
+    EXPECT_FALSE(
+        RowTable::FromEncoded(std::string_view(records).substr(0, size),
+                              metadata, 4, {}, nullptr)
+            .ok());
   }
   EXPECT_FALSE(RowTable::FromEncoded(records, metadata, 3, {}, nullptr).ok());
   EXPECT_FALSE(

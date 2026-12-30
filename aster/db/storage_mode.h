@@ -16,9 +16,9 @@ namespace aster {
 //          to the configured object store so a peer can recover without a
 //          full resync. Block cache is retained across searches.
 //   COLD — prefer object-store-backed durability. Segment/index objects are
-//          mirrored to S3; HNSW upper layers are pinned locally (non-evictable).
-//          Each Search clears the S3 block cache to model a cold worker while
-//          pins survive (docs/indexing.md §10.3.1).
+//          mirrored to S3; HNSW upper layers are pinned locally
+//          (non-evictable). Each Search clears the S3 block cache to model a
+//          cold worker while pins survive (docs/indexing.md §10.3.1).
 enum class StorageMode : uint8_t {
   kHot = 0,
   kWarm = 1,

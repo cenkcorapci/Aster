@@ -126,8 +126,8 @@ TEST(Ivf, FileRoundTripAndDamage) {
   for (int i = 0; i < 3000; ++i) {
     std::string bad = file;
     const size_t word = rng() % (bad.size() / 4 - 1);
-    const uint32_t values[] = {0u, 1u, 0xFFFFFFFFu, 0x7FFFFFFFu, 65536u,
-                               static_cast<uint32_t>(rng())};
+    const uint32_t values[] = {
+        0u, 1u, 0xFFFFFFFFu, 0x7FFFFFFFu, 65536u, static_cast<uint32_t>(rng())};
     std::memcpy(&bad[word * 4], &values[rng() % 6], 4);
     const uint32_t crc = Crc32(bad.data(), bad.size() - 4);
     std::memcpy(&bad[bad.size() - 4], &crc, 4);

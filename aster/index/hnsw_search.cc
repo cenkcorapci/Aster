@@ -58,9 +58,8 @@ std::vector<ScoredNode> SearchGraph(const HnswGraph& graph,
     return out;
   }
   SearchScratch& scratch = ThreadScratch();
-  SearchLayers(
-      scorer, GraphLinks{graph},
-      graph.node_count(), graph.entry_point(), graph.max_level(), ef, scratch);
+  SearchLayers(scorer, GraphLinks{graph}, graph.node_count(),
+               graph.entry_point(), graph.max_level(), ef, scratch);
   out.reserve(std::min<size_t>(keep, scratch.pool.size()));
   for (size_t i = 0; i < scratch.pool.size() && i < keep; ++i) {
     out.push_back(scratch.pool[i]);
@@ -246,8 +245,8 @@ std::unique_ptr<VectorIndex> BuildOver(Metric metric, const HnswParams& params,
                                        std::vector<RowId> ids) {
   auto store = PackFloat32(vectors);
   if (store == nullptr) return nullptr;
-  auto built = HnswBuilder(metric, params, rng_seed)
-                   .Build(*store, std::move(ordinals));
+  auto built =
+      HnswBuilder(metric, params, rng_seed).Build(*store, std::move(ordinals));
   if (!built.ok()) return nullptr;
   RowTableBuilder rows;
   rows.Reserve(ids.size());
@@ -262,8 +261,7 @@ std::unique_ptr<VectorIndex> BuildOver(Metric metric, const HnswParams& params,
 }  // namespace
 
 std::unique_ptr<VectorIndex> LoadHnswIndexFromGraph(
-    Metric metric, HnswGraph graph,
-    std::shared_ptr<const RowTable> rows,
+    Metric metric, HnswGraph graph, std::shared_ptr<const RowTable> rows,
     std::shared_ptr<const CompactVectorStore> packed,
     std::shared_ptr<const std::vector<uint32_t>> live_slots) {
   if (rows == nullptr) return nullptr;

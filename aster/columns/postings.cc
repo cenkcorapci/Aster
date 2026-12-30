@@ -50,8 +50,11 @@ const std::array<float, 256>& Lengths() {
     std::array<float, 256> t{};
     for (size_t i = 0; i < t.size(); ++i) {
       // Beyond 40, 16 steps for each power of two.
-      t[i] = i <= 40 ? static_cast<float>(i)
-                     : std::round(40.0f * std::pow(2.0f, (static_cast<float>(i) - 40.0f) / 16.0f));
+      t[i] = i <= 40
+                 ? static_cast<float>(i)
+                 : std::round(
+                       40.0f *
+                       std::pow(2.0f, (static_cast<float>(i) - 40.0f) / 16.0f));
     }
     return t;
   }();
@@ -63,8 +66,8 @@ const std::array<float, 256>& Lengths() {
 uint8_t LengthCode(uint32_t length) {
   const auto& table = Lengths();
   // Nearest; ties go down.
-  const auto it = std::lower_bound(table.begin(), table.end(),
-                                   static_cast<float>(length));
+  const auto it =
+      std::lower_bound(table.begin(), table.end(), static_cast<float>(length));
   if (it == table.end()) return 255;
   if (it == table.begin()) return 0;
   const auto i = static_cast<uint8_t>(it - table.begin());
@@ -127,8 +130,8 @@ uint32_t PostingIndex::Locate(uint64_t key) const {
   // Hashes are spread evenly, so their place can be guessed: a few memory
   // pages instead of twenty.
   if (text_ && terms_ > 256) {
-    const auto guess = static_cast<uint32_t>(
-        static_cast<double>(key) / 18446744073709551616.0 * terms_);
+    const auto guess = static_cast<uint32_t>(static_cast<double>(key) /
+                                             18446744073709551616.0 * terms_);
     uint32_t step = 32;
     if (guess < terms_ && KeyAt(guess) <= key) {
       low = guess;
@@ -158,8 +161,10 @@ uint32_t PostingIndex::Locate(uint64_t key) const {
 }
 
 std::string_view PostingIndex::ListOf(uint32_t term) const {
-  const uint64_t begin = uint64_t{LoadLe<uint32_t>(offsets_ + 4 * size_t{term})} * 4;
-  const uint64_t end = uint64_t{LoadLe<uint32_t>(offsets_ + 4 * size_t{term} + 4)} * 4;
+  const uint64_t begin =
+      uint64_t{LoadLe<uint32_t>(offsets_ + 4 * size_t{term})} * 4;
+  const uint64_t end =
+      uint64_t{LoadLe<uint32_t>(offsets_ + 4 * size_t{term} + 4)} * 4;
   if (begin > end || end > lists_.size()) return {};
   return lists_.substr(begin, end - begin);
 }
@@ -280,7 +285,8 @@ class PostingIndex::Cursor {
     return true;
   }
 
-  // Position within the decoded block of the first row >= `row`; size() if none.
+  // Position within the decoded block of the first row >= `row`; size() if
+  // none.
   uint32_t Seek(uint32_t row) {
     while (at_ < size_ && rows_[at_] < row) ++at_;
     return at_;
@@ -458,7 +464,8 @@ std::vector<RowHit> PostingIndex::Search(const Request& request) const {
     }
     for (uint32_t w = 0; w < touched.size(); ++w) {
       for (uint64_t bits = touched[w]; bits != 0; bits &= bits - 1) {
-        const uint32_t slot = w * 64 + static_cast<uint32_t>(std::countr_zero(bits));
+        const uint32_t slot =
+            w * 64 + static_cast<uint32_t>(std::countr_zero(bits));
         const uint32_t row = first + slot;
         if (all && matched[slot] != needed) continue;
         float total = sums[slot];
@@ -466,7 +473,8 @@ std::vector<RowHit> PostingIndex::Search(const Request& request) const {
                                     ? heap.threshold()
                                     : -std::numeric_limits<float>::infinity();
         if (heap.full() && total + below[essential] <= threshold) continue;
-        if (request.hidden != nullptr && request.hidden->Contains(row)) continue;
+        if (request.hidden != nullptr && request.hidden->Contains(row))
+          continue;
         if (request.allowed != nullptr && !request.allowed->Contains(row)) {
           continue;
         }
@@ -656,9 +664,9 @@ void PostingBuilder::AddText(uint32_t row, const std::vector<TermCount>& terms,
   if (terms.empty()) return;
   writer_.AddRow(row, LengthCode(length));
   for (const TermCount& term : terms) {
-    postings_.push_back({term.term, row,
-                         static_cast<uint16_t>(
-                             std::min(term.count, kMaxTermCount))});
+    postings_.push_back(
+        {term.term, row,
+         static_cast<uint16_t>(std::min(term.count, kMaxTermCount))});
   }
 }
 

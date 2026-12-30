@@ -88,8 +88,7 @@ std::optional<HttpResponse> ParseChanges(const json::Object& body,
         IsolationLevelFromString(body.GetString("isolation").value_or(""));
     if (!changes->isolation) return JsonStatus(400, "unknown isolation");
   }
-  if (!ReadSetting(body, "ivf_probes", 1, kMaxIvfLists,
-                   &changes->ivf_probes)) {
+  if (!ReadSetting(body, "ivf_probes", 1, kMaxIvfLists, &changes->ivf_probes)) {
     return BadSetting("ivf_probes", 1, kMaxIvfLists);
   }
   constexpr int64_t kMaxTtl = static_cast<int64_t>(kMaxTtlSeconds);
@@ -111,8 +110,9 @@ std::optional<HttpResponse> ParseChanges(const json::Object& body,
     }
     *level = parsed.value();
   }
-  bool found = changes->ttl_seconds || changes->replication_factor || changes->write_consistency ||
-               changes->read_consistency || changes->max_vectors || changes->memory_budget_bytes ||
+  bool found = changes->ttl_seconds || changes->replication_factor ||
+               changes->write_consistency || changes->read_consistency ||
+               changes->max_vectors || changes->memory_budget_bytes ||
                changes->max_qps || changes->storage_quota_bytes ||
                changes->isolation || changes->ivf_probes;
 #if ASTER_ENABLE_HNSW
@@ -145,7 +145,8 @@ std::optional<HttpResponse> ParseVectorInfo(const json::Object& body,
   out->dimension = static_cast<uint32_t>(*dimension);
   if (body.Has("metric")) {
     const std::string name = body.GetString("metric").value_or("?");
-    const auto metric = Catalog::MetricFromString(name.empty() ? "cosine" : name);
+    const auto metric =
+        Catalog::MetricFromString(name.empty() ? "cosine" : name);
     if (!metric.ok()) return fail(metric.status().message());
     out->metric = metric.value();
   }
@@ -312,8 +313,8 @@ std::optional<HttpResponse> ParseNewCollection(const json::Object& body,
   if (body.Has("vectors")) {
     for (const char* key : {"dimension", "metric", "encoding", "index"}) {
       if (body.Has(key)) {
-        return JsonStatus(400, std::string(key) +
-                                   " belongs to each of the vectors");
+        return JsonStatus(400,
+                          std::string(key) + " belongs to each of the vectors");
       }
     }
     const auto vectors = body.GetObject("vectors");
@@ -397,14 +398,13 @@ std::optional<HttpResponse> ParseNewCollection(const json::Object& body,
 
 std::optional<HttpResponse> ParseUpdate(const json::Object& body,
                                         CollectionChanges* changes) {
-  for (const char* key :
-       {"dimension", "metric", "encoding", "index", "vectors", "columns",
-        "replication_factor", "write_consistency", "read_consistency",
-        "virtual_nodes",
-        "storage_mode", "hnsw_m", "hnsw_ef_construction", "ivf_lists"}) {
+  for (const char* key : {"dimension", "metric", "encoding", "index", "vectors",
+                          "columns", "replication_factor", "write_consistency",
+                          "read_consistency", "virtual_nodes", "storage_mode",
+                          "hnsw_m", "hnsw_ef_construction", "ivf_lists"}) {
     if (body.Has(key)) {
-      return JsonStatus(400, std::string(key) +
-                                 " is fixed when a collection is created");
+      return JsonStatus(
+          400, std::string(key) + " is fixed when a collection is created");
     }
   }
   bool any = false;
@@ -514,11 +514,10 @@ Status ParseSearch(const json::Object& body, SearchRequest* out) {
     *value = static_cast<uint32_t>(*got);
     return Status::Ok();
   };
-  for (const Status& st :
-       {whole("top_k", 1, kMaxTopK, &out->top_k),
-        whole("ef_search", 0, kMaxEfSearch, &out->ef_search),
-        whole("probes", 0, kMaxIvfLists, &out->probes),
-        whole("offset", 0, kMaxOffset, &out->offset)}) {
+  for (const Status& st : {whole("top_k", 1, kMaxTopK, &out->top_k),
+                           whole("ef_search", 0, kMaxEfSearch, &out->ef_search),
+                           whole("probes", 0, kMaxIvfLists, &out->probes),
+                           whole("offset", 0, kMaxOffset, &out->offset)}) {
     if (!st.ok()) return st;
   }
   if (body.Has("min_score")) {
@@ -624,7 +623,8 @@ Status ParseReturned(const json::Object& body, const ColumnSchema& schema,
                      std::vector<size_t>* out) {
   if (!body.Has("columns")) return Status::Ok();
   const auto names = body.GetStringArray("columns");
-  if (!names) return Status::InvalidArgument("columns must be names of columns");
+  if (!names)
+    return Status::InvalidArgument("columns must be names of columns");
   std::vector<bool> chosen(schema.columns().size(), false);
   for (const std::string& name : *names) {
     if (name == "*") {

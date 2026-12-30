@@ -76,15 +76,14 @@ TEST(VectorEncoding, SizeBudget200kDim512) {
   EXPECT_LT(bin_bytes, 15ull << 20);
 
   // vs float32: ≥4× and ≥28× respectively.
-  const uint64_t f32 =
-      PackedPayloadBytes(VectorEncoding::kFloat32, kDim, kN);
+  const uint64_t f32 = PackedPayloadBytes(VectorEncoding::kFloat32, kDim, kN);
   EXPECT_GE(f32 / int8_bytes, 3u);
   EXPECT_GE(f32 / bin_bytes, 28u);
 }
 
 TEST(Float16, RoundTripCommon) {
-  const float samples[] = {0.f, 1.f, -1.f, 0.5f, -0.5f, 65504.f, -65504.f,
-                           1e-4f, 3.14159f, -42.5f};
+  const float samples[] = {0.f,     1.f,      -1.f,  0.5f,     -0.5f,
+                           65504.f, -65504.f, 1e-4f, 3.14159f, -42.5f};
   for (float x : samples) {
     const uint16_t bits = Float32ToFloat16Bits(x);
     const float y = Float16BitsToFloat32(bits);
@@ -149,9 +148,9 @@ TEST(CompactVectorStore, Int8SqRoundTripAndSize) {
   for (size_t i = 0; i < kN; ++i) {
     auto got = store.value().Decode(i);
     ASSERT_TRUE(got.ok());
-    std::vector<float> src(data.begin() + static_cast<std::ptrdiff_t>(i * kDim),
-                           data.begin() +
-                               static_cast<std::ptrdiff_t>((i + 1) * kDim));
+    std::vector<float> src(
+        data.begin() + static_cast<std::ptrdiff_t>(i * kDim),
+        data.begin() + static_cast<std::ptrdiff_t>((i + 1) * kDim));
     total_rmse += Rmse(src, got.value());
   }
   EXPECT_LT(total_rmse / static_cast<double>(kN), 0.05);
@@ -175,12 +174,13 @@ TEST(VectorEncoding, PackedInt8L2MatchesDoubleReference) {
       std::memcpy(&scale, &bits, sizeof(scale));
       double expected = 0.0;
       for (uint32_t i = 0; i < dim; ++i) {
-        const double diff = static_cast<double>(query[i]) -
+        const double diff =
+            static_cast<double>(query[i]) -
             static_cast<double>(static_cast<int8_t>(bytes[4 + i])) * scale;
         expected += diff * diff;
       }
-      const float score = ScorePacked(Metric::kL2, VectorEncoding::kInt8Sq,
-                                      dim, query, bytes);
+      const float score =
+          ScorePacked(Metric::kL2, VectorEncoding::kInt8Sq, dim, query, bytes);
       EXPECT_FLOAT_EQ(score, static_cast<float>(-expected))
           << "dimension=" << dim << " seed=" << seed;
       const std::vector<double> prepared_query(query.begin(), query.end());
@@ -191,8 +191,9 @@ TEST(VectorEncoding, PackedInt8L2MatchesDoubleReference) {
           ScorePackedInt8L2(prepared_self, bytes),
           ScorePacked(Metric::kL2, VectorEncoding::kInt8Sq, dim, vector, bytes))
           << "near-match dimension=" << dim << " seed=" << seed;
-      EXPECT_EQ(ScorePackedInt8L2(prepared_query, bytes.first(bytes.size() - 1)),
-                0.0f);
+      EXPECT_EQ(
+          ScorePackedInt8L2(prepared_query, bytes.first(bytes.size() - 1)),
+          0.0f);
     }
   }
 }
@@ -233,8 +234,7 @@ TEST(CompactVectorStore, EncodeFromRowsSkipsTombstones) {
   rows[2].id = "c";
   rows[2].vector = {0.f, 1.f};
 
-  auto store =
-      CompactVectorStore::Encode(VectorEncoding::kFloat16, 2, rows);
+  auto store = CompactVectorStore::Encode(VectorEncoding::kFloat16, 2, rows);
   ASSERT_TRUE(store.ok());
   EXPECT_EQ(store.value().size(), 2u);
 
@@ -248,12 +248,12 @@ TEST(CompactVectorStore, EncodeFromRowsSkipsTombstones) {
 TEST(CompactVectorStore, FromPayloadRoundTrip) {
   constexpr uint32_t kDim = 16;
   auto src = MakeVector(kDim, 99);
-  auto store = CompactVectorStore::Encode(VectorEncoding::kInt8Sq, kDim,
-                                          src.data(), 1);
+  auto store =
+      CompactVectorStore::Encode(VectorEncoding::kInt8Sq, kDim, src.data(), 1);
   ASSERT_TRUE(store.ok());
 
-  auto again = CompactVectorStore::FromPayload(
-      VectorEncoding::kInt8Sq, kDim, 1, store.value().payload());
+  auto again = CompactVectorStore::FromPayload(VectorEncoding::kInt8Sq, kDim, 1,
+                                               store.value().payload());
   ASSERT_TRUE(again.ok());
   auto d0 = store.value().Decode(0);
   auto d1 = again.value().Decode(0);
@@ -336,7 +336,8 @@ TEST(VectorLayout, PacksPartsAndRemembersMissingOnes) {
   EXPECT_EQ(image->encoding(), VectorEncoding::kInt8Sq);
   EXPECT_NEAR(image->Decode(0).value()[4], 8.0f, 0.05f);
   const auto bits = CompactVectorStore::PartOf(whole, 2);
-  EXPECT_EQ(bits->Decode(1).value(), std::vector<float>(full.begin() + 8, full.end()));
+  EXPECT_EQ(bits->Decode(1).value(),
+            std::vector<float>(full.begin() + 8, full.end()));
   EXPECT_FALSE(CompactVectorStore::FromPayload(layout, 3, payload).ok());
 }
 

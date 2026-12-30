@@ -88,8 +88,8 @@ ParsedString ParseStringLiteral(std::string_view raw) {
         out.push_back('\r');
         break;
       default:
-        return ParsedString{false, {},
-                            std::string("unsupported escape: \\") + esc};
+        return ParsedString{
+            false, {}, std::string("unsupported escape: \\") + esc};
     }
   }
   return ParsedString{true, std::move(out), {}};
@@ -125,8 +125,8 @@ bool IsOpenArray(std::string_view line) {
 
 // An array of strings.
 Result<std::vector<std::string>> ParseStringArray(std::string_view text) {
-  const Status bad =
-      Status::InvalidArgument("expected an array of strings, like [\"a\", \"b\"]");
+  const Status bad = Status::InvalidArgument(
+      "expected an array of strings, like [\"a\", \"b\"]");
   if (text.size() < 2 || text.front() != '[' || text.back() != ']') return bad;
   text = text.substr(1, text.size() - 2);
   std::vector<std::string_view> parts;
@@ -148,14 +148,14 @@ Result<std::vector<std::string>> ParseStringArray(std::string_view text) {
 }
 
 Result<TomlConfig> ParseToml(std::string_view source_name,
-                            std::string_view toml_text) {
+                             std::string_view toml_text) {
   std::string cur_section;
 
   TomlConfig out;
 
   auto set_err = [&](int line, const std::string& msg) -> Result<TomlConfig> {
-    return Result<TomlConfig>(
-        Status::InvalidArgument(FormatError(std::string(source_name), line, msg)));
+    return Result<TomlConfig>(Status::InvalidArgument(
+        FormatError(std::string(source_name), line, msg)));
   };
 
   // Track duplicates for clearer errors.
@@ -227,8 +227,8 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
       if (cur_section != "server" && cur_section != "catalog" &&
           cur_section != "cluster") {
         return set_err(line_no,
-                        "unknown table '" + cur_section +
-                            "' (expected [server], [catalog] or [cluster])");
+                       "unknown table '" + cur_section +
+                           "' (expected [server], [catalog] or [cluster])");
       }
       continue;
     }
@@ -239,16 +239,15 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
     }
 
     if (cur_section.empty()) {
-      return set_err(line_no,
-                      "key/value pair must be inside a table header");
+      return set_err(line_no, "key/value pair must be inside a table header");
     }
 
     std::string key = Trim(std::string_view(trimmed).substr(0, eq));
     std::string val = Trim(std::string_view(trimmed).substr(eq + 1));
     if (key.empty()) return set_err(line_no, "missing key before '='");
 
-    auto parse_uint = [&](const std::string& v, const char* what)
-        -> Result<uint64_t> {
+    auto parse_uint = [&](const std::string& v,
+                          const char* what) -> Result<uint64_t> {
       uint64_t parsed = 0;
       const char* begin = v.data();
       const char* end = v.data() + v.size();
@@ -294,8 +293,7 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
         if (port_set) return set_err(line_no, "duplicate key: server.port");
         auto r = parse_uint(val, "server.port");
         if (!r.ok()) {
-          return set_err(line_no,
-                          "server.port: expected integer 0..65535");
+          return set_err(line_no, "server.port: expected integer 0..65535");
         }
         uint64_t p = r.value();
         if (p > 65535) {
@@ -329,11 +327,12 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
         if (!val.empty() && val.front() != '"') {
           if (!IsBareToken(val)) {
             return set_err(line_no,
-                            "catalog.wal_sync: expected string or bare token");
+                           "catalog.wal_sync: expected string or bare token");
           }
         }
         auto r = parse_sync_policy(val);
-        if (!r.ok()) return set_err(line_no, "catalog.wal_sync: " + r.status().message());
+        if (!r.ok())
+          return set_err(line_no, "catalog.wal_sync: " + r.status().message());
         out.catalog.wal_sync = r.value();
         wal_sync_set = true;
         continue;
@@ -341,9 +340,11 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
       if (key == "memtable_flush_bytes") {
         if (memtable_flush_bytes_set)
           return set_err(line_no,
-                          "duplicate key: catalog.memtable_flush_bytes");
+                         "duplicate key: catalog.memtable_flush_bytes");
         auto r = parse_uint(val, "memtable_flush_bytes");
-        if (!r.ok()) return set_err(line_no, "catalog.memtable_flush_bytes: expected integer > 0");
+        if (!r.ok())
+          return set_err(line_no,
+                         "catalog.memtable_flush_bytes: expected integer > 0");
         uint64_t v = r.value();
         if (v == 0) {
           return set_err(line_no, "catalog.memtable_flush_bytes must be > 0");
@@ -355,14 +356,16 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
       if (key == "compaction_tier_threshold") {
         if (compaction_tier_threshold_set)
           return set_err(line_no,
-                          "duplicate key: catalog.compaction_tier_threshold");
+                         "duplicate key: catalog.compaction_tier_threshold");
         auto r = parse_uint(val, "compaction_tier_threshold");
         if (!r.ok())
-          return set_err(line_no,
-                          "catalog.compaction_tier_threshold: expected integer > 0");
+          return set_err(
+              line_no,
+              "catalog.compaction_tier_threshold: expected integer > 0");
         uint64_t v = r.value();
         if (v == 0) {
-          return set_err(line_no, "catalog.compaction_tier_threshold must be > 0");
+          return set_err(line_no,
+                         "catalog.compaction_tier_threshold must be > 0");
         }
         out.catalog.compaction_tier_threshold = static_cast<size_t>(v);
         compaction_tier_threshold_set = true;
@@ -371,14 +374,16 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
       if (key == "max_segments_before_compact") {
         if (max_segments_before_compact_set)
           return set_err(line_no,
-                          "duplicate key: catalog.max_segments_before_compact");
+                         "duplicate key: catalog.max_segments_before_compact");
         auto r = parse_uint(val, "max_segments_before_compact");
         if (!r.ok())
-          return set_err(line_no,
-                          "catalog.max_segments_before_compact: expected integer > 0");
+          return set_err(
+              line_no,
+              "catalog.max_segments_before_compact: expected integer > 0");
         uint64_t v = r.value();
         if (v == 0) {
-          return set_err(line_no, "catalog.max_segments_before_compact must be > 0");
+          return set_err(line_no,
+                         "catalog.max_segments_before_compact must be > 0");
         }
         out.catalog.max_segments_before_compact = static_cast<size_t>(v);
         max_segments_before_compact_set = true;
@@ -390,7 +395,7 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
         auto r = parse_uint(val, "idle_compaction_ms");
         if (!r.ok())
           return set_err(line_no,
-                          "catalog.idle_compaction_ms: expected integer >= 0");
+                         "catalog.idle_compaction_ms: expected integer >= 0");
         out.catalog.idle_compaction_ms = r.value();
         idle_compaction_ms_set = true;
         continue;
@@ -430,7 +435,8 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
           return Status::InvalidArgument("expected integer 1.." +
                                          std::to_string(max));
         }
-        *to = static_cast<typename std::remove_pointer_t<decltype(to)>::value_type>(
+        *to = static_cast<
+            typename std::remove_pointer_t<decltype(to)>::value_type>(
             parsed.value());
         return Status::Ok();
       };
@@ -474,7 +480,7 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
 }  // namespace
 
 Result<TomlConfig> LoadTomlConfigText(std::string_view source_name,
-                                       std::string_view toml_text) {
+                                      std::string_view toml_text) {
   // current parser is intentionally strict: it only supports the knobs we
   // actually wire into server start paths.
   return ParseToml(source_name, toml_text);
@@ -483,7 +489,8 @@ Result<TomlConfig> LoadTomlConfigText(std::string_view source_name,
 Result<TomlConfig> LoadTomlConfigFile(const std::string& path) {
   std::ifstream in(path);
   if (!in.is_open()) {
-    return Result<TomlConfig>(Status::IoError("failed to open config: " + path));
+    return Result<TomlConfig>(
+        Status::IoError("failed to open config: " + path));
   }
   std::stringstream buffer;
   buffer << in.rdbuf();
@@ -494,4 +501,3 @@ Result<TomlConfig> LoadTomlConfigFile(const std::string& path) {
 
 }  // namespace cli
 }  // namespace aster
-

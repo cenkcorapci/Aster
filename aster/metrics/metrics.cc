@@ -53,9 +53,7 @@ void Gauge::Dec(int64_t delta) {
   value_.fetch_sub(delta, std::memory_order_relaxed);
 }
 
-int64_t Gauge::Value() const {
-  return value_.load(std::memory_order_relaxed);
-}
+int64_t Gauge::Value() const { return value_.load(std::memory_order_relaxed); }
 
 Histogram::Histogram(std::vector<double> buckets)
     : buckets_(std::move(buckets)), counts_(buckets_.size()) {
@@ -91,7 +89,8 @@ uint64_t Histogram::Count() const {
 }
 
 double Histogram::Sum() const {
-  return static_cast<double>(sum_millis_x1000_.load(std::memory_order_relaxed)) /
+  return static_cast<double>(
+             sum_millis_x1000_.load(std::memory_order_relaxed)) /
          1000.0;
 }
 
@@ -111,8 +110,7 @@ void MetricsRegistry::RegisterDefaults() {
 
   auto add_histogram = [this, &latency_buckets](const std::string& name,
                                                 const std::string& help) {
-    histograms_[name] =
-        std::make_unique<::aster::Histogram>(latency_buckets);
+    histograms_[name] = std::make_unique<::aster::Histogram>(latency_buckets);
     help_[name] = help;
   };
   auto add_gauge = [this](const std::string& name, const std::string& help) {
@@ -142,8 +140,10 @@ void MetricsRegistry::RegisterDefaults() {
   add_counter("searches_total", "searches");
   add_counter("gets_total", "point gets");
   add_counter("drain_total", "admin drain invocations");
-  add_gauge("cluster_nodes_up", "nodes of the cluster that answer, this one included");
-  add_counter("read_repairs_total", "rows that a read found missing on a replica");
+  add_gauge("cluster_nodes_up",
+            "nodes of the cluster that answer, this one included");
+  add_counter("read_repairs_total",
+              "rows that a read found missing on a replica");
   add_counter("repaired_rows_total", "rows exchanged while comparing replicas");
 }
 
@@ -258,8 +258,8 @@ std::string MetricsRegistry::RenderImpl(bool prometheus_names) const {
       out += name + "_bucket{le=\"" + FormatLe(buckets[i] * scale) + "\"} " +
              std::to_string(hist->BucketCount(i)) + "\n";
     }
-    out += name + "_bucket{le=\"+Inf\"} " +
-           std::to_string(hist->InfCount()) + "\n";
+    out += name + "_bucket{le=\"+Inf\"} " + std::to_string(hist->InfCount()) +
+           "\n";
     out += name + "_sum " + FormatDouble(hist->Sum() * scale) + "\n";
     out += name + "_count " + std::to_string(hist->Count()) + "\n";
   }

@@ -10,14 +10,14 @@
 #include "aster/server/catalog.h"
 
 // Smoke: a few tenants × mixed dim/row indexes via Catalog.
-// Full matrix soak is //aster/bench:multi-tenant-bench + make bench-multitenant.
+// Full matrix soak is //aster/bench:multi-tenant-bench + make
+// bench-multitenant.
 
 namespace aster {
 namespace {
 
 TEST(MultiTenantBenchSmoke, ThreeTenantsMixedIndexes) {
-  const std::string dir =
-      std::string(::testing::TempDir()) + "/aster_mt_smoke";
+  const std::string dir = std::string(::testing::TempDir()) + "/aster_mt_smoke";
   ::mkdir(dir.c_str(), 0755);
 
   Catalog::Options opt;

@@ -63,7 +63,7 @@ Result<std::shared_ptr<MappedFile>> MappedFile::Open(const std::string& path) {
     return Status::IoError(std::string("mmap open failed: ") +
                            std::strerror(errno));
   }
-  struct stat st {};
+  struct stat st{};
   if (::fstat(fd, &st) != 0) {
     const int err = errno;
     ::close(fd);
@@ -90,8 +90,7 @@ Result<std::shared_ptr<MappedFile>> MappedFile::Open(const std::string& path) {
 }
 
 std::span<const uint8_t> MappedFile::slice(size_t offset, size_t len) const {
-  if (data_ == nullptr || len == 0 || offset > size_ ||
-      offset + len > size_) {
+  if (data_ == nullptr || len == 0 || offset > size_ || offset + len > size_) {
     return {};
   }
   return {data_ + offset, len};

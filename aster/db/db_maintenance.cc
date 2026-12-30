@@ -126,15 +126,14 @@ Status Db::Impl::FlushStage(const std::shared_ptr<Stage>& stage) {
   Result<std::shared_ptr<const Segment>> made = Status::Internal();
   if (uniform) {
     const VectorLayout layout = schema_.LayoutFor(dimension);
-    made = MakeSegment(
-        id, std::move(rows).value(), layout,
-        [&](size_t row, std::string* out) -> Status {
-          const size_t begin = out->size();
-          out->resize(begin + layout.stride());
-          return layout.Encode(
-              memtable.vector(entries[row]),
-              reinterpret_cast<uint8_t*>(out->data()) + begin);
-        });
+    made = MakeSegment(id, std::move(rows).value(), layout,
+                       [&](size_t row, std::string* out) -> Status {
+                         const size_t begin = out->size();
+                         out->resize(begin + layout.stride());
+                         return layout.Encode(
+                             memtable.vector(entries[row]),
+                             reinterpret_cast<uint8_t*>(out->data()) + begin);
+                       });
   } else if (!durable() &&
              schema_.fields()[0].encoding == VectorEncoding::kFloat32) {
     // Vectors of several sizes stay on their rows.
@@ -176,11 +175,10 @@ Result<std::shared_ptr<const Segment>> Db::Impl::MakeSegment(
     SstableWriteOptions write_options;
     write_options.vector_encoding = schema_.fields()[0].encoding;
     write_options.sync = sync_files();
-    Status st = WriteSstable(
-        PathTo(name), id, schema_.metrics()[0], *rows,
-        {layout.dimension(), append_codes,
-         layout.named() ? layout : VectorLayout()},
-        write_options);
+    Status st = WriteSstable(PathTo(name), id, schema_.metrics()[0], *rows,
+                             {layout.dimension(), append_codes,
+                              layout.named() ? layout : VectorLayout()},
+                             write_options);
     if (st.ok()) st = MirrorObject(name);
     if (st.ok()) {
       rows.reset();
@@ -294,9 +292,9 @@ void Db::Impl::FlushLoop() {
       for (Status st = Status::Ok(); st.ok();) {
         if (!stopping) {
           std::lock_guard write_lock(write_mu_);
-          const auto age = std::chrono::steady_clock::now().time_since_epoch() -
-                           std::chrono::steady_clock::duration(
-                               active_->first_write.load());
+          const auto age =
+              std::chrono::steady_clock::now().time_since_epoch() -
+              std::chrono::steady_clock::duration(active_->first_write.load());
           if (active_->rows.approximate_bytes() >= memtable_limit() ||
               (paused && active_->rows.snapshot() >= kIdleFlushRows) ||
               (max_age.count() > 0 && age >= max_age)) {
@@ -332,11 +330,10 @@ Status Db::Impl::Compact() {
   const std::shared_ptr<const View> view = CurrentView();
   const std::vector<LiveSegment>& segments = view->segments;
   // A single segment is only worth rewriting to purge tombstones.
-  if (segments.empty() ||
-      (segments.size() == 1 &&
-       segments[0].segment->live_row_count() ==
-           segments[0].segment->row_count() &&
-       segments[0].segment->expired_count(Now()) == 0)) {
+  if (segments.empty() || (segments.size() == 1 &&
+                           segments[0].segment->live_row_count() ==
+                               segments[0].segment->row_count() &&
+                           segments[0].segment->expired_count(Now()) == 0)) {
     return Status::Ok();
   }
   std::vector<size_t> all(segments.size());
@@ -363,8 +360,9 @@ Status Db::Impl::RunCompactions() {
     const std::vector<size_t> inputs = PickCompaction(*view);
     if (inputs.empty()) break;
     if (auto st = CompactInputs(*view, inputs, cancel_builds_,
-                                 options_.hnsw_compaction_insert_into_largest);
-        !st.ok()) return st;
+                                options_.hnsw_compaction_insert_into_largest);
+        !st.ok())
+      return st;
   }
   return Status::Ok();
 }
@@ -403,9 +401,9 @@ std::vector<size_t> Db::Impl::PickCompaction(const View& view) const {
   if (eligible.size() < 2) return {};
 
   if (options_.compaction_tier_threshold > 0) {
-    auto pick = SelectSizeTieredCompaction(sizes,
-                                           options_.compaction_tier_threshold,
-                                           options_.compaction_bucket_ratio);
+    auto pick =
+        SelectSizeTieredCompaction(sizes, options_.compaction_tier_threshold,
+                                   options_.compaction_bucket_ratio);
     if (pick.has_value() && pick->input_indices.size() >= 2) {
       std::vector<size_t> inputs;
       for (size_t i : pick->input_indices) inputs.push_back(eligible[i]);
@@ -448,10 +446,9 @@ std::vector<size_t> Db::Impl::PickIdleMerge(const View& view) const {
 
 bool Db::Impl::expiry_pending() const {
   const auto view = CurrentView();
-  return std::any_of(view->segments.begin(), view->segments.end(),
-                     [](const LiveSegment& s) {
-                       return s.segment->rows().has_expiry();
-                     });
+  return std::any_of(
+      view->segments.begin(), view->segments.end(),
+      [](const LiveSegment& s) { return s.segment->rows().has_expiry(); });
 }
 
 bool Db::Impl::flushes_when_idle() const {
@@ -509,7 +506,8 @@ Status Db::Impl::CompactInputs(const View& view,
   std::vector<std::string> input_files;
   {
     std::lock_guard lock(background_mu_);
-    for (size_t i : inputs) compacting_.push_back(view.segments[i].segment->id());
+    for (size_t i : inputs)
+      compacting_.push_back(view.segments[i].segment->id());
   }
   struct Release {
     Impl* impl;
@@ -538,10 +536,9 @@ Status Db::Impl::CompactInputs(const View& view,
   std::vector<const ConcurrentMemtable*> memtables;
   for (const auto& stage : view.frozen) memtables.push_back(&stage->rows);
   memtables.push_back(&view.active->rows);
-  const Timestamp purge_before =
-      options_.purge_tombstones_before
-          ? options_.purge_tombstones_before()
-          : std::numeric_limits<Timestamp>::max();
+  const Timestamp purge_before = options_.purge_tombstones_before
+                                     ? options_.purge_tombstones_before()
+                                     : std::numeric_limits<Timestamp>::max();
   const SegmentMerge merge(
       std::move(segments), std::move(hidden),
       [&](std::string_view id, const RowStamp& stamp) {
@@ -596,9 +593,8 @@ Status Db::Impl::CompactInputs(const View& view,
           [&](size_t field, HnswBuilder& builder) {
             return merge.BuildGraph(
                 range, *output.segment, builder,
-                extend_graph
-                    ? options_.hnsw_compaction_staleness_debt_threshold
-                    : -1.0,
+                extend_graph ? options_.hnsw_compaction_staleness_debt_threshold
+                             : -1.0,
                 field);
           },
           cancel);
@@ -665,8 +661,7 @@ void Db::Impl::CompactLater() {
   RequestCompaction();
   const size_t trigger = std::max(options_.compaction_tier_threshold,
                                   options_.max_segments_before_compact);
-  if (trigger == 0 ||
-      segment_count() < 4 * std::max<size_t>(trigger, 4)) {
+  if (trigger == 0 || segment_count() < 4 * std::max<size_t>(trigger, 4)) {
     return;
   }
   const auto lock = LockCompaction();
@@ -759,9 +754,8 @@ Status Db::Impl::StoreIndex(
   // Not synced: an index lost in a power failure is simply built again.
   auto file = AtomicFile::Create(PathTo(name));
   if (!file.ok()) return file.status();
-  if (auto st = write([&](std::string_view piece) {
-        return file.value().Append(piece);
-      });
+  if (auto st = write(
+          [&](std::string_view piece) { return file.value().Append(piece); });
       !st.ok()) {
     return st;
   }
@@ -812,9 +806,9 @@ Result<std::unique_ptr<VectorIndex>> Db::Impl::MakeIndex(
     if (!lists.ok()) return lists.status();
     lists.value().set_segment_id(segment.id());
     if (durable()) {
-      if (auto st = StoreIndex(name, [&](const auto& sink) {
-            return lists.value().Write(sink);
-          });
+      if (auto st = StoreIndex(
+              name,
+              [&](const auto& sink) { return lists.value().Write(sink); });
           !st.ok()) {
         return st;
       }
@@ -828,9 +822,8 @@ Result<std::unique_ptr<VectorIndex>> Db::Impl::MakeIndex(
     if (!graph.ok()) return graph.status();
     graph.value().set_segment_id(segment.id());
     if (durable()) {
-      Status st = StoreIndex(name, [&](const auto& sink) {
-        return graph.value().Write(sink);
-      });
+      Status st = StoreIndex(
+          name, [&](const auto& sink) { return graph.value().Write(sink); });
       if (st.ok()) st = PinHnswUpperLayers(name);
       if (!st.ok()) return st;
     } else {
@@ -974,9 +967,9 @@ Status Db::Impl::BuildPendingIndexes() {
     if (target != nullptr) {
       ++attempts[target->id()];
       if (auto st = BuildIndex(target); !st.ok()) {
-        error = Status::IoError("index build failed for segment " +
-                                std::to_string(target->id()) + ": " +
-                                st.message());
+        error =
+            Status::IoError("index build failed for segment " +
+                            std::to_string(target->id()) + ": " + st.message());
       }
     } else if (building) {
       std::unique_lock lock(background_mu_);

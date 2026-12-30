@@ -89,7 +89,8 @@ class NeighborList {
   using iterator = const_iterator;
 
   NeighborList() = default;
-  NeighborList(const uint32_t* data, uint32_t size) : data_(data), size_(size) {}
+  NeighborList(const uint32_t* data, uint32_t size)
+      : data_(data), size_(size) {}
 
   const uint32_t* begin() const { return data_; }
   const uint32_t* end() const { return data_ + size_; }
@@ -180,7 +181,7 @@ class HnswGraph {
   // Replace the neighbor list at (node, layer). Neighbors must be valid node
   // indices; degree must not exceed M0 (layer 0) or M (layer > 0).
   Status SetNeighbors(uint32_t node, uint16_t layer,
-                       std::vector<uint32_t> neighbors);
+                      std::vector<uint32_t> neighbors);
 
   Status set_entry_point(uint32_t node);
 
@@ -236,8 +237,8 @@ class HnswGraph {
   bool compact_ = false;  // layer-0 records are packed without spare slots
   std::vector<uint8_t> levels_;
   std::vector<uint32_t> row_ordinals_;
-  std::vector<uint32_t> links_;        // layer-0 records, unless viewed
-  const uint32_t* view_ = nullptr;     // layer-0 records owned by keep_alive_
+  std::vector<uint32_t> links_;     // layer-0 records, unless viewed
+  const uint32_t* view_ = nullptr;  // layer-0 records owned by keep_alive_
   std::shared_ptr<const void> keep_alive_;
   std::vector<uint32_t> layer0_;       // node -> record offset in links_
   std::vector<uint32_t> upper_links_;  // records of layers >= 1, m + 1 apart

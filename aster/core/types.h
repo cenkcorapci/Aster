@@ -49,9 +49,9 @@ struct Row {
   // recommended encoding (see aster/core/cbor.h and docs/sstable-format.md).
   std::string metadata;
   std::set<std::string> tags;
-  Timestamp timestamp = 0;      // write time, LWW tiebreaker
+  Timestamp timestamp = 0;  // write time, LWW tiebreaker
   Version version = 0;
-  bool tombstone = false;       // deletion marker; purged at compaction
+  bool tombstone = false;  // deletion marker; purged at compaction
   // Values of the collection's columns, encoded as in aster/columns/column.h.
   std::string fields = {};
   // When the row stops existing, in microseconds since the epoch; 0 = never.
@@ -145,7 +145,8 @@ struct SearchRequest {
   std::vector<float> vector;
   uint32_t top_k = 10;
   // Per-query recall/latency knob.
-  // 0 means "collection/index default" (HNSW uses HnswParams::ef_search_default).
+  // 0 means "collection/index default" (HNSW uses
+  // HnswParams::ef_search_default).
   uint32_t ef_search = 0;
   std::set<std::string> tags;  // only rows that have all of them
   // By default the search among rows with `tags` is exact, and its time grows

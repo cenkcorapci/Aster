@@ -26,8 +26,8 @@ Db::Impl::Impl(Options options)
   unnamed.hnsw = options_.hnsw_params;
 #endif
   auto columns = ColumnSchema::Make(options_.columns);
-  auto schema = VectorSchema::Make(unnamed, options_.vectors,
-                                   !options_.columns.empty());
+  auto schema =
+      VectorSchema::Make(unnamed, options_.vectors, !options_.columns.empty());
   if (schema.ok()) {
     schema_ = std::move(schema).value();
   } else {
@@ -116,9 +116,7 @@ std::vector<Db::RowState> Db::States(std::span<const RowId> ids) const {
   return impl_->States(ids);
 }
 
-void Db::ForEachRow(const RowVisitor& visit) const {
-  impl_->ForEachRow(visit);
-}
+void Db::ForEachRow(const RowVisitor& visit) const { impl_->ForEachRow(visit); }
 
 Result<std::vector<SearchHit>> Db::TrySearch(
     const SearchRequest& request) const {

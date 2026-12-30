@@ -173,7 +173,6 @@ TEST_F(HandlerTest, DropMissingCollectionFails) {
   }
 }
 
-
 TEST_F(HandlerTest, ReplicationNeedsACluster) {
   CollectionConfig config;
   config.__set_name("many");

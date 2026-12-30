@@ -38,7 +38,8 @@ class ThreadPool {
   void ParallelFor(size_t n, size_t grain, Fn&& fn,
                    unsigned max_helpers = kNoLimit) {
     using F = std::remove_reference_t<Fn>;
-    Run(n, grain == 0 ? 1 : grain, max_helpers,
+    Run(
+        n, grain == 0 ? 1 : grain, max_helpers,
         [](void* ctx, size_t begin, size_t end) {
           (*static_cast<F*>(ctx))(begin, end);
         },

@@ -33,10 +33,10 @@ class S3Storage;
 //                           ivf_probes]*]]]]
 //                      The last two groups are only written for collections
 //                      that need them. Named vectors have the metric "named",
-//                      so that releases without them refuse the catalog; "ext:" before the
-//                      metric does the same for the other new settings.
-//                      Last come settings by name: \t+name=value (since 1.9;
-//                      releases before that refuse them).
+//                      so that releases without them refuse the catalog; "ext:"
+//                      before the metric does the same for the other new
+//                      settings. Last come settings by name: \t+name=value
+//                      (since 1.9; releases before that refuse them).
 //   <name>/          — Db durable directory (MANIFEST, WAL, seg_*.ast)
 //
 // Db instances are shared_ptr so search/get can run without holding mu_
@@ -94,8 +94,8 @@ class Catalog : public CollectionStore {
   Status CreateCollection(const CollectionInfo& info) override;
   // Applies the changes to the running collection and persists them. Returns
   // the new configuration.
-  Result<CollectionInfo> UpdateCollection(const std::string& name,
-                                          const CollectionChanges& changes) override;
+  Result<CollectionInfo> UpdateCollection(
+      const std::string& name, const CollectionChanges& changes) override;
   // Removes the collection from the catalog and deletes data_dir/<name>/.
   Status DropCollection(const std::string& name) override;
   std::vector<CollectionInfo> ListCollections() const override;

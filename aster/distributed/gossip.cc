@@ -41,8 +41,7 @@ PhiAccrualFailureDetector::PhiAccrualFailureDetector(PhiAccrualConfig config)
   }
 }
 
-void PhiAccrualFailureDetector::Report(const NodeId& endpoint,
-                                       int64_t now_ms) {
+void PhiAccrualFailureDetector::Report(const NodeId& endpoint, int64_t now_ms) {
   ArrivalWindow& w = windows_[endpoint];
   if (w.last_arrival_ms >= 0) {
     const int64_t interval = now_ms - w.last_arrival_ms;
@@ -56,8 +55,7 @@ void PhiAccrualFailureDetector::Report(const NodeId& endpoint,
   w.last_arrival_ms = now_ms;
 }
 
-double PhiAccrualFailureDetector::MeanIntervalMs(
-    const ArrivalWindow& w) const {
+double PhiAccrualFailureDetector::MeanIntervalMs(const ArrivalWindow& w) const {
   if (w.intervals_ms.empty()) {
     return static_cast<double>(config_.first_heartbeat_estimate_ms);
   }
@@ -81,8 +79,8 @@ double PhiAccrualFailureDetector::Phi(const NodeId& endpoint,
   const auto it = windows_.find(endpoint);
   if (it == windows_.end() || it->second.last_arrival_ms < 0) return 0.0;
 
-  int64_t silence =
-      now_ms - it->second.last_arrival_ms - config_.acceptable_heartbeat_pause_ms;
+  int64_t silence = now_ms - it->second.last_arrival_ms -
+                    config_.acceptable_heartbeat_pause_ms;
   if (silence < 0) silence = 0;
   return PhiWithMean(silence, MeanIntervalMs(it->second));
 }
@@ -226,9 +224,7 @@ void Gossiper::Tick() {
   }
 }
 
-bool Gossiper::Has(const NodeId& id) const {
-  return endpoints_.count(id) > 0;
-}
+bool Gossiper::Has(const NodeId& id) const { return endpoints_.count(id) > 0; }
 
 MemberStatus Gossiper::StatusOf(const NodeId& id) const {
   const auto it = endpoints_.find(id);

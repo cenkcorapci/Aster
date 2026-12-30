@@ -46,10 +46,9 @@ TEST(DistanceDispatch, ReportsBackendConsistentWithCpu) {
     EXPECT_EQ(active, DistanceBackend::kScalar);
   }
 
-  std::printf(
-      "ActiveDistanceBackend=%s (avx512=%d avx2=%d neon=%d)\n",
-      BackendName(active), CpuSupportsAvx512() ? 1 : 0,
-      CpuSupportsAvx2() ? 1 : 0, CpuSupportsNeon() ? 1 : 0);
+  std::printf("ActiveDistanceBackend=%s (avx512=%d avx2=%d neon=%d)\n",
+              BackendName(active), CpuSupportsAvx512() ? 1 : 0,
+              CpuSupportsAvx2() ? 1 : 0, CpuSupportsNeon() ? 1 : 0);
 
 #if defined(__aarch64__) || defined(__arm__)
   EXPECT_TRUE(CpuSupportsNeon());
@@ -85,8 +84,7 @@ TEST_P(DistanceSimdMatch, L2AndDotMatchScalar) {
     EXPECT_NEAR(dot, dot_ref, dot_tol) << "dim=" << dim << " trial=" << t;
 
     const float cos = CosineSimilarity(a, b);
-    const float denom =
-        std::sqrt(DotScalar(a, a)) * std::sqrt(DotScalar(b, b));
+    const float denom = std::sqrt(DotScalar(a, a)) * std::sqrt(DotScalar(b, b));
     const float cos_ref = (denom == 0.0f) ? 0.0f : DotScalar(a, b) / denom;
     const float cos_tol = kAbsTol + kRelTol * std::fabs(cos_ref);
     EXPECT_NEAR(cos, cos_ref, cos_tol) << "dim=" << dim << " trial=" << t;
@@ -112,13 +110,12 @@ TEST_P(DistanceSimdMatch, FourAtOnceGiveTheSameBits) {
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    Dims, DistanceSimdMatch,
-    ::testing::Values(
-        1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 128, 384, 1536),
-    [](const ::testing::TestParamInfo<size_t>& info) {
-      return "dim_" + std::to_string(info.param);
-    });
+INSTANTIATE_TEST_SUITE_P(Dims, DistanceSimdMatch,
+                         ::testing::Values(1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32,
+                                           33, 63, 64, 65, 128, 384, 1536),
+                         [](const ::testing::TestParamInfo<size_t>& info) {
+                           return "dim_" + std::to_string(info.param);
+                         });
 
 TEST(DistanceMicrobench, SimdFasterThanScalarWhenAvailable) {
   constexpr size_t kDim = 384;
@@ -146,9 +143,8 @@ TEST(DistanceMicrobench, SimdFasterThanScalarWhenAvailable) {
            static_cast<double>(kIters);
   };
 
-  const double scalar_l2_ns = time_fn([](const auto& x, const auto& y) {
-    return L2SquaredScalar(x, y);
-  });
+  const double scalar_l2_ns = time_fn(
+      [](const auto& x, const auto& y) { return L2SquaredScalar(x, y); });
   const double dispatch_l2_ns =
       time_fn([](const auto& x, const auto& y) { return L2Squared(x, y); });
   const double scalar_dot_ns =
@@ -161,10 +157,9 @@ TEST(DistanceMicrobench, SimdFasterThanScalarWhenAvailable) {
       "microbench dim=%zu iters=%d: L2 scalar=%.1fns dispatch=%.1fns "
       "(%.2fx); Dot scalar=%.1fns dispatch=%.1fns (%.2fx); backend=%s; "
       "sink=%g\n",
-      kDim, kIters, scalar_l2_ns, dispatch_l2_ns,
-      scalar_l2_ns / dispatch_l2_ns, scalar_dot_ns, dispatch_dot_ns,
-      scalar_dot_ns / dispatch_dot_ns, BackendName(backend),
-      static_cast<double>(sink));
+      kDim, kIters, scalar_l2_ns, dispatch_l2_ns, scalar_l2_ns / dispatch_l2_ns,
+      scalar_dot_ns, dispatch_dot_ns, scalar_dot_ns / dispatch_dot_ns,
+      BackendName(backend), static_cast<double>(sink));
 
   if (backend == DistanceBackend::kScalar) {
     GTEST_SKIP()

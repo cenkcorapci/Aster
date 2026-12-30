@@ -141,9 +141,7 @@ unsigned ThreadPool::helpers() const {
   return static_cast<unsigned>(impl_->threads.size());
 }
 
-unsigned ThreadPool::HardwareThreads() {
-  return UsableCpus();
-}
+unsigned ThreadPool::HardwareThreads() { return UsableCpus(); }
 
 namespace {
 
@@ -162,8 +160,8 @@ ThreadPool& ProcessPool(std::atomic<ThreadPool*>& slot,
     build_pool.store(nullptr);
   });
   (void)registered;
-  auto fresh = std::make_unique<ThreadPool>(ThreadPool::HardwareThreads() - 1,
-                                            priority);
+  auto fresh =
+      std::make_unique<ThreadPool>(ThreadPool::HardwareThreads() - 1, priority);
   ThreadPool* current = nullptr;
   if (slot.compare_exchange_strong(current, fresh.get(),
                                    std::memory_order_acq_rel)) {
@@ -185,8 +183,8 @@ ThreadPool& ThreadPool::ForBuilds() {
 void ThreadPool::EnterBackground() {
 #if defined(__linux__)
   // On Linux the nice value belongs to the thread, not the process.
-  (void)::setpriority(PRIO_PROCESS,
-                      static_cast<id_t>(::syscall(SYS_gettid)), 10);
+  (void)::setpriority(PRIO_PROCESS, static_cast<id_t>(::syscall(SYS_gettid)),
+                      10);
 #elif defined(__APPLE__)
   (void)::pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
 #endif

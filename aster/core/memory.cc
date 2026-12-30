@@ -37,9 +37,7 @@ namespace {
 
 constexpr size_t kAlign = 8;
 
-size_t AlignUp(size_t n) {
-  return (n + (kAlign - 1)) & ~(kAlign - 1);
-}
+size_t AlignUp(size_t n) { return (n + (kAlign - 1)) & ~(kAlign - 1); }
 
 }  // namespace
 
@@ -51,8 +49,7 @@ size_t EstimateRowBytes(const Row& row) {
   return bytes;
 }
 
-Arena::Arena(size_t block_size)
-    : block_size_(std::max(block_size, kAlign)) {}
+Arena::Arena(size_t block_size) : block_size_(std::max(block_size, kAlign)) {}
 
 Arena::~Arena() {
   for (Block& b : blocks_) std::free(b.data);
@@ -133,8 +130,8 @@ void Arena::Reset() {
 
 Slab::Slab(Arena* arena, size_t slot_size, size_t slots_per_chunk)
     : arena_(arena),
-      slot_size_(std::max(AlignUp(std::max(slot_size, sizeof(void*))),
-                          sizeof(void*))),
+      slot_size_(
+          std::max(AlignUp(std::max(slot_size, sizeof(void*))), sizeof(void*))),
       slots_per_chunk_(std::max<size_t>(slots_per_chunk, 1)) {}
 
 void Slab::Grow() {

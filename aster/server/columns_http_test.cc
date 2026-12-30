@@ -128,7 +128,8 @@ TEST_F(ColumnsHttp, ValuesComeBackAsTheyWere) {
               std::string::npos);
     const std::string found =
         Call("POST", "shop/search",
-             R"({"vector":[1,0],"top_k":1,"columns":["*"]})").body;
+             R"({"vector":[1,0],"top_k":1,"columns":["*"]})")
+            .body;
     EXPECT_NE(found.find(a), std::string::npos) << found;
     EXPECT_NE(Call("POST", "shop/search",
                    R"({"vector":[1,0],"top_k":1,"columns":["stock","price"]})")
@@ -163,13 +164,16 @@ TEST_F(ColumnsHttp, MatchesTextAndSparse) {
   for (int round = 0; round < 2; ++round) {
     EXPECT_EQ(Hits("shop", R"({"match":{"column":"title","text":"lamp the"}})"),
               "a,b");
-    EXPECT_EQ(Hits("shop",
-                   R"({"match":{"column":"title","text":"brass lamp","all":true}})"),
-              "b");
-    EXPECT_EQ(Hits("shop", R"({"match":{"column":"title","text":"the of"}})"), "");
     EXPECT_EQ(
         Hits("shop",
-             R"({"match":{"column":"splade","sparse":{"indices":[3],"values":[1]}}})"),
+             R"({"match":{"column":"title","text":"brass lamp","all":true}})"),
+        "b");
+    EXPECT_EQ(Hits("shop", R"({"match":{"column":"title","text":"the of"}})"),
+              "");
+    EXPECT_EQ(
+        Hits(
+            "shop",
+            R"({"match":{"column":"splade","sparse":{"indices":[3],"values":[1]}}})"),
         "c,a");
     // Both, with a vector near to d.
     const std::string body =
@@ -188,7 +192,8 @@ TEST_F(ColumnsHttp, CollectionsWithoutVectors) {
   Ok("PUT", "texts", R"({"columns":{"body":{"type":"text","search":true,
       "tokenizer":"prefix"}}})");
   Ok("PUT", "texts/docs/1", R"({"columns":{"body":"Aster stores vectors"}})");
-  Ok("PUT", "texts/docs/2", R"({"columns":{"body":"vectorised"},"tags":["t"]})");
+  Ok("PUT", "texts/docs/2",
+     R"({"columns":{"body":"vectorised"},"tags":["t"]})");
   Restart();
   EXPECT_EQ(Hits("texts", R"({"match":{"column":"body","text":"vector"}})"),
             "2,1");
@@ -210,8 +215,9 @@ TEST_F(ColumnsHttp, Refining) {
   };
   for (int round = 0; round < 2; ++round) {
     EXPECT_EQ(refine(R"({"where":{"price":{"lt":16}}})"), "a,c");
-    EXPECT_EQ(refine(R"({"where":{"price":{"gt":9.5,"lte":20},"brand":"acme"}})"),
-              "b");
+    EXPECT_EQ(
+        refine(R"({"where":{"price":{"gt":9.5,"lte":20},"brand":"acme"}})"),
+        "b");
     EXPECT_EQ(refine(R"({"where":[{"brand":"other"},{"stock":{"lt":0}}]})"),
               "a,c");
     EXPECT_EQ(refine(R"({"where":{"brand":["other","acme"]}})"), "a,b,c");
@@ -220,14 +226,16 @@ TEST_F(ColumnsHttp, Refining) {
     EXPECT_EQ(refine(R"({"where":{"attributes":null}})"), "b,c,d");
     EXPECT_EQ(refine(R"({"where":{"attributes":{"eq":null}}})"), "b,c,d");
     EXPECT_EQ(refine(R"({"where":{"splade":{"ne":null}}})"), "a,c");
-    EXPECT_NE(refine(R"({"where":{"attributes":{"ne":"x"}}})").find("cannot be compared"),
+    EXPECT_NE(refine(R"({"where":{"attributes":{"ne":"x"}}})")
+                  .find("cannot be compared"),
               std::string::npos);
     EXPECT_NE(refine(R"({"where":[]})").find("empty"), std::string::npos);
     EXPECT_EQ(refine(R"({"where":{"brand":{"ne":null}}})"), "a,b,c");
     EXPECT_EQ(refine(R"({"where":{"title":{"contains":"amp"}}})"), "a,b");
     EXPECT_EQ(refine(R"({"where":{"title":{"prefix":"Lamp"}}})"), "b");
-    EXPECT_EQ(refine(R"({"where":{"debt":{"gt":"123456789012345678901234567890"}}})"),
-              "a");
+    EXPECT_EQ(
+        refine(R"({"where":{"debt":{"gt":"123456789012345678901234567890"}}})"),
+        "a");
     EXPECT_EQ(refine(R"({"where":{"stock":9007199254740993}})"), "b");
     EXPECT_EQ(refine(R"({"sort":"price"})"), "a,c,b,d");
     EXPECT_EQ(refine(R"({"sort":"-price"})"), "b,c,a,d");
@@ -235,10 +243,12 @@ TEST_F(ColumnsHttp, Refining) {
     EXPECT_EQ(refine(R"({"sort":["brand","score"]})"), "a,b,c,d");
     EXPECT_EQ(refine(R"({"sort":"-price","candidates":2})"), "b,a");
     EXPECT_EQ(Hits("shop", R"({"vector":[1,0],"top_k":1,"offset":1,
-        "refine":{"sort":"price"}})"), "c");
+        "refine":{"sort":"price"}})"),
+              "c");
     // One of each brand.
     EXPECT_EQ(refine(R"({"group_by":"brand"})"), "a,c,d");
-    EXPECT_EQ(Groups("shop", R"({"vector":[1,0],"refine":{"group_by":"brand",
+    EXPECT_EQ(
+        Groups("shop", R"({"vector":[1,0],"refine":{"group_by":"brand",
         "group_size":2,"aggregate":{"n":"count","cheapest":{"min":"price"},
         "mean":{"avg":"price"},"all":{"sum":"debt"},"stock":{"sum":"stock"},
         "titles":{"count":"title"},"last":{"max":"title"}}}})"),
@@ -254,7 +264,7 @@ TEST_F(ColumnsHttp, Refining) {
         R"("last":null}}]})");
     EXPECT_EQ(Groups("shop", R"({"vector":[1,0],"top_k":1,"refine":{
         "where":{"price":{"lt":0}},"aggregate":{"n":"count"}}})"),
-        R"([{"hits":0,"count":0,"aggregates":{"n":0}}]})");
+              R"([{"hits":0,"count":0,"aggregates":{"n":0}}]})");
     // Only what was asked for comes back.
     EXPECT_EQ(Call("POST", "shop/search",
                    R"({"vector":[1,0],"top_k":1,"refine":{"sort":"price"}})")
@@ -269,16 +279,18 @@ TEST_F(ColumnsHttp, LooksFurtherWhenTooFewRemain) {
   std::string docs;
   for (int i = 0; i < 3000; ++i) {
     docs += (i > 0 ? "," : "") + std::string("{\"id\":\"") + std::to_string(i) +
-            "\",\"vector\":[" + std::to_string(i) + "],\"columns\":{\"n\":" +
-            std::to_string(i) + "}}";
+            "\",\"vector\":[" + std::to_string(i) +
+            "],\"columns\":{\"n\":" + std::to_string(i) + "}}";
   }
   Ok("POST", "many/docs", "{\"docs\":[" + docs + "]}");
   Ok("POST", "many/flush");
   EXPECT_EQ(Hits("many", R"({"vector":[0],"top_k":2,
-      "refine":{"where":{"n":{"gte":2500}}}})"), "2500,2501");
+      "refine":{"where":{"n":{"gte":2500}}}})"),
+            "2500,2501");
   // A number of candidates that is given counts.
   EXPECT_EQ(Hits("many", R"({"vector":[0],"top_k":2,
-      "refine":{"candidates":2400,"where":{"n":{"gte":2500}}}})"), "");
+      "refine":{"candidates":2400,"where":{"n":{"gte":2500}}}})"),
+            "");
 }
 
 TEST_F(ColumnsHttp, RefusesWhatMakesNoSense) {
@@ -328,12 +340,13 @@ TEST_F(ColumnsHttp, RefusesWhatMakesNoSense) {
       {R"({"splade":{"indices":[4294967296],"values":[1]}})", "indices"},
   };
   for (const auto& [columns, why] : docs) {
-    Refused("PUT", "shop/docs/x", R"({"vector":[1,2],"columns":)" + columns + "}",
-            why);
+    Refused("PUT", "shop/docs/x",
+            R"({"vector":[1,2],"columns":)" + columns + "}", why);
   }
   Refused("PUT", "shop/docs/x", R"({"vector":[1,2],"columns":7})", "columns");
   Refused("PUT", "shop/docs/x", R"({"vector":[1,2],"ttl_seconds":-1})", "ttl");
-  Refused("PUT", "shop/docs/x", R"({"columns":{"price":1}})", "vector required");
+  Refused("PUT", "shop/docs/x", R"({"columns":{"price":1}})",
+          "vector required");
 
   const std::vector<std::pair<std::string, std::string>> searches = {
       {R"({"match":{"text":"x"}})", "column"},
@@ -343,7 +356,8 @@ TEST_F(ColumnsHttp, RefusesWhatMakesNoSense) {
       {R"({"match":{"column":"brand","text":"x"}})", "not searchable"},
       {R"({"match":{"column":"splade","text":"x"}})", "sparse"},
       {R"({"match":{"column":"title","text":"x","weight":-1}})", "weight"},
-      {R"({"match":{"column":"title","text":")" + std::string(9000, 'x') + "\"}}",
+      {R"({"match":{"column":"title","text":")" + std::string(9000, 'x') +
+           "\"}}",
        "too long"},
       {R"({"vector":[1,0],"columns":["nope"]})", "unknown column"},
       {R"({"vector":[1,0],"columns":"title"})", "names"},
@@ -351,8 +365,10 @@ TEST_F(ColumnsHttp, RefusesWhatMakesNoSense) {
       {R"({"vector":[1,0],"refine":{"wear":{}}})", "unknown setting"},
       {R"({"vector":[1,0],"refine":{"where":{}}})", "where"},
       {R"({"vector":[1,0],"refine":{"where":[1]}})", "where"},
-      {R"({"vector":[1,0],"refine":{"where":{"price":{"like":1}}}})", "unknown"},
-      {R"({"vector":[1,0],"refine":{"where":{"price":{"prefix":1}}}})", "string"},
+      {R"({"vector":[1,0],"refine":{"where":{"price":{"like":1}}}})",
+       "unknown"},
+      {R"({"vector":[1,0],"refine":{"where":{"price":{"prefix":1}}}})",
+       "string"},
       {R"({"vector":[1,0],"refine":{"where":{"price":{"lt":null}}}})", "null"},
       {R"({"vector":[1,0],"refine":{"where":{"attributes":1}}})", "compared"},
       {R"({"vector":[1,0],"refine":{"sort":"splade"}})", "compared"},
@@ -400,9 +416,9 @@ TEST_F(ColumnsHttp, DocumentsExpire) {
 
 TEST_F(ColumnsHttp, ReplicationIsFixed) {
   Ok("PUT", "c", R"({"dimension":1})");
-  for (const char* key : {R"("replication_factor":1)",
-                          R"("write_consistency":"one")",
-                          R"("read_consistency":"one")", R"("columns":{})"}) {
+  for (const char* key :
+       {R"("replication_factor":1)", R"("write_consistency":"one")",
+        R"("read_consistency":"one")", R"("columns":{})"}) {
     Refused("PATCH", "c", std::string("{") + key + "}", "is fixed");
   }
 }
@@ -420,7 +436,8 @@ TEST_F(ColumnsHttp, QueriesCanBeStopped) {
     docs += (i > 0 ? "," : "") + std::string("{\"id\":\"") + std::to_string(i) +
             R"(","columns":{"body":"one two three four five six seven"}})";
   }
-  for (int i = 0; i < 1; ++i) Ok("POST", "slow/docs", "{\"docs\":[" + docs + "]}");
+  for (int i = 0; i < 1; ++i)
+    Ok("POST", "slow/docs", "{\"docs\":[" + docs + "]}");
   std::atomic<bool> done{false};
   std::atomic<int> stopped{0};
   std::vector<std::thread> threads;
@@ -460,14 +477,15 @@ TEST_F(ColumnsHttp, QueriesCanBeStopped) {
 }
 
 TEST_F(ColumnsHttp, VectorsOfAnotherSizeAreRefused) {
-  Ok("PUT", "c", R"({"dimension":3,"columns":{"t":{"type":"text","search":true}}})");
+  Ok("PUT", "c",
+     R"({"dimension":3,"columns":{"t":{"type":"text","search":true}}})");
   Ok("PUT", "c/docs/a", R"({"vector":[1,2,3],"columns":{"t":"lamp"}})");
   std::string longer = "0";
   for (int i = 0; i < 100000; ++i) longer += ",0";
   for (const std::string& vector : {std::string("1"), longer}) {
     for (const char* match : {"", R"(,"match":{"column":"t","text":"lamp"})"}) {
-      const HttpResponse r =
-          Call("POST", "c/search", "{\"vector\":[" + vector + "]" + match + "}");
+      const HttpResponse r = Call("POST", "c/search",
+                                  "{\"vector\":[" + vector + "]" + match + "}");
       EXPECT_EQ(r.status, 400) << r.body;
     }
   }
@@ -477,10 +495,10 @@ TEST_F(ColumnsHttp, SmallRequestsStaySmall) {
   Ok("PUT", "c", R"({"dimension":1,"columns":{"n":"int","raw":"json"}})");
   // Repeated names change nothing, repeated settings are refused.
   Ok("PUT", "c/docs/a", R"({"vector":[1],"columns":{"n":1}})");
-  EXPECT_NE(Call("POST", "c/search",
-                 R"({"vector":[1],"columns":["*","n","*","n"]})")
-                .body.find(R"("columns":{"n":1}})"),
-            std::string::npos);
+  EXPECT_NE(
+      Call("POST", "c/search", R"({"vector":[1],"columns":["*","n","*","n"]})")
+          .body.find(R"("columns":{"n":1}})"),
+      std::string::npos);
   Refused("POST", "c/search",
           R"({"vector":[1],"refine":{"sort":"n","sort":"n"}})", "given twice");
   // More than a search may read into memory.
@@ -489,11 +507,14 @@ TEST_F(ColumnsHttp, SmallRequestsStaySmall) {
   for (int i = 0; i < 1100; ++i) {
     Ok("PUT", "c/docs/" + std::to_string(i), large);
   }
-  Refused("POST", "c/search",
-          R"({"vector":[1],"top_k":1,"columns":["raw"],"refine":{"candidates":1100,"sort":"n"}})",
-          "fewer candidates");
-  EXPECT_EQ(Call("POST", "c/search",
-                 R"({"vector":[1],"top_k":1000,"columns":["n"]})").status, 200);
+  Refused(
+      "POST", "c/search",
+      R"({"vector":[1],"top_k":1,"columns":["raw"],"refine":{"candidates":1100,"sort":"n"}})",
+      "fewer candidates");
+  EXPECT_EQ(
+      Call("POST", "c/search", R"({"vector":[1],"top_k":1000,"columns":["n"]})")
+          .status,
+      200);
 }
 
 TEST_F(ColumnsHttp, VirtualNodesGiveTheSameAnswers) {
@@ -539,19 +560,18 @@ TEST_F(ColumnsHttp, VirtualNodesGiveTheSameAnswers) {
       const std::string id = std::to_string((rng() % 40) * 20 + i);
       docs += (i > 0 ? "," : "") + std::string("{\"id\":\"") + id +
               R"(","timestamp":)" + std::to_string(round + 1) +
-              R"(,"vectors":{"a":[)" + real() + "," + real() +
-              R"(],"b":[)" + real() + R"(]},"columns":{"n":)" +
-              number(50) + R"(,"g":"g)" + number(9) +
-              R"(","s":{"indices":[)" + number(5) + R"(],"values":[)" +
-              number(1000) + "]}}}";
+              R"(,"vectors":{"a":[)" + real() + "," + real() + R"(],"b":[)" +
+              real() + R"(]},"columns":{"n":)" + number(50) + R"(,"g":"g)" +
+              number(9) + R"(","s":{"indices":[)" + number(5) +
+              R"(],"values":[)" + number(1000) + "]}}}";
     }
     both("POST", "/docs", "{\"docs\":[" + docs + "]}");
-    both("DELETE", "/docs/" + number(800) + "?timestamp=" +
-                       std::to_string(round + 1));
+    both("DELETE",
+         "/docs/" + number(800) + "?timestamp=" + std::to_string(round + 1));
     both("GET", "/docs/" + number(800));
-    const std::string a =
-        R"("vectors":{"a":[)" + real() + "," + real() + "]}";
-    both("POST", "/search", "{" + a + R"(,"top_k":15,"offset":3,"columns":["*"]})");
+    const std::string a = R"("vectors":{"a":[)" + real() + "," + real() + "]}";
+    both("POST", "/search",
+         "{" + a + R"(,"top_k":15,"offset":3,"columns":["*"]})");
     both("POST", "/search", "{" + a + R"(,"top_k":5,"min_score":-20000})");
     // Weights of 16 bits make the same scores: compare without the order.
     std::multiset<std::string> matched[2];
@@ -559,14 +579,16 @@ TEST_F(ColumnsHttp, VirtualNodesGiveTheSameAnswers) {
       const std::string body =
           Call("POST", split != 0 ? "split/search" : "whole/search",
                R"({"top_k":1000,"match":{"column":"s",
-                   "sparse":{"indices":[1,2],"values":[1,2]}}})").body;
+                   "sparse":{"indices":[1,2],"values":[1,2]}}})")
+              .body;
       const auto hits = json::GetObjectArray(body, "hits");
       matched[split].insert(hits->begin(), hits->end());
     }
     ASSERT_EQ(matched[0], matched[1]);
     ASSERT_FALSE(matched[0].empty());
-    both("POST", "/search", "{" + a +
-         R"(,"top_k":4,"refine":{"candidates":60,"where":{"n":{"lt":30}},
+    both("POST", "/search",
+         "{" + a +
+             R"(,"top_k":4,"refine":{"candidates":60,"where":{"n":{"lt":30}},
              "group_by":"g","aggregate":{"sum":{"sum":"n"}}}})");
     // With every document as a candidate, fused scores are the same as well.
     both("POST", "/search", "{" + a.substr(0, a.size() - 1) + R"(,"b":[3]},
@@ -574,7 +596,8 @@ TEST_F(ColumnsHttp, VirtualNodesGiveTheSameAnswers) {
     if (round % 10 == 5) {
       if (round == 25) {
         EXPECT_GT(json::GetInt(Call("GET", "split/stats").body, "column_bytes")
-                      .value_or(0), 1000);
+                      .value_or(0),
+                  1000);
       }
       both("POST", "/compact");
       Ok("POST", "split/flush");
@@ -618,7 +641,8 @@ TEST_F(ColumnsHttp, VirtualNodesSurviveCrashes) {
       // Parts are nobody's business.
       if (name == "c") continue;
       EXPECT_EQ(Call("GET", name).status, 404);
-      EXPECT_EQ(Call("POST", name + "/search", R"({"vector":[1]})").status, 404);
+      EXPECT_EQ(Call("POST", name + "/search", R"({"vector":[1]})").status,
+                404);
       EXPECT_EQ(Call("PUT", name + "/docs/a", R"({"vector":[1]})").status, 404);
       EXPECT_EQ(Call("DELETE", name).status, 404);
     }
@@ -687,14 +711,18 @@ TEST_F(ColumnsHttp, PartsAgreeOnPagesAndBatches) {
   docs.pop_back();
   Ok("POST", "c/docs", "{\"docs\":[" + docs + "]}");
   // All score the same, and every page has others.
-  for (const char* what : {R"("vector":[1])", R"("match":{"column":"t","text":"lamp"})"}) {
+  for (const char* what :
+       {R"("vector":[1])", R"("match":{"column":"t","text":"lamp"})"}) {
     std::set<std::string> seen;
     for (int offset = 0; offset < 200; offset += 10) {
-      const auto r = Call("POST", "c/search", std::string("{") + what +
-                          ",\"top_k\":10,\"offset\":" + std::to_string(offset) + "}");
+      const auto r =
+          Call("POST", "c/search",
+               std::string("{") + what +
+                   ",\"top_k\":10,\"offset\":" + std::to_string(offset) + "}");
       const auto hits = json::GetObjectArray(r.body, "hits");
       ASSERT_TRUE(hits.has_value()) << r.body;
-      for (const std::string& hit : *hits) seen.insert(*json::GetString(hit, "id"));
+      for (const std::string& hit : *hits)
+        seen.insert(*json::GetString(hit, "id"));
     }
     EXPECT_EQ(seen.size(), 200u) << what;
   }
@@ -702,9 +730,8 @@ TEST_F(ColumnsHttp, PartsAgreeOnPagesAndBatches) {
 }
 
 TEST(JsonValid, TakesJsonOnly) {
-  for (const char* good :
-       {"1", "-0.5e+3", "\"\\u00e9\\n\"", "[]", "{}", " [1, {\"a\": [true]}] ",
-        "null", "[\"\\\"]\"]"}) {
+  for (const char* good : {"1", "-0.5e+3", "\"\\u00e9\\n\"", "[]", "{}",
+                           " [1, {\"a\": [true]}] ", "null", "[\"\\\"]\"]"}) {
     EXPECT_TRUE(json::IsValid(good)) << good;
   }
   for (const char* bad :

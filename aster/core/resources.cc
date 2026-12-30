@@ -95,8 +95,8 @@ std::atomic<Gate*> process_gate{nullptr};
 
 Gate& ProcessGate() {
   if (Gate* gate = process_gate.load(std::memory_order_acquire)) return *gate;
-  static const int registered = ::pthread_atfork(
-      nullptr, nullptr, [] { process_gate.store(nullptr); });
+  static const int registered =
+      ::pthread_atfork(nullptr, nullptr, [] { process_gate.store(nullptr); });
   (void)registered;
   auto* fresh = new Gate;
   Gate* current = nullptr;
@@ -116,8 +116,9 @@ unsigned UsableCpus() {
 #if defined(__linux__)
     auto quota = ParseCpuMax(ReadFile("/sys/fs/cgroup/cpu.max"));
     if (!quota) {
-      quota = ParseCpuMax(ReadFile("/sys/fs/cgroup/cpu/cpu.cfs_quota_us") + " " +
-                          ReadFile("/sys/fs/cgroup/cpu/cpu.cfs_period_us"));
+      quota =
+          ParseCpuMax(ReadFile("/sys/fs/cgroup/cpu/cpu.cfs_quota_us") + " " +
+                      ReadFile("/sys/fs/cgroup/cpu/cpu.cfs_period_us"));
     }
     if (quota) n = std::min(n, *quota);
 #endif

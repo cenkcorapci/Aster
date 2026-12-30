@@ -54,8 +54,8 @@ uint32_t MaxDegreeForLayer(const HnswParams& p, uint16_t layer) {
 
 Result<HnswGraphLayout> HnswUpperLayerPin::ComputeLayout(
     std::string_view bytes) {
-  if (bytes.size() < static_cast<size_t>(HnswGraph::kHeaderBytes) +
-                         HnswGraph::kFooterBytes) {
+  if (bytes.size() <
+      static_cast<size_t>(HnswGraph::kHeaderBytes) + HnswGraph::kFooterBytes) {
     return Status::Corruption("hnsw pin: file too small");
   }
 
@@ -197,11 +197,9 @@ NeighborList HnswUpperLayerPin::Neighbors(uint32_t node, uint16_t layer) const {
 std::vector<HnswPinRange> HnswUpperLayerPin::PinRanges() const {
   std::vector<HnswPinRange> ranges;
   // Header + node table (entry point, levels, row ordinals).
-  ranges.push_back(
-      HnswPinRange{0, layout_.node_table_end});
+  ranges.push_back(HnswPinRange{0, layout_.node_table_end});
   if (layout_.upper_end > layout_.upper_begin) {
-    ranges.push_back(
-        HnswPinRange{layout_.upper_begin, layout_.upper_end});
+    ranges.push_back(HnswPinRange{layout_.upper_begin, layout_.upper_end});
   }
   return ranges;
 }

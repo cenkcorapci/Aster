@@ -1,5 +1,6 @@
-// Routes of the HTTP API. Handle() finds out which operation a request asks for;
-// there is one method for each. Reading and writing JSON is left to api_json.
+// Routes of the HTTP API. Handle() finds out which operation a request asks
+// for; there is one method for each. Reading and writing JSON is left to
+// api_json.
 
 #include "aster/server/http_api.h"
 
@@ -36,8 +37,10 @@ bool ConstantTimeEqual(const std::string& a, const std::string& b) {
   const size_t n = a.size() > b.size() ? a.size() : b.size();
   unsigned char diff = static_cast<unsigned char>(a.size() ^ b.size());
   for (size_t i = 0; i < n; ++i) {
-    const unsigned char ac = i < a.size() ? static_cast<unsigned char>(a[i]) : 0;
-    const unsigned char bc = i < b.size() ? static_cast<unsigned char>(b[i]) : 0;
+    const unsigned char ac =
+        i < a.size() ? static_cast<unsigned char>(a[i]) : 0;
+    const unsigned char bc =
+        i < b.size() ? static_cast<unsigned char>(b[i]) : 0;
     diff = static_cast<unsigned char>(diff | (ac ^ bc));
   }
   return diff == 0;
@@ -73,10 +76,12 @@ class Stopwatch {
 };
 
 // Searches for as many candidates as it takes to fill the result.
-Result<RefinedHits> FindAndRefine(
-    const CollectionStore& store, const std::string& collection,
-    SearchRequest search, const Refinement& refinement,
-    const CollectionShape* shape, std::optional<Consistency> consistency) {
+Result<RefinedHits> FindAndRefine(const CollectionStore& store,
+                                  const std::string& collection,
+                                  SearchRequest search,
+                                  const Refinement& refinement,
+                                  const CollectionShape* shape,
+                                  std::optional<Consistency> consistency) {
   RefinedHits out;
   if (!refinement.active()) {
     auto hits = store.Find(collection, search, consistency);
@@ -245,8 +250,7 @@ HttpResponse ApiHandler::Metrics() const {
   const auto u = catalog_->Usage();
   auto& reg = MetricsRegistry::Instance();
   reg.Gauge("collection_count").Set(static_cast<int64_t>(u.collections));
-  reg.Gauge("vectors_estimate")
-      .Set(static_cast<int64_t>(u.vectors_estimate));
+  reg.Gauge("vectors_estimate").Set(static_cast<int64_t>(u.vectors_estimate));
   reg.Gauge("segment_count").Set(static_cast<int64_t>(u.segments));
   reg.Gauge("memtable_rows").Set(static_cast<int64_t>(u.memtable_rows));
   reg.Gauge("compaction_backlog")
@@ -257,8 +261,7 @@ HttpResponse ApiHandler::Metrics() const {
   r.body = reg.RenderPrometheus();
   r.body += "# HELP aster_build_info Build information (value is always 1)\n";
   r.body += "# TYPE aster_build_info gauge\n";
-  r.body += "aster_build_info{version=\"" + json::Escape(version_) +
-            "\"} 1\n";
+  r.body += "aster_build_info{version=\"" + json::Escape(version_) + "\"} 1\n";
   return r;
 }
 
@@ -282,9 +285,9 @@ HttpResponse ApiHandler::Cluster() const {
   for (const NodeState& node : cluster->nodes) {
     if (out.back() == '}') out += ',';
     out += "{\"id\":\"" + json::Escape(node.id) + "\",\"address\":\"" +
-           json::Escape(node.address) + "\",\"up\":" +
-           (node.up ? "true" : "false") + ",\"ready\":" +
-           (node.ready ? "true" : "false");
+           json::Escape(node.address) +
+           "\",\"up\":" + (node.up ? "true" : "false") +
+           ",\"ready\":" + (node.ready ? "true" : "false");
     if (!node.error.empty()) {
       out += ",\"error\":\"" + json::Escape(node.error) + '"';
     }
@@ -328,8 +331,9 @@ HttpResponse ApiHandler::Queries(const HttpRequest& req,
   if (req.method == "DELETE") {
     const std::string id = parts.size() == 3 ? parts[2] : std::string();
     if (id.empty() && client.empty()) {
-      return JsonStatus(400, "tell which queries: /v1/queries/{id}, or "
-                             "/v1/queries?client=...");
+      return JsonStatus(400,
+                        "tell which queries: /v1/queries/{id}, or "
+                        "/v1/queries?client=...");
     }
     const size_t stopped = catalog_->StopQueries(id, client);
     if (!id.empty() && stopped == 0) {
@@ -387,8 +391,7 @@ HttpResponse ApiHandler::Statistics(const std::string& name) const {
   os << "{\"name\":\"" << json::Escape(name)
      << "\",\"dimension\":" << stats->dimension;
   if (stats->vectors.empty() && stats->dimension > 0) {
-    os << ",\"metric\":\"" << Catalog::MetricToString(stats->metric)
-       << "\"";
+    os << ",\"metric\":\"" << Catalog::MetricToString(stats->metric) << "\"";
   }
   os << ",\"vectors_estimate\":" << stats->vectors_estimate
      << ",\"segment_count\":" << stats->segments
@@ -412,8 +415,7 @@ HttpResponse ApiHandler::Flush(const HttpRequest& req,
   std::ostringstream os;
   os << "{\"status\":\"flushed\""
      << ",\"memtable_flush_seconds\":" << flush_stats.memtable_flush_seconds
-     << ",\"index_build_seconds\":" << flush_stats.index_build_seconds
-     << "}";
+     << ",\"index_build_seconds\":" << flush_stats.index_build_seconds << "}";
   return {200, "application/json", os.str()};
 }
 
@@ -535,9 +537,8 @@ HttpResponse ApiHandler::DeleteDocument(
   return {200, "application/json", "{\"status\":\"deleted\"}"};
 }
 
-HttpResponse ApiHandler::Search(
-    const HttpRequest& req, const std::string& name,
-    std::optional<Consistency> consistency) const {
+HttpResponse ApiHandler::Search(const HttpRequest& req, const std::string& name,
+                                std::optional<Consistency> consistency) const {
   SearchRequest search;
   const json::Object body(req.body);
   if (auto st = api::ParseSearch(body, &search); !st.ok()) {
@@ -554,8 +555,7 @@ HttpResponse ApiHandler::Search(
     if (body.Has("refine")) {
       const auto refine = body.GetObject("refine");
       if (!refine) return JsonStatus(400, "refine must be an object");
-      if (auto st = ParseRefinement(*refine, schema, &refinement);
-          !st.ok()) {
+      if (auto st = ParseRefinement(*refine, schema, &refinement); !st.ok()) {
         return FromStatus(st);
       }
     }
@@ -568,13 +568,13 @@ HttpResponse ApiHandler::Search(
       search.columns.push_back(schema.columns()[column].name);
     }
   }
-  const auto query = Begin(req, name, "search", /*can_stop=*/true,
-                           &search.query_id);
+  const auto query =
+      Begin(req, name, "search", /*can_stop=*/true, &search.query_id);
   search.client = req.client;
   search.cancel = query.cancel();
   const Stopwatch watch;
   auto found = FindAndRefine(*catalog_, name, search, refinement, shape.get(),
-                      consistency);
+                             consistency);
   watch.Report("read_latency_ms");
   watch.Report("hnsw_search_latency");
   if (!found.ok()) return FromStatus(found.status());

@@ -22,7 +22,7 @@
 namespace aster {
 namespace {
 
-constexpr uint32_t kMagic = 0x41535453u;       // ASTS
+constexpr uint32_t kMagic = 0x41535453u;        // ASTS
 constexpr uint32_t kFooterMagic = 0x41535446u;  // ASTF
 constexpr uint16_t kFormatVersion = 1;
 // Same layout, but the tag block may store rows as lists (§7.6).
@@ -35,14 +35,13 @@ constexpr uint16_t kNamedVectorsVersion = 3;
 constexpr uint16_t kColumnsVersion = 4;
 constexpr uint8_t kNamedVectorsEncoding = 255;
 constexpr size_t kHeaderBytes = 128;
-constexpr size_t kDirectoryBytes = 112;  // 7 * 16
+constexpr size_t kDirectoryBytes = 112;                           // 7 * 16
 constexpr size_t kPreludeBytes = kHeaderBytes + kDirectoryBytes;  // 240
 constexpr size_t kFooterBytes = 40;
 constexpr size_t kNumBlocks = 7;
 constexpr uint32_t kFlagHasTags = 1u << 1;
 constexpr uint64_t kMaxRowsPerSstable = 50'000'000ull;
 constexpr uint32_t kMaxDimension = 16384u;
-
 
 struct BlockDesc {
   uint64_t offset = 0;
@@ -78,12 +77,14 @@ uint16_t ReadU16(std::string_view b, size_t& off) {
 }
 uint32_t ReadU32(std::string_view b, size_t& off) {
   uint32_t v = 0;
-  for (int i = 0; i < 4; ++i) v |= static_cast<uint32_t>(ReadU8(b, off)) << (8 * i);
+  for (int i = 0; i < 4; ++i)
+    v |= static_cast<uint32_t>(ReadU8(b, off)) << (8 * i);
   return v;
 }
 uint64_t ReadU64(std::string_view b, size_t& off) {
   uint64_t v = 0;
-  for (int i = 0; i < 8; ++i) v |= static_cast<uint64_t>(ReadU8(b, off)) << (8 * i);
+  for (int i = 0; i < 8; ++i)
+    v |= static_cast<uint64_t>(ReadU8(b, off)) << (8 * i);
   return v;
 }
 [[maybe_unused]] float ReadF32(std::string_view b, size_t& off) {
@@ -108,8 +109,8 @@ Result<std::string> CompressBlockImage(const std::string& uncompressed,
       return Status(StatusCode::kInternal, "lz4 compressBound failed");
     }
     std::string out(static_cast<size_t>(bound), '\0');
-    const int n = LZ4_compress_default(uncompressed.data(), out.data(),
-                                       src_size, bound);
+    const int n =
+        LZ4_compress_default(uncompressed.data(), out.data(), src_size, bound);
     if (n <= 0) {
       return Status(StatusCode::kInternal, "lz4 compress failed");
     }
@@ -119,9 +120,8 @@ Result<std::string> CompressBlockImage(const std::string& uncompressed,
   if (codec == CompressionCodec::kZstd) {
     const size_t bound = ZSTD_compressBound(uncompressed.size());
     std::string out(bound, '\0');
-    const size_t n =
-        ZSTD_compress(out.data(), bound, uncompressed.data(),
-                      uncompressed.size(), /*level=*/1);
+    const size_t n = ZSTD_compress(out.data(), bound, uncompressed.data(),
+                                   uncompressed.size(), /*level=*/1);
     if (ZSTD_isError(n)) {
       return Status(StatusCode::kInternal,
                     std::string("zstd compress: ") + ZSTD_getErrorName(n));
@@ -133,13 +133,15 @@ Result<std::string> CompressBlockImage(const std::string& uncompressed,
 #endif
 }
 
-Result<std::string> DecompressBlockImage(const char* on_disk, size_t on_disk_len,
+Result<std::string> DecompressBlockImage(const char* on_disk,
+                                         size_t on_disk_len,
                                          CompressionCodec codec) {
   if (codec == CompressionCodec::kNone) {
     return std::string(on_disk, on_disk_len);
   }
 #if !ASTER_ENABLE_COMPRESSION
-  return Status::Corruption("compressed block requires ASTER_ENABLE_COMPRESSION");
+  return Status::Corruption(
+      "compressed block requires ASTER_ENABLE_COMPRESSION");
 #else
   if (codec == CompressionCodec::kLz4) {
     // Uncompressed image starts with u32 payload_len; total size = 4 + that.
@@ -170,15 +172,13 @@ Result<std::string> DecompressBlockImage(const char* on_disk, size_t on_disk_len
         ZSTD_getFrameContentSize(on_disk, on_disk_len);
     size_t cap = 0;
     if (frame_size != ZSTD_CONTENTSIZE_ERROR &&
-        frame_size != ZSTD_CONTENTSIZE_UNKNOWN &&
-        frame_size < (256ull << 20)) {
+        frame_size != ZSTD_CONTENTSIZE_UNKNOWN && frame_size < (256ull << 20)) {
       cap = static_cast<size_t>(frame_size);
     } else {
       cap = std::max(on_disk_len * 8, size_t{65536});
     }
     std::string out(cap, '\0');
-    const size_t n =
-        ZSTD_decompress(out.data(), cap, on_disk, on_disk_len);
+    const size_t n = ZSTD_decompress(out.data(), cap, on_disk, on_disk_len);
     if (ZSTD_isError(n)) {
       return Status::Corruption(std::string("zstd decompress: ") +
                                 ZSTD_getErrorName(n));
@@ -280,9 +280,9 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
   vectors.append_codes = [&](size_t row, std::string* out) -> Status {
     const size_t begin = out->size();
     out->resize(begin + stride);
-    auto encoded = EncodeVector(
-        options.vector_encoding, rows[row].vector,
-        {reinterpret_cast<uint8_t*>(out->data()) + begin, stride});
+    auto encoded =
+        EncodeVector(options.vector_encoding, rows[row].vector,
+                     {reinterpret_cast<uint8_t*>(out->data()) + begin, stride});
     return encoded.ok() ? Status::Ok() : encoded.status();
   };
   RowTableBuilder table;
@@ -349,9 +349,9 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
   const bool tag_lists = StoresTagLists(rows.tag_index());
   const std::string_view columns = rows.columns().payload();
   const uint16_t version = !columns.empty() ? kColumnsVersion
-                           : named     ? kNamedVectorsVersion
-                           : tag_lists ? kTagListVersion
-                                       : kFormatVersion;
+                           : named          ? kNamedVectorsVersion
+                           : tag_lists      ? kTagListVersion
+                                            : kFormatVersion;
   const size_t tag_bytes = rows.tag_index().PayloadBytes(tag_lists);
   if (tag_bytes > kMaxSstableFileBytes / 2) {
     return Status::InvalidArgument("tags exceed the sstable size limit");
@@ -407,7 +407,8 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
     return chunk.empty() ? Status::Ok() : sink(chunk);
   };
 
-  uint64_t vector_on_disk = has_vectors ? vector_prefix.size() + codes_bytes : 0;
+  uint64_t vector_on_disk =
+      has_vectors ? vector_prefix.size() + codes_bytes : 0;
   if (codec != CompressionCodec::kNone) {
     for (size_t i = 0; i < kNumBlocks; ++i) {
       if (i == 6) continue;  // compressed already, and read in place
@@ -445,8 +446,7 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
     }
     descs[i].offset = cursor;
     descs[i].on_disk_len = static_cast<uint32_t>(len);
-    descs[i].compression =
-        len == 0 || i == 6 ? 0 : static_cast<uint8_t>(codec);
+    descs[i].compression = len == 0 || i == 6 ? 0 : static_cast<uint8_t>(codec);
     cursor += len;
   }
   const uint64_t footer_offset = Align8(cursor);
@@ -513,7 +513,8 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
   AppendU32(footer, Crc32(prelude.data(), prelude.size()));
   AppendU32(footer, kFooterMagic);
   AppendU32(footer, version);
-  if (auto st = file.Append(std::string(footer_offset - written, '\0') + footer);
+  if (auto st =
+          file.Append(std::string(footer_offset - written, '\0') + footer);
       !st.ok()) {
     return st;
   }
@@ -575,8 +576,8 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
   if (row_count > kMaxRowsPerSstable || live_row_count > row_count) {
     return Status::Corruption("sstable row_count invalid");
   }
-  if (dimension > 0 && live_row_count >
-                           (std::numeric_limits<size_t>::max() / dimension)) {
+  if (dimension > 0 &&
+      live_row_count > (std::numeric_limits<size_t>::max() / dimension)) {
     return Status::Corruption("sstable vector block would overflow");
   }
 
@@ -650,8 +651,7 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
       }
       return img.substr(bo, plen);
     }
-    auto image =
-        DecompressBlockImage(on_disk, descs[bi].on_disk_len, codec);
+    auto image = DecompressBlockImage(on_disk, descs[bi].on_disk_len, codec);
     if (!image.ok()) return image.status();
     *owned = std::move(image.value());
     if (owned->size() < 4) {
@@ -716,8 +716,7 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
     if (packed_bytes != expect) {
       return Status::Corruption("sstable vector payload size mismatch");
     }
-    const auto* packed_ptr =
-        reinterpret_cast<const uint8_t*>(vp.data() + vo);
+    const auto* packed_ptr = reinterpret_cast<const uint8_t*>(vp.data() + vo);
     std::span<const uint8_t> packed_span(packed_ptr, packed_bytes);
 
     const bool can_view =
@@ -728,9 +727,8 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
       std::shared_ptr<void> keep = file;
       packed = CompactVectorStore::FromMappedPayload(
           layout, live_row_count, packed_span, std::move(keep));
-      const size_t vec_off =
-          static_cast<size_t>(reinterpret_cast<const char*>(packed_ptr) -
-                              data.data());
+      const size_t vec_off = static_cast<size_t>(
+          reinterpret_cast<const char*>(packed_ptr) - data.data());
       if (policy.vectors == Residency::kCached) {
         file->Prefault(vec_off, packed_bytes);
       } else {
@@ -770,10 +768,9 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
     file->AdviseRandom(static_cast<size_t>(columns.data() - data.data()),
                        columns.size());
   }
-  auto rows = RowTable::FromEncoded(records, metadata,
-                                    static_cast<uint32_t>(row_count),
-                                    std::move(tags), std::move(blocks),
-                                    columns);
+  auto rows =
+      RowTable::FromEncoded(records, metadata, static_cast<uint32_t>(row_count),
+                            std::move(tags), std::move(blocks), columns);
   if (!rows.ok()) return rows.status();
   reader->rows_ = std::move(rows).value();
   if (reader->rows_->live_size() != live_row_count) {
@@ -837,4 +834,3 @@ Result<SstableReader::SegmentPayload> SstableReader::ReleaseForSegment() {
 }
 
 }  // namespace aster
-

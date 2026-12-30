@@ -40,4 +40,3 @@ bool Run(std::string_view scale, bool print, double p50_threshold_ms,
 
 }  // namespace latency_bench
 }  // namespace aster
-

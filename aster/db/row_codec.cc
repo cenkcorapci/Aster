@@ -42,8 +42,8 @@ class Reader {
     if (data_.size() < sizeof(T)) return false;
     *v = 0;
     for (size_t i = 0; i < sizeof(T); ++i) {
-      *v = static_cast<T>(
-          *v | static_cast<T>(static_cast<uint8_t>(data_[i])) << (8 * i));
+      *v = static_cast<T>(*v | static_cast<T>(static_cast<uint8_t>(data_[i]))
+                                   << (8 * i));
     }
     data_.remove_prefix(sizeof(T));
     return true;
@@ -62,7 +62,8 @@ class Reader {
     if (!Int(&count) || count > data_.size() / sizeof(float)) return false;
     v->resize(count);
     if constexpr (std::endian::native == std::endian::little) {
-      if (count > 0) std::memcpy(v->data(), data_.data(), count * sizeof(float));
+      if (count > 0)
+        std::memcpy(v->data(), data_.data(), count * sizeof(float));
       data_.remove_prefix(count * sizeof(float));
     } else {
       for (float& f : *v) {
@@ -114,7 +115,8 @@ Result<Row> DecodeRow(std::string_view payload) {
     return Status::Corruption("wal row header truncated");
   }
   const bool extended = in.Skip(kExtended);
-  if (!in.Floats(&row.vector)) return Status::Corruption("wal vector truncated");
+  if (!in.Floats(&row.vector))
+    return Status::Corruption("wal vector truncated");
   if (!in.Bytes(&metadata)) return Status::Corruption("wal metadata truncated");
   if (!in.Int(&tags)) return Status::Corruption("wal tags count truncated");
   for (uint32_t i = 0; i < tags; ++i) {

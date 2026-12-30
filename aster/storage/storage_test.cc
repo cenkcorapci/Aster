@@ -29,8 +29,7 @@ namespace aster {
 namespace {
 
 Row MakeRow(const std::string& id, std::vector<float> vec, Timestamp ts,
-            bool tombstone = false,
-            std::set<std::string> tags = {}) {
+            bool tombstone = false, std::set<std::string> tags = {}) {
   Row row;
   row.id = id;
   row.vector = std::move(vec);
@@ -285,8 +284,7 @@ TEST(Segment, IndexBuildStateMachine) {
 
 TEST(Compaction, LwwMergeAndTombstonePurge) {
   auto old_seg = Segment::Build(
-      1, Metric::kL2,
-      {MakeRow("a", {1.0f}, 10), MakeRow("b", {2.0f}, 10)});
+      1, Metric::kL2, {MakeRow("a", {1.0f}, 10), MakeRow("b", {2.0f}, 10)});
   auto new_seg = Segment::Build(
       2, Metric::kL2,
       {MakeRow("a", {9.0f}, 20), MakeRow("b", {}, 20, /*tombstone=*/true)});
@@ -309,12 +307,11 @@ TEST(Compaction, LwwMergeAndTombstonePurge) {
 // counterexample. Purging a tombstone when an older live version lives
 // outside the input set resurrects the delete.
 TEST(Compaction, PartialCompactKeepsTombstoneToPreventResurrection) {
-  auto older_live = Segment::Build(
-      1, Metric::kL2, {MakeRow("k", {1.0f}, 10)});
-  auto tomb = Segment::Build(
-      2, Metric::kL2, {MakeRow("k", {}, 20, /*tombstone=*/true)});
-  auto unrelated = Segment::Build(
-      3, Metric::kL2, {MakeRow("other", {3.0f}, 15)});
+  auto older_live = Segment::Build(1, Metric::kL2, {MakeRow("k", {1.0f}, 10)});
+  auto tomb = Segment::Build(2, Metric::kL2,
+                             {MakeRow("k", {}, 20, /*tombstone=*/true)});
+  auto unrelated =
+      Segment::Build(3, Metric::kL2, {MakeRow("other", {3.0f}, 15)});
 
   // Size-tiered / partial merge of {tomb, unrelated} must retain k's tombstone.
   auto partial = CompactSegments(4, Metric::kL2, {tomb, unrelated},
@@ -323,13 +320,15 @@ TEST(Compaction, PartialCompactKeepsTombstoneToPreventResurrection) {
   EXPECT_TRUE(partial->Get("k")->tombstone);
   EXPECT_TRUE(partial->Get("other").has_value());
 
-  // Reconcile across older_live + partial: tombstone still wins (no resurrection).
+  // Reconcile across older_live + partial: tombstone still wins (no
+  // resurrection).
   auto visible = CompactSegments(5, Metric::kL2, {older_live, partial},
                                  /*drop_tombstones=*/false);
   ASSERT_TRUE(visible->Get("k").has_value());
   EXPECT_TRUE(visible->Get("k")->tombstone);
 
-  // Full-overlap over every segment that could hold k: tombstone may be dropped.
+  // Full-overlap over every segment that could hold k: tombstone may be
+  // dropped.
   auto full = CompactSegments(6, Metric::kL2, {older_live, partial},
                               /*drop_tombstones=*/true);
   EXPECT_FALSE(full->Get("k").has_value());
@@ -349,10 +348,9 @@ TEST(Compaction, RebuildsReadyHnswOverLiveRows) {
   auto s1 = Segment::Build(
       1, Metric::kL2,
       {MakeRow("a", {1.0f, 0.0f}, 10), MakeRow("b", {0.0f, 1.0f}, 10)});
-  auto s2 = Segment::Build(
-      2, Metric::kL2,
-      {MakeRow("b", {}, 20, /*tombstone=*/true),
-       MakeRow("c", {0.5f, 0.5f}, 20)});
+  auto s2 = Segment::Build(2, Metric::kL2,
+                           {MakeRow("b", {}, 20, /*tombstone=*/true),
+                            MakeRow("c", {0.5f, 0.5f}, 20)});
 
   // Inputs may already be READY with their own graphs; compact must not
   // merge those graphs — rebuild from the LWW live row set instead.
@@ -434,14 +432,12 @@ TEST(Sstable, WriteReadRoundTrip) {
   std::remove(path.c_str());
 }
 
-class SstableEncodingTest
-    : public ::testing::TestWithParam<VectorEncoding> {};
+class SstableEncodingTest : public ::testing::TestWithParam<VectorEncoding> {};
 
 TEST_P(SstableEncodingTest, WriteReadPreservesNeighbors) {
   const VectorEncoding enc = GetParam();
-  const std::string path =
-      ::testing::TempDir() + "/seg_enc_" +
-      std::to_string(static_cast<int>(enc)) + ".ast";
+  const std::string path = ::testing::TempDir() + "/seg_enc_" +
+                           std::to_string(static_cast<int>(enc)) + ".ast";
   std::remove(path.c_str());
 
   std::vector<Row> rows = {
@@ -470,11 +466,12 @@ TEST_P(SstableEncodingTest, WriteReadPreservesNeighbors) {
   std::remove(path.c_str());
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    AllEncodings, SstableEncodingTest,
-    ::testing::Values(VectorEncoding::kFloat32, VectorEncoding::kFloat16,
-                      VectorEncoding::kInt8Sq, VectorEncoding::kInt10,
-                      VectorEncoding::kBinaryRabitq));
+INSTANTIATE_TEST_SUITE_P(AllEncodings, SstableEncodingTest,
+                         ::testing::Values(VectorEncoding::kFloat32,
+                                           VectorEncoding::kFloat16,
+                                           VectorEncoding::kInt8Sq,
+                                           VectorEncoding::kInt10,
+                                           VectorEncoding::kBinaryRabitq));
 
 TEST(Segment, PackedInt8SavesMemoryAndSearches) {
   constexpr uint32_t kDim = 512;
@@ -487,8 +484,7 @@ TEST(Segment, PackedInt8SavesMemoryAndSearches) {
     // Zero-pad so ids stay lexicographically sorted (Segment contract).
     char id[32];
     std::snprintf(id, sizeof(id), "id%04zu", i);
-    rows->push_back(
-        MakeRow(id, std::move(v), static_cast<Timestamp>(i + 1)));
+    rows->push_back(MakeRow(id, std::move(v), static_cast<Timestamp>(i + 1)));
   }
   const uint64_t f32_bytes = kN * kDim * sizeof(float);
   auto built =
@@ -673,7 +669,8 @@ TEST(Sstable, EmptyAndUnsortedRejected) {
 
 TEST(Sstable, DimensionMismatchRejected) {
   const std::string path = ::testing::TempDir() + "/seg_bad_dim.ast";
-  std::vector<Row> bad = {MakeRow("a", {1.0f}, 1), MakeRow("b", {1.0f, 2.0f}, 2)};
+  std::vector<Row> bad = {MakeRow("a", {1.0f}, 1),
+                          MakeRow("b", {1.0f, 2.0f}, 2)};
   EXPECT_FALSE(WriteSstable(path, 1, Metric::kL2, bad).ok());
 }
 
@@ -694,8 +691,8 @@ TEST(Sstable, CustomSparseStride) {
   for (int i = 0; i < 40; ++i) {
     char id[32];
     std::snprintf(id, sizeof(id), "id-%03d", i);  // lexicographic == numeric
-    rows.push_back(MakeRow(id, {static_cast<float>(i)},
-                           static_cast<Timestamp>(i + 1)));
+    rows.push_back(
+        MakeRow(id, {static_cast<float>(i)}, static_cast<Timestamp>(i + 1)));
   }
   SstableWriteOptions opts;
   opts.sparse_stride = 5;
@@ -868,9 +865,12 @@ TEST(SizeTiered, BucketByExponentialSize) {
 
 TEST(SizeTiered, NoPickBelowThreshold) {
   std::vector<size_t> sizes = {1, 1, 1};
-  EXPECT_FALSE(SelectSizeTieredCompaction(sizes, /*tier_threshold=*/4).has_value());
-  EXPECT_FALSE(SelectSizeTieredCompaction(sizes, /*tier_threshold=*/0).has_value());
-  EXPECT_FALSE(SelectSizeTieredCompaction({1}, /*tier_threshold=*/4).has_value());
+  EXPECT_FALSE(
+      SelectSizeTieredCompaction(sizes, /*tier_threshold=*/4).has_value());
+  EXPECT_FALSE(
+      SelectSizeTieredCompaction(sizes, /*tier_threshold=*/0).has_value());
+  EXPECT_FALSE(
+      SelectSizeTieredCompaction({1}, /*tier_threshold=*/4).has_value());
 }
 
 TEST(SizeTiered, SelectsLowestOverflowingTier) {
@@ -923,10 +923,11 @@ TEST(Compaction, InsertIntoLargestWhenGhostFractionLow) {
   params.m = 8;
   params.ef_construction = 32;
   params.ef_search_default = 32;
-  auto merged = CompactSegments(99, Metric::kL2, {seg_big, seg_small},
-                                /*drop_tombstones=*/true, params, 42,
-                                /*enable_insert_into_largest=*/true,
-                                /*insert_largest_staleness_debt_threshold=*/0.5);
+  auto merged =
+      CompactSegments(99, Metric::kL2, {seg_big, seg_small},
+                      /*drop_tombstones=*/true, params, 42,
+                      /*enable_insert_into_largest=*/true,
+                      /*insert_largest_staleness_debt_threshold=*/0.5);
   EXPECT_EQ(merged->row_count(), 45u);
   EXPECT_TRUE(merged->search_uses_hnsw());
   const std::vector<float> query = {1.0f, 0.5f};
@@ -976,8 +977,7 @@ TEST(Segment, FastTagsUseTheGraphAndMissLittle) {
                                               {"rare"},
                                               {"right"},
                                               {"even", "none"}}) {
-        const auto exact =
-            segment->SearchRows(query, kTop, kEf, tags, &hidden);
+        const auto exact = segment->SearchRows(query, kTop, kEf, tags, &hidden);
         const auto fast = segment->SearchRows(query, kTop, kEf, tags, &hidden,
                                               0, /*fast_tags=*/true);
         ASSERT_EQ(fast.size(), exact.size());

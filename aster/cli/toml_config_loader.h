@@ -52,11 +52,10 @@ struct TomlConfig {
 
 // Parse TOML from an in-memory string (tests use this to avoid file IO).
 Result<TomlConfig> LoadTomlConfigText(std::string_view source_name,
-                                       std::string_view toml_text);
+                                      std::string_view toml_text);
 
 // Parse TOML from a file path.
 Result<TomlConfig> LoadTomlConfigFile(const std::string& path);
 
 }  // namespace cli
 }  // namespace aster
-

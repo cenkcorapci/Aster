@@ -136,8 +136,8 @@ struct Int8Scorer {
   float inverse_query_norm;
   float residual;  // |e|, rounded up
   float rounding;  // relative float32 error of either score, generously
-  // int10: how far a stored vector is from its int8 codes at most, as a multiple
-  // of its scale. Otherwise 0.
+  // int10: how far a stored vector is from its int8 codes at most, as a
+  // multiple of its scale. Otherwise 0.
   float beyond_codes;
 
   float operator()(uint32_t slot) const {
@@ -161,13 +161,13 @@ struct Int8Scorer {
         *slack = 2.0f * residual * std::sqrt(norm2) +
                  rounding * (query_norm2 + norm2);
         if (off > 0.0f) {
-          *slack += off * (2.0f * (std::sqrt(query_norm2) + std::sqrt(norm2)) +
-                           off);
+          *slack +=
+              off * (2.0f * (std::sqrt(query_norm2) + std::sqrt(norm2)) + off);
         }
         break;
       case Metric::kDot:
-        *slack = (residual + rounding * std::sqrt(query_norm2)) *
-                 std::sqrt(norm2);
+        *slack =
+            (residual + rounding * std::sqrt(query_norm2)) * std::sqrt(norm2);
         if (off > 0.0f) *slack += off * std::sqrt(query_norm2);
         break;
       case Metric::kCosine:
@@ -378,35 +378,32 @@ class PackedQuery {
     switch (store_->encoding()) {
       case VectorEncoding::kFloat32:
         if (!direct_float32_) break;
-        return fn(Float32Scorer{
-            KernelFor(metric_), KernelFor4(metric_), query_.data(),
-            store_->data(),
-            store_->stride(), store_->dimension(),
-            IsDistance(metric_) ? -1.0f : 1.0f, inverse_});
+        return fn(Float32Scorer{KernelFor(metric_), KernelFor4(metric_),
+                                query_.data(), store_->data(), store_->stride(),
+                                store_->dimension(),
+                                IsDistance(metric_) ? -1.0f : 1.0f, inverse_});
       case VectorEncoding::kFloat16:
-        return fn(Float16Scorer{query_.data(), store_->data(),
-                                store_->stride(), store_->dimension(), metric_,
-                                inverse_});
+        return fn(Float16Scorer{query_.data(), store_->data(), store_->stride(),
+                                store_->dimension(), metric_, inverse_});
       case VectorEncoding::kInt10:
         if (!round_query_) return fn(ScorerForInt10());
         [[fallthrough]];
       case VectorEncoding::kInt8Sq:
         if (!round_query_) return fn(FloatScorerForInt8());
-        return fn(Int8Scorer{codes_.data(), store_->data(), store_->stride(),
-                             store_->dimension(), metric_, query_scale_,
-                             query_norm2_, inverse_query_norm_, residual_,
-                             1.2e-7f * static_cast<float>(
-                                           store_->dimension() + 8),
-                             beyond_codes_});
+        return fn(
+            Int8Scorer{codes_.data(), store_->data(), store_->stride(),
+                       store_->dimension(), metric_, query_scale_, query_norm2_,
+                       inverse_query_norm_, residual_,
+                       1.2e-7f * static_cast<float>(store_->dimension() + 8),
+                       beyond_codes_});
       case VectorEncoding::kBinaryRabitq:
-        return fn(BinaryScorer{table_.data(), store_->data(),
-                               store_->stride(), store_->code_bytes() - 4,
-                               static_cast<float>(store_->dimension()),
-                               metric_, query_norm2_, inverse_query_norm_});
+        return fn(BinaryScorer{table_.data(), store_->data(), store_->stride(),
+                               store_->code_bytes() - 4,
+                               static_cast<float>(store_->dimension()), metric_,
+                               query_norm2_, inverse_query_norm_});
       case VectorEncoding::kBits:
         return fn(BitScorer{bits_.data(), store_->data(), store_->stride(),
-                            store_->code_bytes(),
-                            metric_ == Metric::kJaccard});
+                            store_->code_bytes(), metric_ == Metric::kJaccard});
     }
     return fn(DecodeScorer{store_, original_.data(), metric_});
   }
@@ -476,8 +473,7 @@ class PackedPairs {
       }
     }
     void Prefetch(uint32_t b) const {
-      packed_internal::PrefetchBytes(rows + b * stride,
-                                     dim * sizeof(float));
+      packed_internal::PrefetchBytes(rows + b * stride, dim * sizeof(float));
     }
   };
 
@@ -533,14 +529,12 @@ class PackedPairs {
     const float* inverse;  // cosine
     uint64_t owner;        // unique per PackedPairs, unlike its address
     float operator()(uint32_t a, uint32_t b) const {
-      return packed_internal::Float16Scorer{Row(a), base, stride, dim, metric,
-                                            nullptr}(b) *
-             Weight(a, b);
+      return packed_internal::Float16Scorer{
+          Row(a), base, stride, dim, metric, nullptr}(b)*Weight(a, b);
     }
     // Scores of `a` with each of b[0..3].
     void Four(uint32_t a, const uint32_t* b, float* out) const {
-      packed_internal::Float16Scorer{Row(a), base, stride, dim, metric,
-                                     nullptr}
+      packed_internal::Float16Scorer{Row(a), base, stride, dim, metric, nullptr}
           .Four(b, out);
       for (size_t j = 0; j < 4; ++j) out[j] *= Weight(a, b[j]);
     }
@@ -566,10 +560,10 @@ class PackedPairs {
   template <typename Fn>
   decltype(auto) Visit(Fn&& fn) const {
     if (rows_ != nullptr) {
-      return fn(FloatPairs{
-          KernelFor(metric_), KernelFor4(metric_), rows_, row_stride_, dim_,
-          IsDistance(metric_) ? -1.0f : 1.0f,
-          metric_ == Metric::kCosine ? weight_.data() : nullptr});
+      return fn(
+          FloatPairs{KernelFor(metric_), KernelFor4(metric_), rows_,
+                     row_stride_, dim_, IsDistance(metric_) ? -1.0f : 1.0f,
+                     metric_ == Metric::kCosine ? weight_.data() : nullptr});
     }
     if (bits_) {
       return fn(BitPairs{base_, stride_, bytes_, metric_ == Metric::kJaccard});
@@ -582,9 +576,11 @@ class PackedPairs {
     }
     const float* norm2 = metric_ == Metric::kL2 ? norm2_.data() : nullptr;
     if (binary_) {
-      return fn(CodePairs<true>{base_, stride_, bytes_, dim_, weight_.data(), norm2});
+      return fn(
+          CodePairs<true>{base_, stride_, bytes_, dim_, weight_.data(), norm2});
     }
-    return fn(CodePairs<false>{base_, stride_, bytes_, dim_, weight_.data(), norm2});
+    return fn(
+        CodePairs<false>{base_, stride_, bytes_, dim_, weight_.data(), norm2});
   }
 
  private:

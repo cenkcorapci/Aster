@@ -101,11 +101,16 @@ void SendResponse(int fd, int status, const std::string& content_type,
                       extra_headers = {}) {
   std::ostringstream out;
   out << "HTTP/1.1 " << status;
-  if (status == 200) out << " OK";
-  else if (status == 204) out << " No Content";
-  else if (status == 206) out << " Partial Content";
-  else if (status == 404) out << " Not Found";
-  else out << " Error";
+  if (status == 200)
+    out << " OK";
+  else if (status == 204)
+    out << " No Content";
+  else if (status == 206)
+    out << " Partial Content";
+  else if (status == 404)
+    out << " Not Found";
+  else
+    out << " Error";
   out << "\r\n"
       << "Content-Type: " << content_type << "\r\n"
       << "Content-Length: " << body.size() << "\r\n";
@@ -170,7 +175,7 @@ void WakeListenSocket(const std::string& host, uint16_t port) {
   if (dest.empty() || dest == "0.0.0.0") dest = "127.0.0.1";
   const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) return;
-  sockaddr_in addr {};
+  sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_port = htons(port);
   if (::inet_pton(AF_INET, dest.c_str(), &addr.sin_addr) == 1) {
@@ -206,7 +211,7 @@ Status FakeS3Server::Start() {
   int yes = 1;
   ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
-  sockaddr_in addr {};
+  sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_port = htons(options_.port);
   if (::inet_pton(AF_INET, options_.host.c_str(), &addr.sin_addr) != 1) {
@@ -225,7 +230,7 @@ Status FakeS3Server::Start() {
     listen_fd_ = -1;
     return Status::IoError("fake s3 listen failed");
   }
-  sockaddr_in bound {};
+  sockaddr_in bound{};
   socklen_t len = sizeof(bound);
   if (::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&bound), &len) ==
       0) {
@@ -367,7 +372,8 @@ void FakeS3Server::HandleClient(int fd) {
     const std::string prefix = QueryParam(query, "prefix");
     std::ostringstream xml;
     xml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
-        << "<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+        << "<ListBucketResult "
+           "xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
         << "<Name>" << XmlEscape(options_.bucket) << "</Name>"
         << "<Prefix>" << XmlEscape(prefix) << "</Prefix>"
         << "<IsTruncated>false</IsTruncated>";
@@ -535,13 +541,11 @@ void FakeS3Server::HandleClient(int fd) {
         ::close(fd);
         return;
       }
-      const std::string slice =
-          data.substr(start, end_inclusive - start + 1);
+      const std::string slice = data.substr(start, end_inclusive - start + 1);
       std::ostringstream cr;
       cr << "bytes " << start << "-" << end_inclusive << "/" << data.size();
       SendResponse(fd, 206, "application/octet-stream", slice,
-                   {{"Content-Range", cr.str()},
-                    {"Accept-Ranges", "bytes"}});
+                   {{"Content-Range", cr.str()}, {"Accept-Ranges", "bytes"}});
     } else {
       SendResponse(fd, 200, "application/octet-stream", data);
     }

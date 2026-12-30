@@ -36,8 +36,8 @@ uint64_t BytesPerVector(VectorEncoding enc, uint32_t dim);
 
 // How the vectors of one row are packed. Usually that is a single vector, whose
 // codes are stored as they are. Rows with named vectors have one part per
-// field: their float vectors are joined end to end, NaN standing for one the row
-// does not have, and their codes are preceded by a u32 mask of the parts
+// field: their float vectors are joined end to end, NaN standing for one the
+// row does not have, and their codes are preceded by a u32 mask of the parts
 // present. Codes of each part start 4-byte aligned; those of a missing one are
 // zero.
 class VectorLayout {

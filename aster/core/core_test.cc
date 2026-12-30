@@ -39,7 +39,8 @@ TEST(Status, FactoriesAndOk) {
   EXPECT_EQ(Status::NotFound("x").code(), StatusCode::kNotFound);
   EXPECT_EQ(Status::NotFound("x").message(), "x");
 
-  EXPECT_EQ(Status::InvalidArgument("bad").code(), StatusCode::kInvalidArgument);
+  EXPECT_EQ(Status::InvalidArgument("bad").code(),
+            StatusCode::kInvalidArgument);
   EXPECT_EQ(Status::IoError("io").code(), StatusCode::kIoError);
   EXPECT_EQ(Status::Corruption("crc").code(), StatusCode::kCorruption);
   EXPECT_EQ(Status::Unavailable("down").code(), StatusCode::kUnavailable);

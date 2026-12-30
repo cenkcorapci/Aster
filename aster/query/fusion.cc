@@ -45,9 +45,9 @@ std::vector<double> FuseScores(Fusion how,
       const float s = scores[i * n + f];
       if (std::isnan(s)) continue;
       // Equal scores share the best rank among them.
-      const auto better = std::lower_bound(sorted.begin(), sorted.end(), s,
-                                           std::greater<>()) -
-                          sorted.begin();
+      const auto better =
+          std::lower_bound(sorted.begin(), sorted.end(), s, std::greater<>()) -
+          sorted.begin();
       fused[i] += weight / (61.0 + static_cast<double>(better));
     }
   }

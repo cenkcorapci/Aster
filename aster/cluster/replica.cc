@@ -15,7 +15,9 @@ namespace {
 constexpr size_t kMaxFetchBytes = 4u << 20;
 
 Reply Refuse(Status status) { return {std::move(status), false, {}}; }
-Reply Malformed() { return Refuse(Status::InvalidArgument("malformed request")); }
+Reply Malformed() {
+  return Refuse(Status::InvalidArgument("malformed request"));
+}
 Reply Answered(Writer& out) { return {Status::Ok(), false, out.Take()}; }
 
 }  // namespace
@@ -130,9 +132,8 @@ RecordPtr ClusterCatalog::TakeRecord(Reader* in) const {
     return known;
   }
   auto record = DecodeRecord(in);
-  return record.ok()
-             ? std::make_shared<KnownRecord>(std::move(record).value())
-             : nullptr;
+  return record.ok() ? std::make_shared<KnownRecord>(std::move(record).value())
+                     : nullptr;
 }
 
 bool ClusterCatalog::Admit(const KnownRecord& record, Hold* hold,
@@ -140,8 +141,8 @@ bool ClusterCatalog::Admit(const KnownRecord& record, Hold* hold,
   {
     std::lock_guard lock(mu_);
     if (!joined_) {
-      *reply = Refuse(Status::Unavailable("node " + self_ +
-                                          " is joining the cluster"));
+      *reply = Refuse(
+          Status::Unavailable("node " + self_ + " is joining the cluster"));
       return false;
     }
   }

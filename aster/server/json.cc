@@ -103,10 +103,14 @@ bool ParseHex4(std::string_view s, size_t i, uint32_t* out) {
   for (size_t k = 0; k < 4; ++k) {
     const char c = s[i + k];
     v <<= 4;
-    if (c >= '0' && c <= '9') v |= static_cast<uint32_t>(c - '0');
-    else if (c >= 'a' && c <= 'f') v |= static_cast<uint32_t>(c - 'a' + 10);
-    else if (c >= 'A' && c <= 'F') v |= static_cast<uint32_t>(c - 'A' + 10);
-    else return false;
+    if (c >= '0' && c <= '9')
+      v |= static_cast<uint32_t>(c - '0');
+    else if (c >= 'a' && c <= 'f')
+      v |= static_cast<uint32_t>(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F')
+      v |= static_cast<uint32_t>(c - 'A' + 10);
+    else
+      return false;
   }
   *out = v;
   return true;
@@ -124,11 +128,21 @@ std::string ParseStringBody(std::string_view s, size_t* i) {
     const char e = s[*i + 1];
     *i += 2;
     switch (e) {
-      case 'n': out += '\n'; break;
-      case 'r': out += '\r'; break;
-      case 't': out += '\t'; break;
-      case 'b': out += '\b'; break;
-      case 'f': out += '\f'; break;
+      case 'n':
+        out += '\n';
+        break;
+      case 'r':
+        out += '\r';
+        break;
+      case 't':
+        out += '\t';
+        break;
+      case 'b':
+        out += '\b';
+        break;
+      case 'f':
+        out += '\f';
+        break;
       case 'u': {
         uint32_t cp = 0;
         if (!ParseHex4(s, *i, &cp)) {
@@ -148,7 +162,9 @@ std::string ParseStringBody(std::string_view s, size_t* i) {
         AppendUtf8(&out, cp);
         break;
       }
-      default: out += e; break;  // \" \\ \/ and unknown escapes
+      default:
+        out += e;
+        break;  // \" \\ \/ and unknown escapes
     }
   }
   return out;
@@ -550,7 +566,8 @@ class Validator {
     return true;
   }
   void Space() {
-    while (Peek() == ' ' || Peek() == '\t' || Peek() == '\n' || Peek() == '\r') {
+    while (Peek() == ' ' || Peek() == '\t' || Peek() == '\n' ||
+           Peek() == '\r') {
       ++i_;
     }
   }

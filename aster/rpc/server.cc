@@ -1,10 +1,10 @@
 #include "aster/rpc/server.h"
 
 #include <arpa/inet.h>
-#include <csignal>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <csignal>
 
 #include <cstring>
 #include <memory>
@@ -64,7 +64,7 @@ Status ThriftServer::Listen() {
   int yes = 1;
   ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
-  sockaddr_in addr {};
+  sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_port = htons(options_.port);
   if (::inet_pton(AF_INET, options_.host.c_str(), &addr.sin_addr) != 1) {
@@ -80,7 +80,7 @@ Status ThriftServer::Listen() {
     return Status::IoError("listen failed");
   }
 
-  sockaddr_in bound {};
+  sockaddr_in bound{};
   socklen_t len = sizeof(bound);
   if (::getsockname(fd, reinterpret_cast<sockaddr*>(&bound), &len) == 0) {
     bound_port_ = ntohs(bound.sin_port);
@@ -111,7 +111,7 @@ Status ThriftServer::Listen() {
       if (!options_.tls_ca_file.empty()) {
         // Client auth / verification trust store.
         tls_factory->loadTrustedCertificates(options_.tls_ca_file.c_str(),
-                                              nullptr);
+                                             nullptr);
       }
       // In insecure mode we do not require or verify client certificates.
       tls_factory->authenticate(!options_.tls_insecure);
@@ -125,11 +125,10 @@ Status ThriftServer::Listen() {
           "thrift listen: TLS is not available in static musl builds");
 #endif
     } else {
-      server_socket_ = std::make_shared<att::TServerSocket>(
-          fd, att::SocketType::INET);
+      server_socket_ =
+          std::make_shared<att::TServerSocket>(fd, att::SocketType::INET);
     }
-    auto transport_factory =
-        std::make_shared<att::TFramedTransportFactory>();
+    auto transport_factory = std::make_shared<att::TFramedTransportFactory>();
     auto protocol_factory = std::make_shared<atp::TBinaryProtocolFactory>();
     auto processor = std::make_shared<AsterProcessor>(handler_);
     // Joinable, so serve() returns only after every client thread has left the

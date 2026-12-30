@@ -181,15 +181,14 @@ TEST_P(DbStress, ReadersSeeEveryAcknowledgedWrite) {
 
 INSTANTIATE_TEST_SUITE_P(
     All, DbStress,
-    ::testing::Values(
-        StressConfig{"Memory", false, SyncPolicy::kNever,
-                     VectorEncoding::kFloat32},
-        StressConfig{"MemoryInt8", false, SyncPolicy::kNever,
-                     VectorEncoding::kInt8Sq},
-        StressConfig{"DurableEveryMs", true, SyncPolicy::kEveryMs,
-                     VectorEncoding::kFloat32},
-        StressConfig{"DurableNoSync", true, SyncPolicy::kNever,
-                     VectorEncoding::kInt8Sq}),
+    ::testing::Values(StressConfig{"Memory", false, SyncPolicy::kNever,
+                                   VectorEncoding::kFloat32},
+                      StressConfig{"MemoryInt8", false, SyncPolicy::kNever,
+                                   VectorEncoding::kInt8Sq},
+                      StressConfig{"DurableEveryMs", true, SyncPolicy::kEveryMs,
+                                   VectorEncoding::kFloat32},
+                      StressConfig{"DurableNoSync", true, SyncPolicy::kNever,
+                                   VectorEncoding::kInt8Sq}),
     [](const auto& info) { return info.param.name; });
 
 TEST(DbWrite, ConcurrentSyncedWritersLoseNothing) {
@@ -233,8 +232,8 @@ TEST(DbWrite, BatchIsAppliedAndSurvivesReopen) {
   ASSERT_NE(db, nullptr);
   std::vector<Row> rows;
   for (int i = 0; i < 1000; ++i) {
-    rows.push_back(TestRow("r" + std::to_string(i),
-                           {static_cast<float>(i), 0, 0, 0}, 5));
+    rows.push_back(
+        TestRow("r" + std::to_string(i), {static_cast<float>(i), 0, 0, 0}, 5));
   }
   Row tombstone;
   tombstone.id = "r7";
@@ -268,11 +267,10 @@ TEST(DbWrite, QuotaStopsABatchAtTheFirstRefusedRow) {
   Db::Options options = BaseOptions();
   options.resource_limits.max_vectors = 2;
   Db db(options);
-  const Status st = db.UpsertBatch({TestRow("a", {1, 0, 0, 0}, 1),
-                                    TestRow("b", {2, 0, 0, 0}, 1),
-                                    TestRow("a", {3, 0, 0, 0}, 2),
-                                    TestRow("c", {4, 0, 0, 0}, 1),
-                                    TestRow("d", {5, 0, 0, 0}, 1)});
+  const Status st = db.UpsertBatch(
+      {TestRow("a", {1, 0, 0, 0}, 1), TestRow("b", {2, 0, 0, 0}, 1),
+       TestRow("a", {3, 0, 0, 0}, 2), TestRow("c", {4, 0, 0, 0}, 1),
+       TestRow("d", {5, 0, 0, 0}, 1)});
   EXPECT_EQ(st.code(), StatusCode::kResourceExhausted);
   EXPECT_EQ(st.message(), "max vectors exceeded");
   EXPECT_EQ(db.Get("a")->vector[0], 3.0f);
@@ -390,8 +388,7 @@ TEST(DbWrite, WritesRecoverOnceFlushesWorkAgain) {
   ASSERT_NE(db, nullptr);
   int written = 0;
   const auto write = [&] {
-    return db->Upsert(
-        TestRow("r" + std::to_string(written), {1, 2, 3, 4}, 1));
+    return db->Upsert(TestRow("r" + std::to_string(written), {1, 2, 3, 4}, 1));
   };
   {
     FlushBlocker blocker(dir, 1, 3000);
@@ -479,10 +476,10 @@ TEST(DbSearch, FindsEnoughRowsWhenMostCandidatesWereReplaced) {
     Db db(options);
     constexpr int kRows = 1500;
     for (int i = 0; i < kRows; ++i) {
-      ASSERT_TRUE(db.Upsert(TestRow("r" + std::to_string(i),
-                                    {static_cast<float>(i) * 0.01f, 0, 0, 0},
-                                    1))
-                      .ok());
+      ASSERT_TRUE(
+          db.Upsert(TestRow("r" + std::to_string(i),
+                            {static_cast<float>(i) * 0.01f, 0, 0, 0}, 1))
+              .ok());
     }
     ASSERT_TRUE(db.Flush().ok());
     if (indexed) ASSERT_TRUE(db.BuildPendingIndexes().ok());
@@ -545,8 +542,7 @@ TEST(DbCompaction, LargeMergesAreSplitIntoSeveralSegments) {
       ASSERT_EQ(hits.size(), 1u);
       EXPECT_EQ(hits[0].id, "r" + std::to_string(i));
     }
-    for (const auto& file :
-         std::filesystem::directory_iterator(dir.path())) {
+    for (const auto& file : std::filesystem::directory_iterator(dir.path())) {
       if (file.path().extension() == ".ast") {
         EXPECT_LE(file.file_size(), options.max_segment_bytes * 5 / 4);
       }

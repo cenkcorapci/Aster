@@ -53,9 +53,8 @@ class Cursor {
 
 }  // namespace
 
-SegmentMerge::SegmentMerge(
-    Inputs inputs, std::vector<const RowMask*> hidden,
-    const DropTombstone& drop_tombstone, Timestamp now)
+SegmentMerge::SegmentMerge(Inputs inputs, std::vector<const RowMask*> hidden,
+                           const DropTombstone& drop_tombstone, Timestamp now)
     : inputs_(std::move(inputs)) {
   size_t total = 0;
   std::vector<Cursor> cursors;
@@ -175,7 +174,8 @@ std::string SegmentMerge::ColumnsOf(Range range,
   };
   if (std::none_of(inputs_.begin(), inputs_.end(), has_columns)) return {};
   std::vector<ColumnStore::Reader> readers;
-  for (const auto& input : inputs_) readers.emplace_back(input->rows().columns());
+  for (const auto& input : inputs_)
+    readers.emplace_back(input->rows().columns());
   ColumnStoreBuilder out(columns.columns());
   for (size_t i = range.begin; i < range.end; ++i) {
     if (IsTombstone(i)) {
@@ -206,10 +206,10 @@ std::string SegmentMerge::ColumnsOf(Range range,
         lists.push_back({index, &now[i]});
       }
     }
-    out.AddPostings(column,
-                    MergePostings(info.type != ColumnType::kSparse,
-                                  static_cast<uint32_t>(range.end - range.begin),
-                                  lists));
+    out.AddPostings(
+        column,
+        MergePostings(info.type != ColumnType::kSparse,
+                      static_cast<uint32_t>(range.end - range.begin), lists));
   }
   return std::move(out).Finish();
 }
@@ -236,8 +236,8 @@ Status SegmentMerge::AppendCodes(size_t row, const VectorLayout& layout,
 Result<std::shared_ptr<const CompactVectorStore>> SegmentMerge::Pack(
     Range range, VectorEncoding encoding) const {
   std::vector<uint8_t> payload;
-  payload.reserve(static_cast<size_t>(PackedPayloadBytes(
-      encoding, dimension_, range.end - range.begin)));
+  payload.reserve(static_cast<size_t>(
+      PackedPayloadBytes(encoding, dimension_, range.end - range.begin)));
   const VectorLayout layout(encoding, dimension_);
   std::string codes;
   uint64_t count = 0;

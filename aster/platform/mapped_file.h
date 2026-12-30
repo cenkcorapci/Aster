@@ -24,9 +24,7 @@ class MappedFile {
 
   size_t size() const { return size_; }
   const uint8_t* data() const { return data_; }
-  std::span<const uint8_t> bytes() const {
-    return {data_, size_};
-  }
+  std::span<const uint8_t> bytes() const { return {data_, size_}; }
   std::string_view view() const {
     return {reinterpret_cast<const char*>(data_), size_};
   }

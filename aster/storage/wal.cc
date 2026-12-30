@@ -17,7 +17,7 @@ namespace {
 
 constexpr uint32_t kRecordMagic = 0x41535452;  // "ASTR"
 constexpr size_t kRecordHeaderBytes = 12;
-constexpr uint32_t kMaxWalRecordBytes = 64u << 20;   // 64 MiB
+constexpr uint32_t kMaxWalRecordBytes = 64u << 20;  // 64 MiB
 
 uint64_t NowMs() {
   using namespace std::chrono;
@@ -201,11 +201,11 @@ Result<uint64_t> ReplayWal(const std::string& path,
     std::memcpy(&magic, buffer.data() + off, 4);
     std::memcpy(&crc, buffer.data() + off + 4, 4);
     std::memcpy(&length, buffer.data() + off + 8, 4);
-    if (magic != kRecordMagic) break;             // corrupt header
-    if (length > kMaxWalRecordBytes) break;       // hostile / corrupt
+    if (magic != kRecordMagic) break;               // corrupt header
+    if (length > kMaxWalRecordBytes) break;         // hostile / corrupt
     if (!fill(kRecordHeaderBytes + length)) break;  // torn record
     const char* payload = buffer.data() + off + kRecordHeaderBytes;
-    if (Crc32(payload, length) != crc) break;     // corrupt payload
+    if (Crc32(payload, length) != crc) break;  // corrupt payload
     st = fn(std::string_view(payload, length));
     if (!st.ok()) break;
     off += kRecordHeaderBytes + length;

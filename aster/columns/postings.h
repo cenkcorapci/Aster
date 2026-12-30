@@ -26,7 +26,7 @@ struct QueryTerm {
 struct Bm25 {
   float k1 = 1.2f;
   float b = 0.75f;
-  double rows = 0;          // that have the column
+  double rows = 0;            // that have the column
   double average_length = 1;  // of their texts, in words
 
   static float Idf(double rows, double rows_with_term);
@@ -85,9 +85,9 @@ class PostingIndex {
 
   // Calls `visit` with each posting of a term, by row. Weights are those of
   // float16, or counts.
-  void ForEach(uint32_t term,
-               const std::function<void(uint32_t row, uint16_t weight)>& visit)
-      const;
+  void ForEach(
+      uint32_t term,
+      const std::function<void(uint32_t row, uint16_t weight)>& visit) const;
   uint8_t length_code(uint32_t row) const {
     return static_cast<uint8_t>(lengths_[row]);
   }

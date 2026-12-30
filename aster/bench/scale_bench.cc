@@ -108,11 +108,10 @@ std::vector<SearchHit> ExactTopK(const GroundTruth& gt,
   for (const auto& [id, vec] : gt.vectors) {
     scored.emplace_back(static_cast<float>(Cosine(query, vec)), id);
   }
-  std::sort(scored.begin(), scored.end(),
-            [](const auto& a, const auto& b) {
-              if (a.first != b.first) return a.first > b.first;
-              return a.second < b.second;
-            });
+  std::sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) {
+    if (a.first != b.first) return a.first > b.first;
+    return a.second < b.second;
+  });
   if (scored.size() > k) scored.resize(k);
   std::vector<SearchHit> hits;
   for (const auto& [score, id] : scored) hits.push_back({id, score});
@@ -244,7 +243,7 @@ bool RestoreNodeFromObject(const Config& cfg, const NodeId& id,
                            const std::string& local_dir) {
   if (cfg.backend != "minio") return true;
   const std::string src = cfg.object_dir + "/nodes/" + id;
-  struct stat st {};
+  struct stat st{};
   if (::stat(src.c_str(), &st) != 0) return true;  // nothing to restore
   MkDir(local_dir);
   const std::string copy = "cp -a '" + src + "/.' '" + local_dir + "/'";
@@ -360,7 +359,8 @@ bool DrainAll(std::vector<NodeStore>& nodes, const Config& cfg) {
   for (auto& n : nodes) {
     if (!n.db) continue;
     if (!n.db->Flush().ok()) return false;
-    if (!MirrorNodeToObject(cfg, n.id, n.dir.empty() ? n.db->data_dir() : n.dir))
+    if (!MirrorNodeToObject(cfg, n.id,
+                            n.dir.empty() ? n.db->data_dir() : n.dir))
       return false;
   }
   return true;
@@ -390,9 +390,9 @@ int main(int argc, char** argv) {
   std::printf(
       "{\"phase\":\"start\",\"min\":%d,\"max\":%d,\"start\":%d,\"rf\":%u,"
       "\"backend\":\"%s\",\"rows\":%llu,\"events\":%d,\"dim\":%u}\n",
-      cfg.min_nodes, cfg.max_nodes, cfg.start_nodes, cfg.rf, cfg.backend.c_str(),
-      static_cast<unsigned long long>(cfg.initial_rows), cfg.scale_events,
-      cfg.dimension);
+      cfg.min_nodes, cfg.max_nodes, cfg.start_nodes, cfg.rf,
+      cfg.backend.c_str(), static_cast<unsigned long long>(cfg.initial_rows),
+      cfg.scale_events, cfg.dimension);
   std::fflush(stdout);
 
   ::mkdir(cfg.data_dir.c_str(), 0755);
@@ -439,7 +439,8 @@ int main(int argc, char** argv) {
 
   size_t missing = 0;
   if (!VerifyNoLoss(nodes, ring, cfg.rf, gt, &missing)) {
-    std::fprintf(stderr, "data loss after initial load: missing=%zu\n", missing);
+    std::fprintf(stderr, "data loss after initial load: missing=%zu\n",
+                 missing);
     return 1;
   }
 
@@ -499,8 +500,9 @@ int main(int argc, char** argv) {
       for (const auto& [id, _] : gt.vectors) keys.push_back(id);
       auto plan = aster::PlanRemoveNode(ring, leaving, cfg.rf, keys);
       if (cfg.rf >= 2 && !plan.durable_without_source) {
-        std::fprintf(stderr,
-                     "refusing scale-down: RF survivors do not cover all keys\n");
+        std::fprintf(
+            stderr,
+            "refusing scale-down: RF survivors do not cover all keys\n");
         return 1;
       }
       // Drain leaving to local + object store, migrate, then drop.
@@ -532,9 +534,9 @@ int main(int argc, char** argv) {
     // Interleaved writes during elasticity.
     for (uint64_t w = 0; w < cfg.writes_per_event; ++w) {
       const RowId id =
-          "doc-" + std::to_string(cfg.initial_rows +
-                                  static_cast<uint64_t>(ev) * cfg.writes_per_event +
-                                  w);
+          "doc-" +
+          std::to_string(cfg.initial_rows +
+                         static_cast<uint64_t>(ev) * cfg.writes_per_event + w);
       if (!write_one(id)) {
         std::fprintf(stderr, "write failed during event %d\n", ev);
         return 1;
@@ -565,10 +567,11 @@ int main(int argc, char** argv) {
     }
     if (q_fail) {
       accuracy_fails += q_fail;
-      std::fprintf(stderr,
-                   "{\"phase\":\"ACCURACY_FAIL\",\"event\":%d,\"failed_queries\":%d,"
-                   "\"nodes\":%zu}\n",
-                   ev, q_fail, nodes.size());
+      std::fprintf(
+          stderr,
+          "{\"phase\":\"ACCURACY_FAIL\",\"event\":%d,\"failed_queries\":%d,"
+          "\"nodes\":%zu}\n",
+          ev, q_fail, nodes.size());
       return 1;
     }
 
@@ -624,18 +627,18 @@ int main(int argc, char** argv) {
   report += "\"keys\":" + std::to_string(gt.vectors.size()) + ",";
   report += "\"data_loss_events\":" + std::to_string(loss_events) + ",";
   report += "\"accuracy_fails\":" + std::to_string(accuracy_fails) + ",";
-  report += "\"search_avg_ms\":" +
-            std::to_string(search_ms.empty() ? 0.0
-                                             : search_sum / search_ms.size()) +
-            ",";
+  report +=
+      "\"search_avg_ms\":" +
+      std::to_string(search_ms.empty() ? 0.0 : search_sum / search_ms.size()) +
+      ",";
   report += "\"search_p50_ms\":" + std::to_string(pct(search_ms, 50)) + ",";
   report += "\"search_p95_ms\":" + std::to_string(pct(search_ms, 95)) + ",";
   report += "\"search_p99_ms\":" + std::to_string(pct(search_ms, 99)) + ",";
   report += "\"event_p50_ms\":" + std::to_string(pct(event_ms, 50)) + ",";
   report += "\"wall_ms\":" + std::to_string(wall_ms) + ",";
-  report += "\"ok\":" +
-            std::string(loss_events == 0 && accuracy_fails == 0 ? "true"
-                                                               : "false");
+  report +=
+      "\"ok\":" +
+      std::string(loss_events == 0 && accuracy_fails == 0 ? "true" : "false");
   report += "}\n";
 
   if (!cfg.out_json.empty()) {

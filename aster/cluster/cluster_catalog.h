@@ -163,7 +163,7 @@ class ClusterCatalog : public CollectionStore {
     std::set<std::string> pulled;            // copied from at this stage
     std::set<std::string> dirty;             // may lack writes
     std::map<std::string, uint64_t> synced;  // when the last sync began, ms
-    uint64_t late_tombstone = 0;  // when a delete last came late, ms
+    uint64_t late_tombstone = 0;             // when a delete last came late, ms
   };
   using EntryPtr = std::shared_ptr<Entry>;
 
@@ -367,7 +367,8 @@ class ClusterCatalog : public CollectionStore {
   mutable std::atomic<Timestamp> last_timestamp_{0};
   mutable std::atomic<uint64_t> max_round_{0};
   mutable QueryRegistry queries_;
-  mutable std::atomic<uint64_t> upserts_{0}, deletes_{0}, searches_{0}, gets_{0};
+  mutable std::atomic<uint64_t> upserts_{0}, deletes_{0}, searches_{0},
+      gets_{0};
 
   std::atomic<bool> stop_{false};
   mutable std::mutex wake_mu_;
@@ -406,8 +407,7 @@ struct RowVersion {
 };
 std::vector<Bucket> DigestOf(const Db& db, Timestamp purge_before);
 // The versions of rows in the given buckets.
-std::unordered_map<RowId, RowVersion> VersionsOf(const Db& db,
-                                               const std::vector<bool>& buckets,
-                                               Timestamp purge_before);
+std::unordered_map<RowId, RowVersion> VersionsOf(
+    const Db& db, const std::vector<bool>& buckets, Timestamp purge_before);
 
 }  // namespace aster::cluster

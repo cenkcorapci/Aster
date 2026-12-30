@@ -118,7 +118,7 @@ Result<std::vector<std::string>> PosixStorage::List(const std::string& prefix) {
 bool PosixStorage::Exists(const std::string& path) {
   if (!IsSafeRelativePath(path) || path.empty()) return false;
   const std::string full = root_ + "/" + path;
-  struct stat st {};
+  struct stat st{};
   return ::stat(full.c_str(), &st) == 0;
 }
 

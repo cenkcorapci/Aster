@@ -14,7 +14,8 @@ namespace cbor {
 
 // Structured CBOR value for Aster row metadata.
 // Covers the JSON-compatible subset used by typical metadata documents:
-// null, bool, int, float, UTF-8 string, byte string, array, and string-keyed map.
+// null, bool, int, float, UTF-8 string, byte string, array, and string-keyed
+// map.
 class Value {
  public:
   using Array = std::vector<Value>;
@@ -38,9 +39,7 @@ class Value {
   static Value Int(int64_t v) { return Value(v); }
   static Value Float(double v) { return Value(v); }
   static Value String(std::string v) { return Value(std::move(v)); }
-  static Value Bytes(std::string v) {
-    return Value(BytesTag{std::move(v)});
-  }
+  static Value Bytes(std::string v) { return Value(BytesTag{std::move(v)}); }
   static Value FromArray(Array v) { return Value(std::move(v)); }
   static Value FromMap(Map v) { return Value(std::move(v)); }
 

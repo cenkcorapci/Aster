@@ -19,19 +19,16 @@ TEST(LatencyBenchGateCi, P50Below5ms) {
   GTEST_SKIP() << "HNSW disabled under Tiny profile";
 #else
   constexpr double kDefaultThresholdMs = 5.0;
-  const double thr = EnvOrDefault("ASTER_LATENCY_P50_THRESHOLD_MS",
-                                  kDefaultThresholdMs);
+  const double thr =
+      EnvOrDefault("ASTER_LATENCY_P50_THRESHOLD_MS", kDefaultThresholdMs);
 
   aster::latency_bench::Result r;
   const bool ok = aster::latency_bench::Run(/*scale=*/"ci", /*print=*/true,
                                             /*p50_threshold_ms=*/thr,
-                                            /*out_json_path=*/"",
-                                            &r);
-  EXPECT_TRUE(ok) << "Expected p50_ms < " << thr << " but got "
-                    << r.p50_ms;
+                                            /*out_json_path=*/"", &r);
+  EXPECT_TRUE(ok) << "Expected p50_ms < " << thr << " but got " << r.p50_ms;
 #endif
 }
 
 }  // namespace
 }  // namespace aster
-

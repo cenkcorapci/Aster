@@ -145,8 +145,8 @@ bool ConcurrentMemtable::Apply(Row row) {
 
   const size_t bytes = EstimateRowBytes(row);
   const auto dimension = static_cast<uint32_t>(row.vector.size());
-  Hot& h = *new (&chunk->hot[offset]) Hot{nullptr, dimension, 0.0f, {kNone},
-                                          previous};
+  Hot& h = *new (&chunk->hot[offset])
+               Hot{nullptr, dimension, 0.0f, {kNone}, previous};
   Row& stored = *new (&chunk->rows[offset]) Row(std::move(row));
   if (!stored.tombstone && dimension > 0) {
     const auto part_of = [&](const Part& p) {
@@ -249,8 +249,9 @@ std::vector<RowHit> ConcurrentMemtable::Search(
   const Metric metric = searched.metric;
   const size_t length = query.size();
   if (named_ && length != searched.dimension) return {};
-  const uint32_t dimension = named_ ? parts_.back().first + parts_.back().dimension
-                                    : static_cast<uint32_t>(length);
+  const uint32_t dimension = named_
+                                 ? parts_.back().first + parts_.back().dimension
+                                 : static_cast<uint32_t>(length);
 
   std::vector<float> normalized;
   if (metric == Metric::kCosine) {
@@ -324,9 +325,8 @@ std::vector<uint32_t> ConcurrentMemtable::SortedEntries() const {
       entries.push_back(e);
     }
   }
-  std::sort(entries.begin(), entries.end(), [this](uint32_t a, uint32_t b) {
-    return row(a).id < row(b).id;
-  });
+  std::sort(entries.begin(), entries.end(),
+            [this](uint32_t a, uint32_t b) { return row(a).id < row(b).id; });
   return entries;
 }
 

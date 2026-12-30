@@ -1,7 +1,7 @@
 #pragma once
 
-// The sockets and threads in front of the API: reads requests, has an ApiHandler
-// answer them and writes the answers.
+// The sockets and threads in front of the API: reads requests, has an
+// ApiHandler answer them and writes the answers.
 
 #include <atomic>
 #include <chrono>

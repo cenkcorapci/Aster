@@ -55,7 +55,8 @@ Consistency ToConsistency(ConsistencyLevel::type level) {
 
 std::vector<float> DecodeVector(const std::string& bytes) {
   if (bytes.size() % sizeof(float) != 0) {
-    ThrowStatus(Status::InvalidArgument("vector byte length not multiple of 4"));
+    ThrowStatus(
+        Status::InvalidArgument("vector byte length not multiple of 4"));
   }
   const size_t n = bytes.size() / sizeof(float);
   std::vector<float> out(n);
@@ -214,8 +215,8 @@ void AsterHandler::get(Document& _return, const std::string& collection,
 void AsterHandler::remove(const std::string& collection, const std::string& id,
                           const ConsistencyLevel::type consistency) {
   const Timestamp now = NowMicros();
-  ThrowIfNotOk(catalog_->Remove(collection, id, now,
-                                {ToConsistency(consistency), now}));
+  ThrowIfNotOk(
+      catalog_->Remove(collection, id, now, {ToConsistency(consistency), now}));
 }
 
 void AsterHandler::search(SearchResponse& _return, const SearchRequest& req) {

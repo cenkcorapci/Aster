@@ -19,9 +19,10 @@
 #define ASTER_PROFILE_SERVER 1
 #endif
 
-// Feature defaults per profile. Callers may still -DASTER_ENABLE_*=0/1 to override
-// individually after including this header only if they #undef first — prefer
-// setting overrides on the compiler command line before the include via -D.
+// Feature defaults per profile. Callers may still -DASTER_ENABLE_*=0/1 to
+// override individually after including this header only if they #undef first —
+// prefer setting overrides on the compiler command line before the include via
+// -D.
 
 #ifndef ASTER_ENABLE_HNSW
 #if defined(ASTER_PROFILE_TINY)

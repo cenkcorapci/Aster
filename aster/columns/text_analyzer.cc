@@ -23,41 +23,54 @@ constexpr StopwordList kStopwords[] = {
     {"turkish",
      "acaba ama ancak aslında az bana bazı belki ben beni benim beri bile bir "
      "biri birkaç birşey biz bize bizi bizim böyle bu buna bunda bundan bunlar "
-     "bunu bunun çok çünkü da daha dahi de defa değil diye eğer en gibi hem hep "
+     "bunu bunun çok çünkü da daha dahi de defa değil diye eğer en gibi hem "
+     "hep "
      "hepsi her hiç için ile ise işte kadar kez ki kim kimse mı mi mu mü nasıl "
-     "ne neden nerde nerede nereye niçin niye o olan olarak oldu olduğu olur ona "
-     "ondan onlar onu onun oysa sanki sen seni senin siz sizi sizin şey şimdi şu "
+     "ne neden nerde nerede nereye niçin niye o olan olarak oldu olduğu olur "
+     "ona "
+     "ondan onlar onu onun oysa sanki sen seni senin siz sizi sizin şey şimdi "
+     "şu "
      "şuna şunu tüm var ve veya ya yani yok zaten"},
     {"german",
      "aber als am an auch auf aus bei bin bis bist da damit das dass dein dem "
      "den der des die dir du durch ein eine einem einen einer eines er es euer "
      "für hatte hatten hier ich ihr im in ist ja kein mein mit nach nicht noch "
-     "nur oder sein sich sie sind so über um und uns unser von vor war was wenn "
+     "nur oder sein sich sie sind so über um und uns unser von vor war was "
+     "wenn "
      "wer wie wir wird wo zu zum zur"},
     {"french",
-     "à au aux avec ce ces cette dans de des du elle en est et eux il ils je la "
-     "le les leur lui ma mais me même mes moi mon ne nos notre nous on ou où par "
-     "pas pour qu que qui sa se ses si son sont sur ta te tes toi ton tu un une "
+     "à au aux avec ce ces cette dans de des du elle en est et eux il ils je "
+     "la "
+     "le les leur lui ma mais me même mes moi mon ne nos notre nous on ou où "
+     "par "
+     "pas pour qu que qui sa se ses si son sont sur ta te tes toi ton tu un "
+     "une "
      "vos votre vous y été être"},
     {"spanish",
      "a al algo como con de del donde el ella ellos en entre era es esta este "
-     "esto fue ha hay la las le les lo los más me mi muy no nos o para pero por "
+     "esto fue ha hay la las le les lo los más me mi muy no nos o para pero "
+     "por "
      "porque que qué se ser si sin sobre son su sus también te tu un una uno y "
      "ya yo"},
     {"italian",
      "a ai al alla anche che chi ci come con da dal dalla dei del della di e è "
      "gli ha i il in io la le lei lo loro lui ma mi ne nel nella noi non o per "
-     "più quale quando quello questo se si sono su sua suo ti tra tu un una uno "
+     "più quale quando quello questo se si sono su sua suo ti tra tu un una "
+     "uno "
      "voi"},
     {"portuguese",
      "a ao aos as às com como da das de do dos e é ela elas ele eles em entre "
      "era essa esse esta este eu foi há isso isto já lhe mais mas me meu minha "
-     "muito na não nas no nos nós o os ou para pela pelo por que quem se sem ser "
+     "muito na não nas no nos nós o os ou para pela pelo por que quem se sem "
+     "ser "
      "seu sua são só também te tem um uma você"},
     {"dutch",
-     "aan al als bij dan dat de den der deze die dit doch door dus een en er ge "
-     "geen haar had heb hebben heeft het hij hoe hun ik in is ja je kan maar me "
-     "met mij mijn naar niet nog nu of om ons ook op over te tot u uit van veel "
+     "aan al als bij dan dat de den der deze die dit doch door dus een en er "
+     "ge "
+     "geen haar had heb hebben heeft het hij hoe hun ik in is ja je kan maar "
+     "me "
+     "met mij mijn naar niet nog nu of om ons ook op over te tot u uit van "
+     "veel "
      "voor want was wat we wel werd wie wij wordt zij zijn zo zou"},
 };
 
@@ -71,7 +84,11 @@ char32_t NextCharacter(std::string_view text, size_t* at) {
     return i < text.size() ? static_cast<uint8_t>(text[i]) : 0;
   };
   const uint32_t c = byte(*at);
-  const size_t size = c < 0x80 ? 1 : c < 0xC0 ? 0 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+  const size_t size = c < 0x80   ? 1
+                      : c < 0xC0 ? 0
+                      : c < 0xE0 ? 2
+                      : c < 0xF0 ? 3
+                                 : 4;
   if (size == 1) {
     ++*at;
     return c;
@@ -195,12 +212,12 @@ constexpr const char* kPlainLetters[] = {
     "A", "a", "A", "a", "A", "a", "C", "c", "C", "c", "C", "c", "C", "c", "D",
     "d", "D", "d", "E", "e", "E", "e", "E", "e", "E", "e", "E", "e", "G", "g",
     "G", "g", "G", "g", "G", "g", "H", "h", "H", "h", "I", "i", "I", "i", "I",
-    "i", "I", "i", "I", "i", "IJ", "ij", "J", "j", "K", "k", "k", "L", "l",
-    "L", "l", "L", "l", "L", "l", "L", "l", "N", "n", "N", "n", "N", "n", "n",
-    "N", "n", "O", "o", "O", "o", "O", "o", "OE", "oe", "R", "r", "R", "r",
-    "R", "r", "S", "s", "S", "s", "S", "s", "S", "s", "T", "t", "T", "t", "T",
-    "t", "U", "u", "U", "u", "U", "u", "U", "u", "U", "u", "U", "u", "W", "w",
-    "Y", "y", "Y", "Z", "z", "Z", "z", "Z", "z", "s"};
+    "i", "I", "i", "I", "i", "IJ", "ij", "J", "j", "K", "k", "k", "L", "l", "L",
+    "l", "L", "l", "L", "l", "L", "l", "N", "n", "N", "n", "N", "n", "n", "N",
+    "n", "O", "o", "O", "o", "O", "o", "OE", "oe", "R", "r", "R", "r", "R", "r",
+    "S", "s", "S", "s", "S", "s", "S", "s", "T", "t", "T", "t", "T", "t", "U",
+    "u", "U", "u", "U", "u", "U", "u", "U", "u", "U", "u", "W", "w", "Y", "y",
+    "Y", "Z", "z", "Z", "z", "Z", "z", "s"};
 static_assert(std::size(kPlainLetters) == 0x180 - 0xC0);
 
 void AppendPlain(char32_t c, std::string* out) {
@@ -219,32 +236,71 @@ void AppendPlain(char32_t c, std::string* out) {
     return;
   }
   switch (c) {  // Greek and Cyrillic, lower case
-    case 0x3AC: c = 0x3B1; break;
-    case 0x3AD: c = 0x3B5; break;
-    case 0x3AE: c = 0x3B7; break;
-    case 0x3AF: case 0x3CA: case 0x390: c = 0x3B9; break;
-    case 0x3CC: c = 0x3BF; break;
-    case 0x3CD: case 0x3CB: case 0x3B0: c = 0x3C5; break;
-    case 0x3CE: c = 0x3C9; break;
-    case 0x451: c = 0x435; break;
-    case 0x439: c = 0x438; break;
-    case 0x1A0: c = 'O'; break;
-    case 0x1A1: c = 'o'; break;
-    case 0x1AF: c = 'U'; break;
-    case 0x1B0: c = 'u'; break;
-    case 0x218: c = 'S'; break;
-    case 0x219: c = 's'; break;
-    case 0x21A: c = 'T'; break;
-    case 0x21B: c = 't'; break;
-    default: break;
+    case 0x3AC:
+      c = 0x3B1;
+      break;
+    case 0x3AD:
+      c = 0x3B5;
+      break;
+    case 0x3AE:
+      c = 0x3B7;
+      break;
+    case 0x3AF:
+    case 0x3CA:
+    case 0x390:
+      c = 0x3B9;
+      break;
+    case 0x3CC:
+      c = 0x3BF;
+      break;
+    case 0x3CD:
+    case 0x3CB:
+    case 0x3B0:
+      c = 0x3C5;
+      break;
+    case 0x3CE:
+      c = 0x3C9;
+      break;
+    case 0x451:
+      c = 0x435;
+      break;
+    case 0x439:
+      c = 0x438;
+      break;
+    case 0x1A0:
+      c = 'O';
+      break;
+    case 0x1A1:
+      c = 'o';
+      break;
+    case 0x1AF:
+      c = 'U';
+      break;
+    case 0x1B0:
+      c = 'u';
+      break;
+    case 0x218:
+      c = 'S';
+      break;
+    case 0x219:
+      c = 's';
+      break;
+    case 0x21A:
+      c = 'T';
+      break;
+    case 0x21B:
+      c = 't';
+      break;
+    default:
+      break;
   }
   AppendCharacter(c, out);
 }
 
 size_t LengthOf(std::string_view word) {  // in characters
-  return static_cast<size_t>(std::count_if(word.begin(), word.end(), [](char c) {
-    return (static_cast<uint8_t>(c) & 0xC0) != 0x80;
-  }));
+  return static_cast<size_t>(std::count_if(
+      word.begin(), word.end(),
+      [](char c) { return (static_cast<uint8_t>(c) & 0xC0) != 0x80; }));
 }
 
 // The first `characters` of a word.
@@ -252,7 +308,8 @@ std::string_view Head(std::string_view word, size_t characters) {
   size_t i = 0;
   while (i < word.size() && characters > 0) {
     ++i;
-    while (i < word.size() && (static_cast<uint8_t>(word[i]) & 0xC0) == 0x80) ++i;
+    while (i < word.size() && (static_cast<uint8_t>(word[i]) & 0xC0) == 0x80)
+      ++i;
     --characters;
   }
   return word.substr(0, i);
@@ -294,8 +351,9 @@ TextAnalyzer::TextAnalyzer(TextOptions options) : options_(std::move(options)) {
 }
 
 bool TextAnalyzer::HasStopwords(std::string_view name) {
-  return std::any_of(std::begin(kStopwords), std::end(kStopwords),
-                     [&](const StopwordList& list) { return name == list.name; });
+  return std::any_of(
+      std::begin(kStopwords), std::end(kStopwords),
+      [&](const StopwordList& list) { return name == list.name; });
 }
 
 std::vector<std::string> TextAnalyzer::StopwordLists() {
@@ -425,7 +483,11 @@ class Porter {
  private:
   bool Consonant(size_t i) const {
     switch (w_[i]) {
-      case 'a': case 'e': case 'i': case 'o': case 'u':
+      case 'a':
+      case 'e':
+      case 'i':
+      case 'o':
+      case 'u':
         return false;
       case 'y':
         return i == 0 || !Consonant(i - 1);
@@ -473,7 +535,8 @@ class Porter {
   }
   // The first pair whose suffix matches decides.
   void ReplaceFirst(
-      std::initializer_list<std::pair<std::string_view, std::string_view>> pairs) {
+      std::initializer_list<std::pair<std::string_view, std::string_view>>
+          pairs) {
     for (const auto& [suffix, with] : pairs) {
       if (!Ends(suffix)) continue;
       if (Measure(Before(suffix)) > 0) Replace(suffix, with);
@@ -518,16 +581,23 @@ class Porter {
                   {"iviti", "ive"},   {"biliti", "ble"},  {"logi", "log"}});
   }
   void Step3() {
-    ReplaceFirst({{"icate", "ic"}, {"ative", ""}, {"alize", "al"},
-                  {"iciti", "ic"}, {"ical", "ic"}, {"ful", ""}, {"ness", ""}});
+    ReplaceFirst({{"icate", "ic"},
+                  {"ative", ""},
+                  {"alize", "al"},
+                  {"iciti", "ic"},
+                  {"ical", "ic"},
+                  {"ful", ""},
+                  {"ness", ""}});
   }
   void Step4() {
     for (std::string_view suffix :
          {"al", "ance", "ence", "er", "ic", "able", "ible", "ant", "ement",
-          "ment", "ent", "ion", "ou", "ism", "ate", "iti", "ous", "ive", "ize"}) {
+          "ment", "ent", "ion", "ou", "ism", "ate", "iti", "ous", "ive",
+          "ize"}) {
       if (!Ends(suffix)) continue;
       const size_t n = Before(suffix);
-      if (suffix == "ion" && (n == 0 || (w_[n - 1] != 's' && w_[n - 1] != 't'))) {
+      if (suffix == "ion" &&
+          (n == 0 || (w_[n - 1] != 's' && w_[n - 1] != 't'))) {
         return;
       }
       if (Measure(n) > 1) w_.resize(n);

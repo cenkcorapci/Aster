@@ -62,9 +62,9 @@ class RowTable {
   const ColumnStore& columns() const { return columns_; }
   bool has_expiry() const { return has_expiry_; }
   Timestamp expires_at(uint32_t row) const {
-    return has_expiry_ ? static_cast<Timestamp>(
-                             columns_.Int(ColumnStore::kExpiry, row))
-                       : 0;
+    return has_expiry_
+               ? static_cast<Timestamp>(columns_.Int(ColumnStore::kExpiry, row))
+               : 0;
   }
   // Inverted index of a searchable column; null if no row has a value there.
   const PostingIndex* postings(size_t column) const {

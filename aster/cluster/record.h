@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <memory>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -60,7 +59,7 @@ Result<Record> DecodeRecord(Reader* in);
 // A record that does not change any more, with what every request needs of it.
 struct KnownRecord : Record {
   explicit KnownRecord(Record record);
-  std::string wire;  // encoded
+  std::string wire;                              // encoded
   std::shared_ptr<const CollectionShape> shape;  // null if not configured
 };
 using RecordPtr = std::shared_ptr<const KnownRecord>;

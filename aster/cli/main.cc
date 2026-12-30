@@ -1,7 +1,8 @@
 // Aster CLI:
 //   bazel run //aster/cli:aster -- demo [--data-dir PATH]
-//   bazel run //aster/cli:aster -- serve --data-dir PATH [--port 8080] [--api-key KEY]
-//   bazel run //aster/cli:aster -- serve-rpc --data-dir PATH [--port 9090]
+//   bazel run //aster/cli:aster -- serve --data-dir PATH [--port 8080]
+//   [--api-key KEY] bazel run //aster/cli:aster -- serve-rpc --data-dir PATH
+//   [--port 9090]
 //
 // `serve` is the Firebase-style HTTP API for local / single-node SaaS.
 // `serve-rpc` is the framed-TCP Thrift Aster service.
@@ -50,29 +51,30 @@ uint16_t ParsePortOrExit(const char* text) {
 }
 
 void PrintUsage(const char* argv0) {
-  std::fprintf(stderr,
-               "Usage:\n"
-               "  %s demo [--data-dir PATH]\n"
-               "  %s serve --data-dir PATH [--host 127.0.0.1] [--port 8080] "
-               "[--api-key KEY] [--config PATH]\n"
-               "  %s serve-rpc --data-dir PATH [--host 127.0.0.1] "
-               "[--port 9090] [--config PATH] [--tls] [--tls-insecure] "
-               "[--tls-cert PATH] [--tls-key PATH] [--tls-ca PATH]\n"
-               "  %s [--data-dir PATH]          # same as demo\n"
-               "\n"
-               "Environment:\n"
-               "  ASTER_DATA_DIR   Default data directory\n"
-               "  ASTER_API_KEY    Optional API key for serve; required in a cluster\n"
-               "\n"
-               "Cluster (docs/cluster.md), for serve and serve-rpc:\n"
-               "  --node-id ID                       or ASTER_NODE_ID\n"
-               "  --cluster-nodes ID=HOST:PORT,...   or ASTER_CLUSTER_NODES\n"
-               "\n"
-               "TOML config:\n"
-               "  --config PATH    Loads server, catalog and cluster knobs\n"
-               "\n"
-               "Aster %s\n",
-               argv0, argv0, argv0, argv0, kVersion);
+  std::fprintf(
+      stderr,
+      "Usage:\n"
+      "  %s demo [--data-dir PATH]\n"
+      "  %s serve --data-dir PATH [--host 127.0.0.1] [--port 8080] "
+      "[--api-key KEY] [--config PATH]\n"
+      "  %s serve-rpc --data-dir PATH [--host 127.0.0.1] "
+      "[--port 9090] [--config PATH] [--tls] [--tls-insecure] "
+      "[--tls-cert PATH] [--tls-key PATH] [--tls-ca PATH]\n"
+      "  %s [--data-dir PATH]          # same as demo\n"
+      "\n"
+      "Environment:\n"
+      "  ASTER_DATA_DIR   Default data directory\n"
+      "  ASTER_API_KEY    Optional API key for serve; required in a cluster\n"
+      "\n"
+      "Cluster (docs/cluster.md), for serve and serve-rpc:\n"
+      "  --node-id ID                       or ASTER_NODE_ID\n"
+      "  --cluster-nodes ID=HOST:PORT,...   or ASTER_CLUSTER_NODES\n"
+      "\n"
+      "TOML config:\n"
+      "  --config PATH    Loads server, catalog and cluster knobs\n"
+      "\n"
+      "Aster %s\n",
+      argv0, argv0, argv0, argv0, kVersion);
 }
 
 int RunDemo(const std::string& data_dir) {
@@ -143,8 +145,8 @@ int RunDemo(const std::string& data_dir) {
   ring.AddNode("node-c");
   auto replicas = ring.GetReplicas(hits.empty() ? "doc-0" : hits[0].id, 2);
   std::printf("ring placement (RF=2): %s -> [%s, %s]\n",
-              hits.empty() ? "doc-0" : hits[0].id.c_str(),
-              replicas[0].c_str(), replicas[1].c_str());
+              hits.empty() ? "doc-0" : hits[0].id.c_str(), replicas[0].c_str(),
+              replicas[1].c_str());
   return 0;
 }
 
@@ -234,8 +236,9 @@ aster::Result<std::unique_ptr<aster::CollectionStore>> OpenStore(
     }
     auto catalog = aster::Catalog::Open(std::move(local));
     if (!catalog.ok()) {
-      return aster::Status(catalog.status().code(),
-                           "catalog open failed: " + catalog.status().message());
+      return aster::Status(
+          catalog.status().code(),
+          "catalog open failed: " + catalog.status().message());
     }
     return std::unique_ptr<aster::CollectionStore>(
         std::make_unique<aster::PartitionedStore>(std::move(catalog).value()));
@@ -344,9 +347,9 @@ int RunServe(int argc, char** argv) {
   }
 
   if (data_dir.empty()) {
-    std::fprintf(
-        stderr,
-        "error: serve requires --data-dir or ASTER_DATA_DIR (or catalog.data_dir in --config)\n");
+    std::fprintf(stderr,
+                 "error: serve requires --data-dir or ASTER_DATA_DIR (or "
+                 "catalog.data_dir in --config)\n");
     return 2;
   }
 
@@ -378,7 +381,9 @@ int RunServe(int argc, char** argv) {
                  "warning: no API key: anyone who can reach this address can "
                  "read and change all data (set ASTER_API_KEY)\n");
   }
-  std::printf("endpoints: /health /metrics /v1/collections /v1/usage /v1/collections/{name}/stats /v1/cluster\n");
+  std::printf(
+      "endpoints: /health /metrics /v1/collections /v1/usage "
+      "/v1/collections/{name}/stats /v1/cluster\n");
   ServeUntilStopped(server);
   std::printf("stopped\n");
   return 0;
@@ -473,7 +478,8 @@ int RunServeRpc(int argc, char** argv) {
 
   if (data_dir.empty()) {
     std::fprintf(stderr,
-                 "error: serve-rpc requires --data-dir or ASTER_DATA_DIR (or catalog.data_dir in --config)\n");
+                 "error: serve-rpc requires --data-dir or ASTER_DATA_DIR (or "
+                 "catalog.data_dir in --config)\n");
     return 2;
   }
 
@@ -502,9 +508,8 @@ int RunServeRpc(int argc, char** argv) {
     return 1;
   }
 
-  std::printf(
-      "aster %s serve-rpc  thrift://%s:%u (framed TCP%s)\n", kVersion,
-      host.c_str(), server.port(), tls ? " + TLS" : "");
+  std::printf("aster %s serve-rpc  thrift://%s:%u (framed TCP%s)\n", kVersion,
+              host.c_str(), server.port(), tls ? " + TLS" : "");
   std::printf("data_dir=%s\n", data_dir.c_str());
   if (!IsLoopback(host) && (!tls || tls_insecure)) {
     std::fprintf(stderr,

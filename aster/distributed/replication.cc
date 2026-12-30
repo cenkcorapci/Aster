@@ -110,8 +110,9 @@ bool ReadRow(std::istream& in, Row* row) {
 
 Status SyncFile(const std::string& path) {
   const int fd = ::open(path.c_str(), O_RDONLY);
-  if (fd < 0) return Status::IoError("open hint journal failed: " +
-                                     std::string(std::strerror(errno)));
+  if (fd < 0)
+    return Status::IoError("open hint journal failed: " +
+                           std::string(std::strerror(errno)));
   const int result = ::fsync(fd);
   const int saved_errno = errno;
   ::close(fd);
@@ -128,14 +129,16 @@ struct Coordinator::HintJournal {
   using HintsByKey = std::map<RowId, Row>;
   using HintsByNode = std::map<NodeId, HintsByKey>;
 
-  explicit HintJournal(std::string directory) : directory_(std::move(directory)) {}
+  explicit HintJournal(std::string directory)
+      : directory_(std::move(directory)) {}
 
   Status Open() {
     if (directory_.empty()) return Status::Ok();
     std::error_code error;
     std::filesystem::create_directories(directory_, error);
-    if (error) return Status::IoError("create hint directory failed: " +
-                                      error.message());
+    if (error)
+      return Status::IoError("create hint directory failed: " +
+                             error.message());
 
     std::ifstream in(Path(), std::ios::binary);
     if (!in) return Status::Ok();
@@ -146,7 +149,8 @@ struct Coordinator::HintJournal {
     }
 
     uint32_t count = 0;
-    if (!GetU32(in, &count)) return Status::Corruption("truncated hint journal");
+    if (!GetU32(in, &count))
+      return Status::Corruption("truncated hint journal");
     for (uint32_t i = 0; i < count; ++i) {
       NodeId node;
       Row row;
@@ -160,7 +164,8 @@ struct Coordinator::HintJournal {
 
   void Put(NodeId node, Row row) {
     auto& existing = hints_[std::move(node)][row.id];
-    if (existing.id.empty() || NewerThan(row, existing)) existing = std::move(row);
+    if (existing.id.empty() || NewerThan(row, existing))
+      existing = std::move(row);
   }
 
   const HintsByKey* For(const NodeId& node) const {
@@ -317,8 +322,8 @@ Status Coordinator::Delete(const RowId& id, Timestamp timestamp,
   return Write(tombstone, consistency);
 }
 
-Result<std::optional<Row>> Coordinator::Read(
-    const RowId& id, ConsistencyLevel consistency) {
+Result<std::optional<Row>> Coordinator::Read(const RowId& id,
+                                             ConsistencyLevel consistency) {
   const std::vector<NodeId> targets = ReplicasFor(id);
   const size_t required = RequiredAcks(consistency, targets.size());
   if (targets.size() < options_.replication_factor) {

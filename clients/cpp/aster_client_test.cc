@@ -40,7 +40,8 @@ class ClientTest : public ::testing::Test {
   void Start() {
     HttpServer::Options options;
     options.port = port_;
-    server_ = std::make_unique<HttpServer>(options, ApiHandler(catalog_.get(), "key"));
+    server_ = std::make_unique<HttpServer>(options,
+                                           ApiHandler(catalog_.get(), "key"));
     ASSERT_TRUE(server_->Listen().ok());
     port_ = server_->port();
     thread_ = std::thread([this] { server_->Serve(); });
@@ -62,7 +63,10 @@ TEST_F(ClientTest, RoundTrip) {
   Client client({.port = port_, .api_key = "key"});
   client.Health();
   Collection col = client.CreateCollection("cpp-client", 2, "l2");
-  col.Upsert({.id = "a b", .vector = {1, 0.1f}, .tags = {"x"}, .timestamp = 9,
+  col.Upsert({.id = "a b",
+              .vector = {1, 0.1f},
+              .tags = {"x"},
+              .timestamp = 9,
               .metadata = "say \"hi\"\n"});
   const std::vector<Document> batch = {{.id = "b", .vector = {0, 1}},
                                        {.id = "c", .vector = {5, 5}}};
@@ -115,13 +119,17 @@ TEST_F(ClientTest, ReportsErrorsAndReconnects) {
 }
 
 TEST_F(ClientTest, BuildersAndFutures) {
-  const Client client = Client::Builder()
-                            .Url("http://localhost:" + std::to_string(port_) + "/")
-                            .ApiKey("key")
-                            .TimeoutMs(5000)
-                            .Build();
-  const Collection col =
-      client.NewCollection("cpp-builders").Dimension(2).Metric("l2").CreateAsync().get();
+  const Client client =
+      Client::Builder()
+          .Url("http://localhost:" + std::to_string(port_) + "/")
+          .ApiKey("key")
+          .TimeoutMs(5000)
+          .Build();
+  const Collection col = client.NewCollection("cpp-builders")
+                             .Dimension(2)
+                             .Metric("l2")
+                             .CreateAsync()
+                             .get();
   std::vector<Document> docs;
   for (int i = 0; i < 40; ++i) {
     docs.push_back(Document::Builder("d" + std::to_string(i))
@@ -135,16 +143,25 @@ TEST_F(ClientTest, BuildersAndFutures) {
   EXPECT_EQ(col.GetAsync("d3").get()->metadata, docs[3].metadata);
 
   std::vector<std::future<std::vector<Hit>>> found;
-  for (const Document& d : docs) found.push_back(col.Query(d.vector).TopK(1).RunAsync());
-  for (size_t i = 0; i < docs.size(); ++i) EXPECT_EQ(found[i].get().at(0).id, docs[i].id);
+  for (const Document& d : docs)
+    found.push_back(col.Query(d.vector).TopK(1).RunAsync());
+  for (size_t i = 0; i < docs.size(); ++i)
+    EXPECT_EQ(found[i].get().at(0).id, docs[i].id);
 
-  const auto odd = col.Query({0, 0}).Tag("all").Tag("odd").FastTags().TopK(2).EfSearch(64).Run();
+  const auto odd = col.Query({0, 0})
+                       .Tag("all")
+                       .Tag("odd")
+                       .FastTags()
+                       .TopK(2)
+                       .EfSearch(64)
+                       .Run();
   ASSERT_EQ(odd.size(), 2u);
   EXPECT_EQ(odd[0].id, "d1");
   EXPECT_EQ(odd[1].id, "d3");
 
   // The newest write wins.
-  col.UpsertAsync(Document::Builder("d1").Vector({9, 9}).Timestamp(5).Build()).get();
+  col.UpsertAsync(Document::Builder("d1").Vector({9, 9}).Timestamp(5).Build())
+      .get();
   EXPECT_EQ(col.Get("d1")->vector, (std::vector<float>{1, 0}));
   for (const std::string id : {"pct%25", "\xC3\xBCn", "a+b", "x?y#z"}) {
     col.Upsert({.id = id, .vector = {1, 1}});
@@ -154,7 +171,8 @@ TEST_F(ClientTest, BuildersAndFutures) {
   EXPECT_FALSE(col.Get("d1"));
 
   // A batch is written as a whole or not at all.
-  const std::vector<Document> bad = {{.id = "ok", .vector = {1, 0}}, {.id = "bad", .vector = {1}}};
+  const std::vector<Document> bad = {{.id = "ok", .vector = {1, 0}},
+                                     {.id = "bad", .vector = {1}}};
   EXPECT_THROW(col.UpsertBatch(bad), Error);
   EXPECT_FALSE(col.Get("ok"));
   EXPECT_THROW(col.Query({NAN, 0}).RunAsync().get(), Error);
@@ -171,8 +189,13 @@ TEST_F(ClientTest, ConfigurationAndManagement) {
                              .MaxVectors(5)
                              .MaxVectors(1)
                              .Create();
-  CollectionInfo expected{.name = "cpp-managed", .dimension = 2, .metric = "l2", .hnsw_m = 8,
-                          .hnsw_ef_construction = 50, .hnsw_ef_search = 64, .max_vectors = 1};
+  CollectionInfo expected{.name = "cpp-managed",
+                          .dimension = 2,
+                          .metric = "l2",
+                          .hnsw_m = 8,
+                          .hnsw_ef_construction = 50,
+                          .hnsw_ef_search = 64,
+                          .max_vectors = 1};
   EXPECT_EQ(col.Info(), expected);
   const auto all = client.ListCollections();
   EXPECT_NE(std::find(all.begin(), all.end(), expected), all.end());
@@ -228,17 +251,29 @@ TEST_F(ClientTest, NamedVectors) {
   const Client client({.port = port_, .api_key = "key"});
   const Collection col =
       client.NewCollection("cpp-named")
-          .Vector("title", {.dimension = 2, .hnsw_m = 8, .hnsw_ef_construction = 50})
-          .Vector("image", {.dimension = 3, .metric = "l2", .index = "ivf", .encoding = "int8",
+          .Vector("title",
+                  {.dimension = 2, .hnsw_m = 8, .hnsw_ef_construction = 50})
+          .Vector("image", {.dimension = 3,
+                            .metric = "l2",
+                            .index = "ivf",
+                            .encoding = "int8",
                             .ivf_lists = 2})
           .HnswEfSearch(90)
           .Create();
-  CollectionInfo expected{.name = "cpp-named", .dimension = 5, .index = "", .encoding = ""};
-  expected.vectors["title"] = {.dimension = 2, .metric = "cosine", .index = "hnsw",
-                               .encoding = "float32", .hnsw_m = 8, .hnsw_ef_construction = 50,
+  CollectionInfo expected{
+      .name = "cpp-named", .dimension = 5, .index = "", .encoding = ""};
+  expected.vectors["title"] = {.dimension = 2,
+                               .metric = "cosine",
+                               .index = "hnsw",
+                               .encoding = "float32",
+                               .hnsw_m = 8,
+                               .hnsw_ef_construction = 50,
                                .hnsw_ef_search = 90};
-  expected.vectors["image"] = {.dimension = 3, .metric = "l2", .index = "ivf",
-                               .encoding = "int8", .ivf_lists = 2};
+  expected.vectors["image"] = {.dimension = 3,
+                               .metric = "l2",
+                               .index = "ivf",
+                               .encoding = "int8",
+                               .ivf_lists = 2};
   EXPECT_EQ(col.Info(), expected);
   EXPECT_EQ(client.ListCollections(), std::vector<CollectionInfo>{expected});
   expected.vectors["image"].ivf_probes = 5;
@@ -253,7 +288,9 @@ TEST_F(ClientTest, NamedVectors) {
       {.id = "title", .vectors = {{"title", {1, 0}}}},
       {.id = "image", .vectors = {{"image", {1, 0, 0}}}}};
   col.UpsertBatch(batch);
-  col.Upsert({.id = "far", .tags = {"x"}, .vectors = {{"title", {-1, 0}}, {"image", {-1, 0, 0}}}});
+  col.Upsert({.id = "far",
+              .tags = {"x"},
+              .vectors = {{"title", {-1, 0}}, {"image", {-1, 0, 0}}}});
   const auto stored = col.Get("title");
   ASSERT_TRUE(stored);
   EXPECT_EQ(stored->vectors, batch[1].vectors);
@@ -277,7 +314,8 @@ TEST_F(ClientTest, NamedVectors) {
     }
     EXPECT_EQ(Ids(weighted), (Strings{"both", "image", "far", "title"}));
     EXPECT_EQ(Ids(Query(weighted).Offset(1).TopK(1)), Strings{"image"});
-    EXPECT_EQ(Ids(col.Like("both").Field("image").Probes(9)), (Strings{"image", "far"}));
+    EXPECT_EQ(Ids(col.Like("both").Field("image").Probes(9)),
+              (Strings{"image", "far"}));
     EXPECT_EQ(Ids(col.Like("both").Tag("x")), Strings{"far"});
   }
   const auto status = [](const auto& call) {
@@ -291,10 +329,13 @@ TEST_F(ClientTest, NamedVectors) {
   EXPECT_EQ(status([&] { col.Like("nobody").Run(); }), 404);
   EXPECT_EQ(status([&] { col.Query({1, 0}).Run(); }), 400);
   // Mixing one vector and named ones is an error, not a guess.
-  EXPECT_EQ(status([&] { col.Query({1, 0}).Vector("title", {1, 0}).Run(); }), 400);
-  const Document mixed{.id = "m", .vector = {1}, .vectors = {{"title", {1, 0}}}};
+  EXPECT_EQ(status([&] { col.Query({1, 0}).Vector("title", {1, 0}).Run(); }),
+            400);
+  const Document mixed{
+      .id = "m", .vector = {1}, .vectors = {{"title", {1, 0}}}};
   EXPECT_EQ(status([&] { col.Upsert(mixed); }), 400);
-  const auto metric = client.NewCollection("m").Metric("l2").Vector("a", {.dimension = 2});
+  const auto metric =
+      client.NewCollection("m").Metric("l2").Vector("a", {.dimension = 2});
   EXPECT_EQ(status([&] { metric.Create(); }), 400);
   EXPECT_EQ(status([&] { Query(title).MinScore(NAN).Run(); }), 0);
   col.Drop();
@@ -304,10 +345,18 @@ TEST_F(ClientTest, Columns) {
   using Strings = std::vector<std::string>;
   using std::chrono::seconds;
   const Client client({.port = port_, .api_key = "key"});
-  const ColumnSettings title{.type = "string", .search = true, .tokenizer = "word",
-                             .stemmer = "english", .stopwords = {"_english_"},
-                             .lowercase = true, .fold_accents = true, .turkish = false,
-                             .min_length = 1, .max_length = 40, .k1 = 1.5, .b = 0.5};
+  const ColumnSettings title{.type = "string",
+                             .search = true,
+                             .tokenizer = "word",
+                             .stemmer = "english",
+                             .stopwords = {"_english_"},
+                             .lowercase = true,
+                             .fold_accents = true,
+                             .turkish = false,
+                             .min_length = 1,
+                             .max_length = 40,
+                             .k1 = 1.5,
+                             .b = 0.5};
   const Collection col = client.NewCollection("cpp-columns")
                              .Dimension(2)
                              .Metric("l2")
@@ -326,23 +375,30 @@ TEST_F(ClientTest, Columns) {
   EXPECT_EQ(info.ttl_seconds, 3600);
   EXPECT_EQ(info.virtual_nodes, 1u);
 
-  Document a = Document::Builder("a")
-                   .Vector({1, 0})
-                   .Column("title", "The \"desk\" lamps \xC3\xBC")
-                   .Column("price", 9.1)
-                   .Column("stock", 9007199254740993)
-                   .Column("debt", "0.10")
-                   .Column("brand", "acme")
-                   .Column("extra", RawJson{R"({"k":[1,null,"\"",1e2,true],"o":{}})"})
-                   .Column("terms", SparseVector{{7, 1.5f}, {3, 0.5f}, {4294967295u, 1.0f}})
-                   .Build();
+  Document a =
+      Document::Builder("a")
+          .Vector({1, 0})
+          .Column("title", "The \"desk\" lamps \xC3\xBC")
+          .Column("price", 9.1)
+          .Column("stock", 9007199254740993)
+          .Column("debt", "0.10")
+          .Column("brand", "acme")
+          .Column("extra", RawJson{R"({"k":[1,null,"\"",1e2,true],"o":{}})"})
+          .Column("terms",
+                  SparseVector{{7, 1.5f}, {3, 0.5f}, {4294967295u, 1.0f}})
+          .Build();
   col.Upsert(a);
   const std::vector<Document> batch = {
-      {.id = "b", .vector = {2, 0},
-       .columns = {{"title", "Lamp"}, {"price", 20}, {"brand", "acme"}}, .ttl = seconds(0)},
-      {.id = "c", .vector = {3, 0},
+      {.id = "b",
+       .vector = {2, 0},
+       .columns = {{"title", "Lamp"}, {"price", 20}, {"brand", "acme"}},
+       .ttl = seconds(0)},
+      {.id = "c",
+       .vector = {3, 0},
        .columns = {{"title", "chair"}, {"price", 15.0}, {"brand", "other"}}},
-      {.id = "d", .vector = {4, 0}, .columns = {{"terms", SparseVector{{3, 2.0f}}}}}};
+      {.id = "d",
+       .vector = {4, 0},
+       .columns = {{"terms", SparseVector{{3, 2.0f}}}}}};
   col.UpsertBatch(batch);
   const Document got = *col.Get("a");
   a.columns["debt"] = "0.1";
@@ -354,25 +410,33 @@ TEST_F(ClientTest, Columns) {
   const Query near = col.Query({1, 0});
   EXPECT_EQ(Ids(col.Match("title", "the lamp")).size(), 2u);
   EXPECT_EQ(Ids(col.Match("title", "desk lamp", {.all = true})), Strings{"a"});
-  EXPECT_EQ(Ids(col.Match("terms", SparseVector{{3, 1.0f}})), (Strings{"d", "a"}));
-  const auto both = Query(near).Match("title", "chair", {.weight = 3}).Weight(0.5).Run();
+  EXPECT_EQ(Ids(col.Match("terms", SparseVector{{3, 1.0f}})),
+            (Strings{"d", "a"}));
+  const auto both =
+      Query(near).Match("title", "chair", {.weight = 3}).Weight(0.5).Run();
   EXPECT_EQ(both.at(0).id, "c");
   EXPECT_EQ(both[0].scores.size(), 2u);
-  const auto where = [&](const Condition& condition) { return Ids(Query(near).Where(condition)); };
+  const auto where = [&](const Condition& condition) {
+    return Ids(Query(near).Where(condition));
+  };
   const Column price("price"), brand("brand");
   EXPECT_EQ(where(price < 16), (Strings{"a", "c"}));
   EXPECT_EQ(where(price > 9.1 && price <= 20 && brand == "acme"), Strings{"b"});
   EXPECT_EQ(where(brand == "other" || brand == nullptr), (Strings{"c", "d"}));
-  EXPECT_EQ(where((brand == "other" || brand == "acme") && price >= 15), (Strings{"b", "c"}));
-  EXPECT_EQ(where(brand != nullptr && brand.NotIn({"other"})), (Strings{"a", "b"}));
+  EXPECT_EQ(where((brand == "other" || brand == "acme") && price >= 15),
+            (Strings{"b", "c"}));
+  EXPECT_EQ(where(brand != nullptr && brand.NotIn({"other"})),
+            (Strings{"a", "b"}));
   EXPECT_EQ(where(brand.In({"other", "x"})), Strings{"c"});
-  EXPECT_EQ(where(Column("title").StartsWith("La") || Column("title").Contains("\"desk")),
+  EXPECT_EQ(where(Column("title").StartsWith("La") ||
+                  Column("title").Contains("\"desk")),
             (Strings{"a", "b"}));
   EXPECT_EQ(where(Column("stock") == 9007199254740993), Strings{"a"});
   EXPECT_EQ(where(Column("stock") == 9007199254740992), Strings{});
   EXPECT_THROW(price < 1 && price < 2, Error);
   EXPECT_EQ(Ids(Query(near).SortBy({"-price"})), (Strings{"b", "c", "a", "d"}));
-  EXPECT_EQ(Ids(Query(near).SortBy({"-price"}).Candidates(2)), (Strings{"b", "a"}));
+  EXPECT_EQ(Ids(Query(near).SortBy({"-price"}).Candidates(2)),
+            (Strings{"b", "a"}));
 
   const auto groups = Query(near)
                           .GroupBy("brand", 2)
@@ -414,8 +478,9 @@ TEST_F(ClientTest, Queries) {
                             .ApiKey("key")
                             .Name("cpp tests")
                             .Build();
-  const Collection col =
-      client.NewCollection("cpp-queries").Column("t", {.type = "text", .search = true}).Create();
+  const Collection col = client.NewCollection("cpp-queries")
+                             .Column("t", {.type = "text", .search = true})
+                             .Create();
   std::vector<Document> docs(5000);
   for (size_t i = 0; i < docs.size(); ++i) {
     docs[i].id = std::to_string(i);
@@ -459,11 +524,12 @@ TEST_F(ClientTest, MetricsIndexesAndEncodings) {
     double best;
   } kinds[] = {{"cosine", "hnsw", "float32", 1}, {"l2", "hnsw", "binary", 0},
                {"l1", "ivf", "float16", 0},      {"l2", "flat", "int10", 0},
-               {"dot", "flat", "int8", 5},
-               {"hamming", "hnsw", "", 0},       {"jaccard", "flat", "", 1}};
+               {"dot", "flat", "int8", 5},       {"hamming", "hnsw", "", 0},
+               {"jaccard", "flat", "", 1}};
   for (const auto& [metric, index, encoding, best] : kinds) {
     SCOPED_TRACE(metric);
-    CollectionBuilder builder = client.NewCollection("cpp-" + metric + encoding).Dimension(4);
+    CollectionBuilder builder =
+        client.NewCollection("cpp-" + metric + encoding).Dimension(4);
     builder.Metric(metric).Index(index);
     const bool bits = encoding.empty();
     if (!bits) builder.Encoding(encoding);
@@ -499,11 +565,12 @@ TEST(CollectionInfoTest, ReadsWhatOtherServersReport) {
   const auto read = [](const char* text) {
     return detail::ReadInfo(*detail::JsonParser::Parse(text));
   };
-  const CollectionInfo old = read(R"({"name":"a","dimension":2,"metric":"l2"})");
+  const CollectionInfo old =
+      read(R"({"name":"a","dimension":2,"metric":"l2"})");
   EXPECT_EQ(old, (CollectionInfo{.name = "a", .dimension = 2, .metric = "l2"}));
   EXPECT_EQ(old.index, "hnsw");
-  const CollectionInfo odd =
-      read(R"({"name":"b","index":"new","vectors":{"t":{},"u":{"metric":"x"}}})");
+  const CollectionInfo odd = read(
+      R"({"name":"b","index":"new","vectors":{"t":{},"u":{"metric":"x"}}})");
   EXPECT_EQ(odd.index, "new");
   EXPECT_EQ(odd.encoding, "");
   EXPECT_EQ(odd.vectors.at("u").metric, "x");
@@ -519,7 +586,8 @@ TEST(ClusterTest, SetsReplicationAndConsistency) {
   cluster::ClusterOptions options;
   options.node_id = "n1";
   options.host = "127.0.0.1";
-  options.nodes = {{"n1", "127.0.0.1", static_cast<uint16_t>(20000 + ::getpid() % 10000)}};
+  options.nodes = {
+      {"n1", "127.0.0.1", static_cast<uint16_t>(20000 + ::getpid() % 10000)}};
   options.key = "key";
   auto node = cluster::ClusterCatalog::Open(options, local);
   ASSERT_TRUE(node.ok()) << node.status().message();
@@ -570,23 +638,27 @@ TEST(HitTest, UnpacksIntoIdAndScore) {
 }
 
 TEST(ClientBuilderTest, ChecksTheUrl) {
-  for (const char* url : {"localhost:8080", "ftp://x", "http://", "http://x:y", "http://x:99999",
-                          "http://a@b", "http://a b", "http://a\r\nb"}) {
+  for (const char* url :
+       {"localhost:8080", "ftp://x", "http://", "http://x:y", "http://x:99999",
+        "http://a@b", "http://a b", "http://a\r\nb"}) {
     EXPECT_THROW(Client::Builder().Url(url).Build(), Error) << url;
   }
   EXPECT_NO_THROW(Client::Builder().Url("http://[::1]:80/base/").Build());
   EXPECT_THROW(Client::Builder().ApiKey("a\r\nb").Build(), Error);
-  EXPECT_THROW(Client::Builder().Url("https://x").Build(), Error);  // built without TLS
+  EXPECT_THROW(Client::Builder().Url("https://x").Build(),
+               Error);  // built without TLS
 }
 
 TEST(JsonTest, ReadsWhatAProxyMaySend) {
   using detail::JsonParser;
-  const auto json =
-      JsonParser::Parse(" { \"a\" : [ 1.5e1 , {\"b\":null}, true ], \"s\":\"\\ud83d\\ude00\\u00fc\\/\" } ");
+  const auto json = JsonParser::Parse(
+      " { \"a\" : [ 1.5e1 , {\"b\":null}, true ], "
+      "\"s\":\"\\ud83d\\ude00\\u00fc\\/\" } ");
   ASSERT_TRUE(json);
   EXPECT_EQ(json->Find("a")->items[0].Number(), 15);
   EXPECT_EQ(json->String("s"), "\xF0\x9F\x98\x80\xC3\xBC/");
-  for (const char* bad : {"", "{", "[1 2]", "[1,", "{\"a\"}", "tru", "\"\\u12", "1 2", "\"\\ud83d\\u0041\""}) {
+  for (const char* bad : {"", "{", "[1 2]", "[1,", "{\"a\"}", "tru", "\"\\u12",
+                          "1 2", "\"\\ud83d\\u0041\""}) {
     EXPECT_FALSE(JsonParser::Parse(bad)) << bad;
   }
   EXPECT_FALSE(JsonParser::Parse(std::string(100'000, '[')));

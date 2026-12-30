@@ -42,7 +42,7 @@ constexpr char kObjectStoreRequired[] =
     "WARM/COLD storage modes require Options::object_store";
 
 bool FileExists(const std::string& path) {
-  struct stat st {};
+  struct stat st{};
   return ::stat(path.c_str(), &st) == 0;
 }
 
@@ -90,7 +90,8 @@ Result<std::string> ReadFileBytes(const std::string& path) {
 
 std::string Numbered(const char* format, uint64_t id) {
   char name[64];
-  std::snprintf(name, sizeof(name), format, static_cast<unsigned long long>(id));
+  std::snprintf(name, sizeof(name), format,
+                static_cast<unsigned long long>(id));
   return name;
 }
 
@@ -165,20 +166,19 @@ Result<std::shared_ptr<const Segment>> Db::Impl::LoadSegment(
     return Status::Corruption("segment has other vectors than the collection");
   }
   return Segment::BuildFromPacked(
-      id, schema_.metrics(), std::move(payload.rows),
-      std::move(payload.packed), std::move(payload.live_slots));
+      id, schema_.metrics(), std::move(payload.rows), std::move(payload.packed),
+      std::move(payload.live_slots));
 }
 
 #if ASTER_ENABLE_HNSW
-Result<std::unique_ptr<VectorIndex>> Db::Impl::LoadIndex(
-    const Segment& segment, size_t index) const {
+Result<std::unique_ptr<VectorIndex>> Db::Impl::LoadIndex(const Segment& segment,
+                                                         size_t index) const {
   const VectorField& field = schema_.fields()[index];
   if (field.index == IndexKind::kFlat) return std::unique_ptr<VectorIndex>();
   auto mapped = MappedFile::Open(PathTo(IndexName(segment.id(), index)));
   if (!mapped.ok()) return mapped.status();
   const std::shared_ptr<MappedFile> file = std::move(mapped).value();
-  const bool pinned =
-      options_.storage_policy.graph_base == Residency::kPinned;
+  const bool pinned = options_.storage_policy.graph_base == Residency::kPinned;
   std::unique_ptr<VectorIndex> loaded;
   if (field.index == IndexKind::kIvf) {
     auto lists = IvfLists::Load(file->view(), pinned ? nullptr : file);
@@ -227,10 +227,10 @@ Status Db::Impl::RecoverSegments() {
   Status error;
   const auto load = [&](const ManifestEntry& entry,
                         std::shared_ptr<const Segment>* out) -> Status {
-    auto segment = LoadSegment(
-        entry.segment_id, PathTo(entry.path.empty()
-                                     ? SegmentName(entry.segment_id)
-                                     : entry.path));
+    auto segment =
+        LoadSegment(entry.segment_id,
+                    PathTo(entry.path.empty() ? SegmentName(entry.segment_id)
+                                              : entry.path));
     if (!segment.ok()) return segment.status();
     *out = std::move(segment).value();
 #if ASTER_ENABLE_HNSW
@@ -308,7 +308,7 @@ Status Db::Impl::RecoverWal() {
     if (!replayed.ok()) return replayed.status();
     // Cut off a torn last record. New records written behind it would never
     // be reached by the next replay.
-    struct stat st {};
+    struct stat st{};
     if (::stat(WalPath().c_str(), &st) == 0 &&
         static_cast<uint64_t>(st.st_size) > replayed.value()) {
       if (auto cut = TruncateWalFile(WalPath(), replayed.value()); !cut.ok()) {
@@ -343,11 +343,10 @@ void Db::Impl::RemoveOrphans() const {
     for (const std::string& file : ListDir(PathTo(prefix))) {
       const std::string name = prefix + file;
       const bool ours =
-          file == "MANIFEST.tmp" ||
-          (file.rfind("seg_", 0) == 0 &&
-           (file.find(".ast") != std::string::npos ||
-            file.find(".hnsw") != std::string::npos ||
-            file.find(".ivf") != std::string::npos));
+          file == "MANIFEST.tmp" || (file.rfind("seg_", 0) == 0 &&
+                                     (file.find(".ast") != std::string::npos ||
+                                      file.find(".hnsw") != std::string::npos ||
+                                      file.find(".ivf") != std::string::npos));
       if (ours && (EndsWith(file, ".tmp") || live.count(name) == 0)) {
         std::remove(PathTo(name).c_str());
       }
@@ -475,10 +474,9 @@ Status Db::Impl::ApplyObjectStorePolicy() const {
     }
     if (segment->index_state() == SegState::kReady) {
       for (const std::string& index : IndexNames(segment->id())) {
-        const Status st =
-            EndsWith(index, ".hnsw") ? PinHnswUpperLayers(index)
-            : FileExists(PathTo(index)) ? MirrorObject(index)
-                                        : Status::Ok();
+        const Status st = EndsWith(index, ".hnsw") ? PinHnswUpperLayers(index)
+                          : FileExists(PathTo(index)) ? MirrorObject(index)
+                                                      : Status::Ok();
         if (!st.ok()) return st;
       }
     }

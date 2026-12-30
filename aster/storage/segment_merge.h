@@ -71,9 +71,10 @@ class SegmentMerge {
       Range range, VectorEncoding encoding) const;
 
 #if ASTER_ENABLE_HNSW
-  // Graph for a field of `output`, the packed segment made from `range`. Continues from
-  // the input graph that covers most of it when at most `max_removed` of that
-  // graph's nodes did not survive (negative: always starts from scratch).
+  // Graph for a field of `output`, the packed segment made from `range`.
+  // Continues from the input graph that covers most of it when at most
+  // `max_removed` of that graph's nodes did not survive (negative: always
+  // starts from scratch).
   Result<HnswGraph> BuildGraph(Range range, const Segment& output,
                                HnswBuilder& builder, double max_removed,
                                size_t field = 0) const;

@@ -112,7 +112,8 @@ class MemoryBudget {
   void Add(size_t n) { used_ += n; }
   void Sub(size_t n) { used_ = (n >= used_) ? 0 : used_ - n; }
 
-  // True when adding `n` would stay within the limit (always true if unlimited).
+  // True when adding `n` would stay within the limit (always true if
+  // unlimited).
   bool WouldAccept(size_t n) const {
     if (unlimited()) return true;
     return used_ <= limit_ && n <= limit_ - used_;

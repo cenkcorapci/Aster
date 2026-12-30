@@ -45,10 +45,9 @@ Version ContentVersion(const Row& row) {
 
 size_t CountOf(const std::vector<std::string>& set,
                const std::vector<std::string>& in) {
-  return static_cast<size_t>(
-      std::count_if(set.begin(), set.end(), [&](const std::string& node) {
-        return Contains(in, node);
-      }));
+  return static_cast<size_t>(std::count_if(
+      set.begin(), set.end(),
+      [&](const std::string& node) { return Contains(in, node); }));
 }
 
 // Answers about a copy begin with whether it is complete.
@@ -154,8 +153,9 @@ std::vector<ClusterCatalog::Answer> ClusterCatalog::AskAll(
       failures = gathered->failures;
       if (Clock::now() >= patience) {
         for (size_t i = 0; i < sent; ++i) {
-          if (std::none_of(gathered->answers.begin(), gathered->answers.end(),
-                           [&](const Answer& a) { return a.node == nodes[i]; })) {
+          if (std::none_of(
+                  gathered->answers.begin(), gathered->answers.end(),
+                  [&](const Answer& a) { return a.node == nodes[i]; })) {
             if (Peer* const peer = FindPeer(nodes[i])) peer->set_slow();
           }
         }
@@ -167,7 +167,8 @@ std::vector<ClusterCatalog::Answer> ClusterCatalog::AskAll(
       continue;
     }
     const size_t seen = gathered->answers.size();
-    Clock::time_point until = all_sent ? deadline : std::min(deadline, patience);
+    Clock::time_point until =
+        all_sent ? deadline : std::min(deadline, patience);
     if (cancel != nullptr) until = std::min(until, Clock::now() + kCancelCheck);
     gathered->cv.wait_until(lock, until,
                             [&] { return gathered->answers.size() > seen; });
@@ -304,9 +305,10 @@ Status ClusterCatalog::WriteRows(const std::string& name, std::vector<Row> rows,
     if (!record->info.configured()) {
       return Status::Unavailable("collection not configured");
     }
-    const Need need(*record, options.consistency.value_or(
-                                 record->info.replication.write.value_or(
-                                     Consistency::kQuorum)));
+    const Need need(
+        *record,
+        options.consistency.value_or(
+            record->info.replication.write.value_or(Consistency::kQuorum)));
     const Timestamp now = timed.empty() ? 0 : NextTimestamp(newer);
     for (Row* row : timed) row->timestamp = now;
     Writer payload;
@@ -445,7 +447,9 @@ Status ClusterCatalog::Repair(
         missing.push_back(it->second);
       }
     }
-    MetricsRegistry::Instance().Counter("read_repairs_total").Inc(missing.size());
+    MetricsRegistry::Instance()
+        .Counter("read_repairs_total")
+        .Inc(missing.size());
     Writer payload;
     Encode(record, &payload);
     payload.U64(0);
@@ -561,8 +565,7 @@ Result<bool> ClusterCatalog::MergeHits(const KnownRecord& record,
   const auto same = [](const List& a, const List& b) {
     return std::equal(a.hits.begin(), a.hits.end(), b.hits.begin(),
                       b.hits.end(), [](const SearchHit& x, const SearchHit& y) {
-                        return x.id == y.id &&
-                               !NewerThan(x.stamp, y.stamp) &&
+                        return x.id == y.id && !NewerThan(x.stamp, y.stamp) &&
                                !NewerThan(y.stamp, x.stamp);
                       });
   };
@@ -585,11 +588,13 @@ Result<bool> ClusterCatalog::MergeHits(const KnownRecord& record,
   EncodeNames(ids, &payload);
   std::vector<std::string> nodes;
   for (const List& list : lists) nodes.push_back(list.node);
-  const std::vector<Answer> states = AskAll(
-      kStates, payload.Take(), nodes, nodes.size(),
-      std::min(deadline, Clock::now() + kPatience +
-                             std::chrono::milliseconds(ids.size())),
-      [&](const std::vector<Answer>& got) { return got.size() == nodes.size(); });
+  const std::vector<Answer> states =
+      AskAll(kStates, payload.Take(), nodes, nodes.size(),
+             std::min(deadline, Clock::now() + kPatience +
+                                    std::chrono::milliseconds(ids.size())),
+             [&](const std::vector<Answer>& got) {
+               return got.size() == nodes.size();
+             });
   if (LearnFrom(states)) return false;
   struct Newest {
     Db::RowState state;
@@ -609,8 +614,8 @@ Result<bool> ClusterCatalog::MergeHits(const KnownRecord& record,
       state.stamp.version = in.U64();
       had.push_back(state);
       Newest& best = newest[id];
-      if (state.found && (!best.state.found ||
-                          NewerThan(state.stamp, best.state.stamp))) {
+      if (state.found &&
+          (!best.state.found || NewerThan(state.stamp, best.state.stamp))) {
         best = {state, answer.node};
       }
     }
@@ -678,7 +683,8 @@ Result<std::vector<SearchHit>> ClusterCatalog::Find(
   if (!request.like.empty()) {
     auto row = ReadRow(collection, request.like, consistency);
     if (!row.ok()) return row.status();
-    if (row.value().dead(WallMs() * 1000)) return Status::NotFound("document not found");
+    if (row.value().dead(WallMs() * 1000))
+      return Status::NotFound("document not found");
     const auto shape = Shape(collection);
     if (!shape.ok()) return shape.status();
     if (auto st = ResolveLike(*shape.value(), std::move(row.value().vector),
@@ -689,10 +695,9 @@ Result<std::vector<SearchHit>> ClusterCatalog::Find(
   }
   // Older nodes would not understand who asks. What else they do not know is
   // only in collections that they cannot have (CheckLevel).
-  if (std::any_of(peers_.begin(), peers_.end(),
-                  [](const auto& peer) {
-                    return peer->up() && peer->level() < 1;
-                  })) {
+  if (std::any_of(peers_.begin(), peers_.end(), [](const auto& peer) {
+        return peer->up() && peer->level() < 1;
+      })) {
     request.query_id.clear();
   }
   const uint32_t offset = request.offset;
@@ -732,15 +737,13 @@ Result<std::vector<SearchHit>> ClusterCatalog::Find(
     if (LearnFrom(answers)) continue;
     if (!met(answers)) return Failure(answers);
     if (level == Consistency::kOne) {
-      std::erase_if(answers,
-                    [](const Answer& a) { return !Whole(a.reply); });
+      std::erase_if(answers, [](const Answer& a) { return !Whole(a.reply); });
       answers.resize(1);
     }
     std::vector<SearchHit> hits;
-    const auto merged = MergeHits(*record, answers, round >= kMaxSearchRounds,
-                                  deadline, &hits);
-    if (!merged.ok() &&
-        merged.status().code() == StatusCode::kUnavailable &&
+    const auto merged =
+        MergeHits(*record, answers, round >= kMaxSearchRounds, deadline, &hits);
+    if (!merged.ok() && merged.status().code() == StatusCode::kUnavailable &&
         Clock::now() < deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
       continue;  // a node failed meanwhile, or the collection moved
@@ -750,8 +753,9 @@ Result<std::vector<SearchHit>> ClusterCatalog::Find(
       ++round;
       continue;
     }
-    hits.erase(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(
-                                 std::min<size_t>(offset, hits.size())));
+    hits.erase(hits.begin(),
+               hits.begin() + static_cast<std::ptrdiff_t>(
+                                  std::min<size_t>(offset, hits.size())));
     if (hits.size() > top_k) hits.resize(top_k);
     ++searches_;
     return hits;
@@ -778,8 +782,7 @@ Status ClusterCatalog::AskMembers(
     const std::vector<std::string> members = record->Members();
     const std::vector<Answer> answers = AskAll(
         op, payload.Take(), members, members.size(),
-        Clock::now() + kMaintenanceTime,
-        [&](const std::vector<Answer>& got) {
+        Clock::now() + kMaintenanceTime, [&](const std::vector<Answer>& got) {
           return got.size() == members.size();
         });
     if (LearnFrom(answers)) continue;
@@ -808,7 +811,8 @@ Status ClusterCatalog::Flush(const std::string& collection,
     const double flush = seconds();
     const double index = seconds();
     if (stats == nullptr) return;
-    stats->memtable_flush_seconds = std::max(stats->memtable_flush_seconds, flush);
+    stats->memtable_flush_seconds =
+        std::max(stats->memtable_flush_seconds, flush);
     stats->index_build_seconds = std::max(stats->index_build_seconds, index);
   });
 }

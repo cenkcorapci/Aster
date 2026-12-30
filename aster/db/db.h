@@ -119,10 +119,10 @@ class Db {
     // Optional hard cap: full-compact when total segment count reaches this.
     // 0 disables the cap. Kept as a safety net beside size-tiered policy.
     size_t max_segments_before_compact = 8;
-    // Once no write arrived for this long and all graphs are built, segments too
-    // few or too different in size for the triggers above are merged too: each
-    // one costs every search a graph walk. Only segments whose size is at most
-    // compaction_bucket_ratio times that of all smaller ones together are
+    // Once no write arrived for this long and all graphs are built, segments
+    // too few or too different in size for the triggers above are merged too:
+    // each one costs every search a graph walk. Only segments whose size is at
+    // most compaction_bucket_ratio times that of all smaller ones together are
     // rewritten, so data is not rewritten over and over. A memtable with 2048
     // rows or more is flushed after the same pause, as searches go through it
     // row by row. 0 disables both, as does disabling both triggers.
@@ -231,9 +231,8 @@ class Db {
   std::vector<RowState> States(std::span<const RowId> ids) const;
   // Calls `visit` once for the newest version of every row, tombstones
   // included, in no particular order.
-  using RowVisitor =
-      std::function<void(std::string_view id, const RowStamp& stamp,
-                         bool tombstone)>;
+  using RowVisitor = std::function<void(std::string_view id,
+                                        const RowStamp& stamp, bool tombstone)>;
   void ForEachRow(const RowVisitor& visit) const;
 
   // Top-k over memtable + segments; higher score is always better. Exact

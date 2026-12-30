@@ -35,7 +35,8 @@ void Int10Decode(float scale, const int8_t* codes, const uint8_t* extras,
 // Query in float32 against little-endian IEEE binary16 codes (any alignment).
 float Float16L2Squared(const float* query, const uint8_t* codes, size_t n);
 float Float16Dot(const float* query, const uint8_t* codes, size_t n);
-// The same results, bit for bit, for four vectors at a time. Faster than four calls.
+// The same results, bit for bit, for four vectors at a time. Faster than four
+// calls.
 void Float16L2Squared4(const float* query, const uint8_t* const* codes,
                        size_t n, float* out);
 void Float16Dot4(const float* query, const uint8_t* const* codes, size_t n,

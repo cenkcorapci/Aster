@@ -25,8 +25,8 @@ using Vec = std::vector<float>;
 
 std::string FreshDir(const std::string& name) {
   const char* base = std::getenv("TEST_TMPDIR");
-  std::string dir = std::string(base != nullptr ? base : "/tmp") +
-                    "/aster_vectors_" + name;
+  std::string dir =
+      std::string(base != nullptr ? base : "/tmp") + "/aster_vectors_" + name;
   (void)std::system(("rm -rf '" + dir + "'").c_str());
   return dir;
 }
@@ -76,7 +76,8 @@ double Recall(const std::vector<SearchHit>& got,
 std::vector<SearchHit> BruteForce(const std::map<std::string, Vec>& docs,
                                   Metric metric, const Vec& query, size_t k) {
   std::vector<SearchHit> hits;
-  for (const auto& [id, v] : docs) hits.push_back({id, Score(metric, query, v)});
+  for (const auto& [id, v] : docs)
+    hits.push_back({id, Score(metric, query, v)});
   std::stable_sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) {
     return a.score > b.score;
   });
@@ -121,9 +122,11 @@ TEST_P(VectorKinds, FindsWhatBruteForceFinds) {
     ASSERT_TRUE(db->Upsert(row).ok());
   };
   std::vector<Vec> queries;
-  for (int i = 0; i < 25; ++i) queries.push_back(RandomVector(rng, kDim, metric));
+  for (int i = 0; i < 25; ++i)
+    queries.push_back(RandomVector(rng, kDim, metric));
 
-  const bool lossy = encoding != VectorEncoding::kFloat32 && !IsBitMetric(metric);
+  const bool lossy =
+      encoding != VectorEncoding::kFloat32 && !IsBitMetric(metric);
   const auto check = [&](const std::string& when, bool exact,
                          uint32_t probes = 0) {
     double recall = 0.0;
@@ -147,13 +150,13 @@ TEST_P(VectorKinds, FindsWhatBruteForceFinds) {
       // Ties make ids ambiguous, scores not.
       size_t good = 0;
       for (const SearchHit& hit : got.value()) {
-        good += Score(metric, q, docs[hit.id]) >=
-                want.back().score - 1e-3f * (1.0f + std::fabs(want.back().score));
+        good +=
+            Score(metric, q, docs[hit.id]) >=
+            want.back().score - 1e-3f * (1.0f + std::fabs(want.back().score));
       }
       recall += static_cast<double>(good) / 10.0 / queries.size();
     }
-    const double least =
-        encoding == VectorEncoding::kBinaryRabitq ? 0.3 : 0.9;
+    const double least = encoding == VectorEncoding::kBinaryRabitq ? 0.3 : 0.9;
     EXPECT_GE(recall, least) << when;
   };
 
@@ -203,14 +206,14 @@ INSTANTIATE_TEST_SUITE_P(
         Kind{Metric::kHamming, VectorEncoding::kBits, IndexKind::kFlat},
         Kind{Metric::kJaccard, VectorEncoding::kBits, IndexKind::kFlat},
         Kind{Metric::kCosine, VectorEncoding::kInt8Sq, IndexKind::kFlat},
-        Kind{Metric::kCosine, VectorEncoding::kBinaryRabitq,
-             IndexKind::kIvf}));
+        Kind{Metric::kCosine, VectorEncoding::kBinaryRabitq, IndexKind::kIvf}));
 
 // ---------------------------------------------------------------------------
 
 Db::Options NamedOptions(const std::string& dir) {
   Db::Options options;
-  VectorField title{.name = "title", .dimension = 24, .metric = Metric::kCosine};
+  VectorField title{
+      .name = "title", .dimension = 24, .metric = Metric::kCosine};
   VectorField image{.name = "image",
                     .dimension = 33,
                     .metric = Metric::kL2,
@@ -293,7 +296,8 @@ class NamedVectorsTest : public testing::Test {
           ASSERT_TRUE(docs.count(hit.id)) << when << ' ' << hit.id;
         }
         const Metric metric = options_.vectors[f].metric;
-        const float last = BruteForce(docs, metric, queries[f], 10).back().score;
+        const float last =
+            BruteForce(docs, metric, queries[f], 10).back().score;
         for (const SearchHit& hit : got.value()) {
           recall[f] += Score(metric, queries[f], docs.at(hit.id)) >=
                        last - 0.05f * std::fabs(last);
@@ -321,9 +325,8 @@ class NamedVectorsTest : public testing::Test {
         }
         want.push_back({id, sum});
       }
-      std::sort(want.begin(), want.end(), [](const auto& a, const auto& b) {
-        return a.score > b.score;
-      });
+      std::sort(want.begin(), want.end(),
+                [](const auto& a, const auto& b) { return a.score > b.score; });
       want.resize(10);
       auto got = db_->TrySearch(request);
       ASSERT_TRUE(got.ok());
@@ -338,8 +341,8 @@ class NamedVectorsTest : public testing::Test {
           if (it == vectors.end()) continue;
           const FieldScore& got_score = hit.field_scores[scored++];
           ASSERT_EQ(got_score.field, it->first);
-          const float s = Score(options_.vectors[f].metric, queries[f],
-                                it->second);
+          const float s =
+              Score(options_.vectors[f].metric, queries[f], it->second);
           EXPECT_NEAR(got_score.score, s, 0.05f * (1 + std::fabs(s)));
         }
       }
@@ -460,7 +463,8 @@ TEST_F(NamedVectorsTest, RankFusionPrefersRowsGoodInBoth) {
     v[at + 1] = x;
     return v;
   };
-  const auto put = [&](const char* id, float title, std::optional<float> image) {
+  const auto put = [&](const char* id, float title,
+                       std::optional<float> image) {
     NamedVectors vectors{{"title", unit(24, 0, title)}};
     if (image) vectors["image"] = unit(33, 0, *image);
     Row row;
@@ -598,8 +602,9 @@ TEST_F(NamedVectorsTest, DamagedFilesNeverCrash) {
     std::filesystem::remove_all(options_.data_dir);
     std::filesystem::copy(good, options_.data_dir,
                           std::filesystem::copy_options::recursive);
-    const auto file = std::filesystem::path(options_.data_dir) /
-                      std::filesystem::relative(files[rng_() % files.size()], good);
+    const auto file =
+        std::filesystem::path(options_.data_dir) /
+        std::filesystem::relative(files[rng_() % files.size()], good);
     const auto size = std::filesystem::file_size(file);
     if (round % 4 == 0) {
       std::filesystem::resize_file(file, rng_() % size);
@@ -624,11 +629,13 @@ TEST_F(NamedVectorsTest, DamagedFilesNeverCrash) {
 TEST(VectorOptions, Validated) {
   Db::Options options;
   options.data_dir = FreshDir("options");
-  options.vectors = {{.name = "a", .dimension = 3}, {.name = "a", .dimension = 3}};
+  options.vectors = {{.name = "a", .dimension = 3},
+                     {.name = "a", .dimension = 3}};
   EXPECT_FALSE(Db::Open(options).ok());
   options.vectors = {{.name = "a", .dimension = 0}};
   EXPECT_FALSE(Db::Open(options).ok());
-  options.vectors = {{.name = "a", .dimension = 9000}, {.name = "b", .dimension = 9000}};
+  options.vectors = {{.name = "a", .dimension = 9000},
+                     {.name = "b", .dimension = 9000}};
   EXPECT_FALSE(Db::Open(options).ok());
   options.vectors = {{.name = "a",
                       .dimension = 3,

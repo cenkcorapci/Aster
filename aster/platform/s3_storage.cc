@@ -142,7 +142,7 @@ Result<S3Storage::HttpResult> S3Storage::Request(
   const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) return Status::IoError("s3 socket failed");
 
-  sockaddr_in addr {};
+  sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_port = htons(port_);
   if (::inet_pton(AF_INET, host_.c_str(), &addr.sin_addr) != 1) {
@@ -191,8 +191,7 @@ Result<S3Storage::HttpResult> S3Storage::Request(
   const std::string bytes = req.str();
   size_t sent = 0;
   while (sent < bytes.size()) {
-    const ssize_t n =
-        ::send(fd, bytes.data() + sent, bytes.size() - sent, 0);
+    const ssize_t n = ::send(fd, bytes.data() + sent, bytes.size() - sent, 0);
     if (n <= 0) {
       ::close(fd);
       return Status::IoError("s3 send failed");
@@ -447,8 +446,8 @@ Status S3Storage::PutMultipart(const std::string& path,
   for (size_t offset = 0; offset < data.size(); offset += part_size) {
     const size_t n = std::min(part_size, data.size() - offset);
     const std::string part = data.substr(offset, n);
-    const std::string query = "partNumber=" + std::to_string(part_number) +
-                              "&uploadId=" + encoded_id;
+    const std::string query =
+        "partNumber=" + std::to_string(part_number) + "&uploadId=" + encoded_id;
     auto part_resp = Request("PUT", ObjectPath(path), query, part);
     if (!part_resp.ok()) {
       abort();
@@ -508,7 +507,8 @@ Result<size_t> S3Storage::HeadSize(const std::string& path) {
                            std::to_string(resp.value().status));
   }
   const std::string cl = HeaderValue(resp.value().headers, "content-length");
-  if (cl.empty()) return Status::IoError("s3 HeadObject missing Content-Length");
+  if (cl.empty())
+    return Status::IoError("s3 HeadObject missing Content-Length");
   size_t n = 0;
   for (char c : cl) {
     if (c < '0' || c > '9') {
@@ -523,8 +523,8 @@ Result<std::string> S3Storage::RangeGet(const std::string& path, size_t start,
                                         size_t end_inclusive) {
   std::ostringstream range;
   range << "bytes=" << start << "-" << end_inclusive;
-  auto resp = Request("GET", ObjectPath(path), "", "",
-                      {{"Range", range.str()}});
+  auto resp =
+      Request("GET", ObjectPath(path), "", "", {{"Range", range.str()}});
   if (!resp.ok()) return resp.status();
   if (resp.value().status == 404) return Status::NotFound(path);
   if (resp.value().status != 206 && resp.value().status != 200) {
@@ -571,11 +571,10 @@ Result<std::string> S3Storage::ReadRange(const std::string& path, size_t start,
     auto block = ReadBlock(path, bi, object_size);
     if (!block.ok()) return block.status();
     const size_t block_start = bi * bs;
-    const size_t copy_from =
-        start > block_start ? start - block_start : 0;
+    const size_t copy_from = start > block_start ? start - block_start : 0;
     const size_t block_end = block_start + block.value().size();
-    const size_t copy_to_exclusive = end < block_end ? end - block_start
-                                                     : block.value().size();
+    const size_t copy_to_exclusive =
+        end < block_end ? end - block_start : block.value().size();
     if (copy_from < copy_to_exclusive) {
       out.append(block.value().data() + copy_from,
                  copy_to_exclusive - copy_from);

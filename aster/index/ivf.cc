@@ -110,12 +110,12 @@ Result<IvfLists> IvfLists::Build(Metric metric, const IvfParams& params,
   };
   const size_t n = rows.size();
   const uint32_t dim = vectors.dimension();
-  const auto wanted =
-      params.lists > 0
-          ? params.lists
-          : static_cast<uint32_t>(std::lround(std::sqrt(static_cast<double>(n))));
-  const uint32_t lists = static_cast<uint32_t>(
-      std::min<size_t>({std::max(wanted, 1u), kMaxLists, std::max<size_t>(n, 1)}));
+  const auto wanted = params.lists > 0
+                          ? params.lists
+                          : static_cast<uint32_t>(
+                                std::lround(std::sqrt(static_cast<double>(n))));
+  const uint32_t lists = static_cast<uint32_t>(std::min<size_t>(
+      {std::max(wanted, 1u), kMaxLists, std::max<size_t>(n, 1)}));
 
   const Metric grouping = GroupingMetric(metric);
   const FloatKernel kernel = KernelFor(grouping);
@@ -130,8 +130,8 @@ Result<IvfLists> IvfLists::Build(Metric metric, const IvfParams& params,
   std::mt19937_64 rng(seed);
   size_t sample_size = std::min(n, size_t{lists} * kSamplePerList);
   sample_size = std::min(
-      sample_size, std::max<size_t>(
-                       size_t{lists} * 4,
+      sample_size,
+      std::max<size_t>(size_t{lists} * 4,
                        kMaxSampleBytes / (std::max(dim, 1u) * sizeof(float))));
   sample_size = std::min(sample_size, n);
   std::vector<uint32_t> picks;
@@ -166,7 +166,8 @@ Result<IvfLists> IvfLists::Build(Metric metric, const IvfParams& params,
     if (cancelled()) return Status::Unavailable("ivf build cancelled");
     For(sample_size, threads, [&](size_t begin, size_t end) {
       for (size_t i = begin; i < end && !cancelled(); ++i) {
-        nearest[i] = Nearest(kernel, sign, centroids.data(), lists, sample_at(i));
+        nearest[i] =
+            Nearest(kernel, sign, centroids.data(), lists, sample_at(i));
       }
     });
     std::vector<double> sums(centroid_words, 0.0);
@@ -186,8 +187,7 @@ Result<IvfLists> IvfLists::Build(Metric metric, const IvfParams& params,
         continue;
       }
       for (uint32_t d = 0; d < dim; ++d) {
-        centroid[d] =
-            static_cast<float>(sums[size_t{c} * dim + d] / counts[c]);
+        centroid[d] = static_cast<float>(sums[size_t{c} * dim + d] / counts[c]);
       }
       if (unit) ScaleToUnit(centroid);
     }
@@ -228,17 +228,16 @@ Result<IvfLists> IvfLists::Build(Metric metric, const IvfParams& params,
 
 Status IvfLists::Write(
     const std::function<Status(std::string_view)>& sink) const {
-  uint32_t header[kHeaderWords] = {
-      kMagic,
-      kFormatVersion,
-      static_cast<uint32_t>(metric_),
-      dimension_,
-      lists_,
-      row_count(),
-      probes_,
-      0,
-      static_cast<uint32_t>(segment_id_),
-      static_cast<uint32_t>(segment_id_ >> 32)};
+  uint32_t header[kHeaderWords] = {kMagic,
+                                   kFormatVersion,
+                                   static_cast<uint32_t>(metric_),
+                                   dimension_,
+                                   lists_,
+                                   row_count(),
+                                   probes_,
+                                   0,
+                                   static_cast<uint32_t>(segment_id_),
+                                   static_cast<uint32_t>(segment_id_ >> 32)};
   uint32_t crc = 0;
   const auto put = [&](const void* data, size_t bytes) -> Status {
     if (bytes == 0) return Status::Ok();
@@ -340,9 +339,9 @@ class IvfIndex final : public VectorIndex {
     const FloatKernel kernel = KernelFor(ProbingMetric(metric_));
     const float sign = IsDistance(ProbingMetric(metric_)) ? -1.0f : 1.0f;
     for (uint32_t c = 0; c < count; ++c) {
-      order[c] = {sign * kernel(query.data(), lists_.centroid(c).data(),
-                                query.size()),
-                  c};
+      order[c] = {
+          sign * kernel(query.data(), lists_.centroid(c).data(), query.size()),
+          c};
     }
     const auto better = [](const auto& a, const auto& b) {
       return a.first != b.first ? a.first > b.first : a.second < b.second;
@@ -366,7 +365,8 @@ class IvfIndex final : public VectorIndex {
       });
     }
     std::vector<RowHit> hits;
-    for (const auto& e : heap.TakeSorted()) hits.push_back({e.ordinal, e.score});
+    for (const auto& e : heap.TakeSorted())
+      hits.push_back({e.ordinal, e.score});
     if (prepared.approximate()) {
       for (RowHit& hit : hits) {
         hit.score = prepared.Precise((*live_slots_)[hit.ordinal]);
@@ -402,7 +402,8 @@ class IvfIndex final : public VectorIndex {
           }
           return slots[members[i]];
         },
-        0, members.size(), [&](size_t i, float score) {
+        0, members.size(),
+        [&](size_t i, float score) {
           if (hidden != nullptr && hidden->Contains(members[i])) return;
           ++*found;
           heap.Push(score, members[i]);
