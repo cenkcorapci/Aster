@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <limits>
 #include <string>
 
 #include "aster/core/cbor.h"
@@ -146,6 +147,32 @@ TEST(Cbor, LargeIntAndByteString) {
   auto dec_map = Decode(enc_map.value());
   ASSERT_TRUE(dec_map.ok());
   EXPECT_EQ(dec_map.value().as_map().at("blob").as_bytes(), payload);
+}
+
+TEST(Cbor, JsonEdgeCases) {
+  // The smallest integer survives.
+  const Value least = Value::Int(std::numeric_limits<int64_t>::min());
+  EXPECT_EQ(Decode(Encode(least).value()).value(), least);
+  EXPECT_FALSE(Decode(std::string("\x3b\x80\0\0\0\0\0\0\0", 9)).ok());
+  EXPECT_EQ(ParseJson("-9223372036854775808").value(), least);
+  // Beyond int64.
+  EXPECT_EQ(ParseJson("18446744073709551616").value().as_float(), 0x1p64);
+  // A character of two escapes, and halves of one.
+  EXPECT_EQ(ParseJson(R"("\ud83d\ude00!")").value().as_string(),
+            "\xf0\x9f\x98\x80!");
+  EXPECT_EQ(ParseJson(R"("\u20ac")").value().as_string(), "\xe2\x82\xac");
+  for (const char* bad : {R"("\ud83d")", R"("\ude00")", R"("\ud83d\u0041")",
+                          R"("\ud83dxx")", R"("\u12")", R"("\u12g4")"}) {
+    EXPECT_FALSE(ParseJson(bad).ok()) << bad;
+  }
+  // Deep input must not use up the stack.
+  EXPECT_FALSE(ParseJson(std::string(1'000'000, '[')).ok());
+  std::string deep;
+  for (int i = 0; i < 100'000; ++i) deep += "{\"a\":";
+  EXPECT_FALSE(ParseJson(deep).ok());
+  EXPECT_TRUE(ParseJson(std::string(90, '[') + std::string(90, ']')).ok());
+  EXPECT_EQ(ToJson(Value::Float(std::numeric_limits<double>::infinity())),
+            "null");
 }
 
 TEST(Cbor, JsonParseErrors) {

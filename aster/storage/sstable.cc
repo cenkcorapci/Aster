@@ -105,9 +105,16 @@ uint64_t ReadU64(std::string_view b, size_t& off) {
 
 uint64_t Align8(uint64_t n) { return (n + 7) & ~uint64_t{7}; }
 
+// A block larger than this is not compressed: reading it back would take a
+// buffer of that size, on the word of the file alone.
+constexpr size_t kMaxUncompressed = 256ull << 20;
+
 Result<std::string> CompressBlockImage(const std::string& uncompressed,
                                        CompressionCodec codec) {
   if (codec == CompressionCodec::kNone) return uncompressed;
+  if (uncompressed.size() > kMaxUncompressed) {
+    return Status::InvalidArgument("block too large to compress");
+  }
 #if !ASTER_ENABLE_COMPRESSION
   return Status::InvalidArgument("compression disabled in this build");
 #else
@@ -155,11 +162,14 @@ Result<std::string> DecompressBlockImage(const char* on_disk,
   if (codec == CompressionCodec::kLz4) {
     // LZ4 does not store the size of the image, and too small a buffer looks
     // the same as damaged data. So try 8 times the input, at least 64 KiB, and
-    // double that up to three times.
-    size_t cap = std::max(on_disk_len * 8, size_t{65536});
-    constexpr size_t kMaxUncompressed = 256ull << 20;  // 256 MiB
-    if (cap > kMaxUncompressed) cap = kMaxUncompressed;
-    for (int attempt = 0; attempt < 4; ++attempt) {
+    // double that up to the most that LZ4 can make of the input: 255 times.
+    if (on_disk_len > static_cast<size_t>(LZ4_MAX_INPUT_SIZE)) {
+      return Status::Corruption("lz4 block too large");
+    }
+    const size_t most =
+        std::min(std::max(on_disk_len * 255, size_t{65536}), kMaxUncompressed);
+    size_t cap = std::min(std::max(on_disk_len * 8, size_t{65536}), most);
+    for (;;) {
       std::string out(cap, '\0');
       const int n = LZ4_decompress_safe(on_disk, out.data(),
                                         static_cast<int>(on_disk_len),
@@ -168,8 +178,8 @@ Result<std::string> DecompressBlockImage(const char* on_disk,
         out.resize(static_cast<size_t>(n));
         return out;
       }
-      if (cap >= kMaxUncompressed) break;
-      cap = std::min(cap * 2, kMaxUncompressed);
+      if (cap >= most) break;
+      cap = std::min(cap * 2, most);
     }
     return Status::Corruption("lz4 decompress failed");
   }
@@ -178,7 +188,8 @@ Result<std::string> DecompressBlockImage(const char* on_disk,
         ZSTD_getFrameContentSize(on_disk, on_disk_len);
     size_t cap = 0;
     if (frame_size != ZSTD_CONTENTSIZE_ERROR &&
-        frame_size != ZSTD_CONTENTSIZE_UNKNOWN && frame_size < (256ull << 20)) {
+        frame_size != ZSTD_CONTENTSIZE_UNKNOWN &&
+        frame_size <= kMaxUncompressed) {
       cap = static_cast<size_t>(frame_size);
     } else {
       cap = std::max(on_disk_len * 8, size_t{65536});

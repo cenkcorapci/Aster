@@ -19,7 +19,7 @@ memory-mapped immutable segments.
 
 ```bash
 docker run -d --name aster -p 127.0.0.1:8080:8080 -v aster-data:/data \
-  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:1.10.0 \
+  -e ASTER_DATA_DIR=/data ghcr.io/cenkcorapci/aster:1.10.1 \
   serve --host 0.0.0.0 --port 8080
 ```
 

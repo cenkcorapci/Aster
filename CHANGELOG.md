@@ -3,6 +3,22 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
+## [1.10.1] - 2026-12-30
+
+Fixes in the C++ library. The HTTP server and the clients work as in 1.10.0.
+
+### Fixed
+- S3 storage refuses an `https://` endpoint. It has no TLS, and used to send such requests, access
+  key included, without encryption.
+- File storage lists objects in directories, as memory and S3 storage do, and no longer lists files
+  that a crash left unfinished.
+- Compressed segment files whose blocks shrink to less than a 64th can be opened again. Blocks of
+  more than 256 MiB are refused when writing instead of when reading.
+- JSON for metadata: characters written as two `\u` escapes, integers beyond 64 bits, the smallest
+  64-bit integer, and an error instead of a crash for input nested too deeply.
+- A range check for mapped files that very large lengths could pass, and the number of entries that
+  the page cache reports.
+
 ## [1.10.0] - 2026-12-30
 
 Made for small servers: indexes need less memory while they are built, a new encoding is almost

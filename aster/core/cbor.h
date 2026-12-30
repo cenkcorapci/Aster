@@ -97,9 +97,9 @@ Result<std::string> Encode(const Value& value);
 Result<Value> Decode(std::string_view cbor);
 
 // Parse a JSON document into a Value (maps, arrays, strings, ints, floats,
-// bools, null). Numbers without a fractional/exponent part become kInt, cut to
-// the range of int64; the others kFloat. Of equal keys the first one counts.
-// Nesting is not limited, so this is not for untrusted input.
+// bools, null). Numbers without a fractional/exponent part become kInt if they
+// fit int64; the others kFloat. Of equal keys the first one counts. Refuses
+// more than 100 levels of nesting and halves of surrogate pairs.
 Result<Value> ParseJson(std::string_view json);
 
 // Serialize a Value to a compact JSON string. Byte strings are emitted as

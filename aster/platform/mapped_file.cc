@@ -93,7 +93,7 @@ Result<std::shared_ptr<MappedFile>> MappedFile::Open(const std::string& path) {
 }
 
 std::span<const uint8_t> MappedFile::slice(size_t offset, size_t len) const {
-  if (data_ == nullptr || len == 0 || offset > size_ || offset + len > size_) {
+  if (data_ == nullptr || len == 0 || offset > size_ || len > size_ - offset) {
     return {};
   }
   return {data_ + offset, len};

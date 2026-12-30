@@ -16,8 +16,8 @@ namespace aster {
 // requests, such as LocalStack or the in-process FakeS3Server used in tests.
 struct S3Config {
   // Base URL without trailing slash, e.g. "http://127.0.0.1:4566".
-  // The host must be an IPv4 address: names are not resolved. https:// only
-  // changes the default port, there is no TLS.
+  // The host must be an IPv4 address: names are not resolved. There is no TLS,
+  // so https:// is refused.
   std::string endpoint;
   std::string bucket;
   std::string region = "us-east-1";

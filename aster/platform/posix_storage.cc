@@ -4,16 +4,20 @@
 
 #include "aster/platform/posix_storage.h"
 
-#include <dirent.h>
 #include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <string_view>
 
 namespace aster {
 namespace {
+
+// While Put() writes an object, its file has this at the end of the name.
+constexpr std::string_view kTempSuffix = ".aster-tmp";
 
 Status MkdirParents(const std::string& file_path) {
   const auto slash = file_path.find_last_of('/');
@@ -36,6 +40,7 @@ Status MkdirParents(const std::string& file_path) {
 bool IsSafeRelativePath(const std::string& path) {
   if (path.empty()) return true;
   if (path[0] == '/' || path.find('\0') != std::string::npos) return false;
+  if (path.ends_with(kTempSuffix)) return false;
   size_t i = 0;
   while (i < path.size()) {
     while (i < path.size() && path[i] == '/') ++i;
@@ -68,7 +73,7 @@ Status PosixStorage::Put(const std::string& path, const std::string& data) {
   }
   const std::string full = root_ + "/" + path;
   if (auto st = MkdirParents(full); !st.ok()) return st;
-  const std::string tmp = full + ".tmp";
+  const std::string tmp = full + std::string(kTempSuffix);
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if (!out) return Status::IoError("open failed: " + tmp);
@@ -108,15 +113,22 @@ Result<std::vector<std::string>> PosixStorage::List(const std::string& prefix) {
   if (!IsSafeRelativePath(prefix)) {
     return Status::InvalidArgument("path escapes storage root");
   }
+  // Objects are files in the root and in the directories below it.
+  namespace fs = std::filesystem;
   std::vector<std::string> out;
-  DIR* dir = ::opendir(root_.c_str());
-  if (!dir) return Status::IoError("opendir failed: " + root_);
-  while (dirent* ent = ::readdir(dir)) {
-    const std::string name = ent->d_name;
-    if (name == "." || name == "..") continue;
-    if (name.compare(0, prefix.size(), prefix) == 0) out.push_back(name);
+  std::error_code error;
+  fs::recursive_directory_iterator it(root_, error);
+  for (; !error && it != fs::recursive_directory_iterator();
+       it.increment(error)) {
+    std::error_code gone;  // an object may be removed meanwhile
+    if (!it->is_regular_file(gone)) continue;
+    std::string name = it->path().string().substr(root_.size() + 1);
+    if (name.starts_with(prefix) && !name.ends_with(kTempSuffix)) {
+      out.push_back(std::move(name));
+    }
   }
-  ::closedir(dir);
+  if (error) return Status::IoError("list failed: " + root_);
+  std::sort(out.begin(), out.end());
   return out;
 }
 

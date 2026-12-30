@@ -8,8 +8,8 @@ namespace aster {
 
 // POSIX filesystem StorageBackend (files under a root directory). Paths are
 // relative to the root; absolute ones and those with "." or ".." are refused
-// with kInvalidArgument. Put() creates missing directories. List() sees the
-// entries of the root itself only, not those of directories in it.
+// with kInvalidArgument, and so are those ending in ".aster-tmp", the name of a
+// file that Put() has not finished. Put() creates missing directories.
 class PosixStorage final : public StorageBackend {
  public:
   explicit PosixStorage(std::string root);

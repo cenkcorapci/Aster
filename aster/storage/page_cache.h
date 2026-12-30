@@ -68,6 +68,7 @@ class PageCache {
       stats_.bytes -= it->second.data.size();
       lru_.erase(it->second.lru);
       map_.erase(it);
+      --stats_.entries;
     }
     while (stats_.bytes + bytes.size() > budget_bytes_ && !lru_.empty()) {
       EvictOneLocked();

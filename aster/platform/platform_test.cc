@@ -3,6 +3,8 @@
 #include <sys/stat.h>
 
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 #include "aster/platform/memory_storage.h"
@@ -78,6 +80,33 @@ TEST(PosixStorage, MissingAndListAndOverwrite) {
   ASSERT_TRUE(listed.ok());
   ASSERT_EQ(listed.value().size(), 1u);
   EXPECT_EQ(listed.value()[0], "a.dat");
+}
+
+TEST(PosixStorage, ListsBelowDirectories) {
+  const std::string root = ::testing::TempDir() + "/aster_posix_nested";
+  std::filesystem::remove_all(root);
+  ::mkdir(root.c_str(), 0755);
+  PosixStorage store(root);
+  for (const char* name : {"dir/y", "dir/x", "dir/sub/z", "other"}) {
+    ASSERT_TRUE(store.Put(name, "1").ok());
+  }
+  // What a crash leaves of an unfinished Put().
+  std::ofstream(root + "/dir/w.aster-tmp") << "half";
+  using Names = std::vector<std::string>;
+  EXPECT_EQ(store.List("dir/").value(), (Names{"dir/sub/z", "dir/x", "dir/y"}));
+  EXPECT_EQ(store.List("").value(),
+            (Names{"dir/sub/z", "dir/x", "dir/y", "other"}));
+  EXPECT_FALSE(store.Put("a.aster-tmp", "1").ok());
+}
+
+TEST(S3Storage, RefusesHttps) {
+  S3Config cfg;
+  cfg.endpoint = "https://127.0.0.1:1";
+  cfg.bucket = "b";
+  S3Storage store(cfg);
+  const Status st = store.Put("a", "1");
+  EXPECT_EQ(st.code(), StatusCode::kInvalidArgument);
+  EXPECT_NE(st.message().find("https"), std::string::npos) << st.message();
 }
 
 TEST(PosixStorage, TrailingSlashRoot) {

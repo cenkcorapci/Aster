@@ -755,6 +755,25 @@ TEST(Sstable, Lz4RoundTripAndSmaller) {
   std::remove(lz4_path.c_str());
 }
 
+// Such a block shrinks to less than a hundredth.
+TEST(Sstable, ReadsBlocksThatCompressVeryWell) {
+  const std::string path = ::testing::TempDir() + "/seg_dense.ast";
+  Row row;
+  row.id = "a";
+  row.timestamp = 1;
+  row.vector = {1.0f};
+  row.metadata.assign(20 << 20, '\0');
+  for (const auto codec : {CompressionCodec::kLz4, CompressionCodec::kZstd}) {
+    SstableWriteOptions opts;
+    opts.compression = codec;
+    ASSERT_TRUE(WriteSstable(path, 1, Metric::kL2, {row}, opts).ok());
+    auto reader = SstableReader::Open(path);
+    ASSERT_TRUE(reader.ok()) << reader.status().message();
+    EXPECT_EQ(reader.value()->Get("a")->metadata, row.metadata);
+  }
+  std::remove(path.c_str());
+}
+
 TEST(Sstable, ZstdRoundTripAndSmaller) {
   const auto rows = MakeCompressibleRows(64);
   const std::string none_path = ::testing::TempDir() + "/seg_none_z.ast";

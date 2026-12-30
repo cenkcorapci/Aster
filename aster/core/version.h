@@ -6,13 +6,13 @@
 
 #define ASTER_VERSION_MAJOR 1
 #define ASTER_VERSION_MINOR 10
-#define ASTER_VERSION_PATCH 0
+#define ASTER_VERSION_PATCH 1
 
-#define ASTER_VERSION_STRING "1.10.0"
+#define ASTER_VERSION_STRING "1.10.1"
 
 // True when (major, minor, patch) is at least (maj, min, pat).
-#define ASTER_VERSION_AT_LEAST(maj, min, pat)                       \
-  ((ASTER_VERSION_MAJOR > (maj)) ||                                 \
+#define ASTER_VERSION_AT_LEAST(maj, min, pat)                     \
+  ((ASTER_VERSION_MAJOR > (maj)) ||                               \
    (ASTER_VERSION_MAJOR == (maj) && ASTER_VERSION_MINOR > (min)) || \
    (ASTER_VERSION_MAJOR == (maj) && ASTER_VERSION_MINOR == (min) && \
     ASTER_VERSION_PATCH >= (pat)))

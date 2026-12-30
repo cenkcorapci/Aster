@@ -28,11 +28,10 @@ Status ParseEndpoint(const std::string& endpoint, std::string* host,
     rest = rest.substr(7);
     *port = 80;
   } else if (rest.rfind("https://", 0) == 0) {
-    // There is no TLS: requests go out in plain text, to port 443.
-    rest = rest.substr(8);
-    *port = 443;
+    return Status::InvalidArgument(
+        "S3 endpoint: https is not supported, there is no TLS");
   } else {
-    return Status::InvalidArgument("S3 endpoint must be http(s)://...");
+    return Status::InvalidArgument("S3 endpoint must be http://...");
   }
   while (!rest.empty() && rest.back() == '/') rest.pop_back();
   const auto slash = rest.find('/');
@@ -163,6 +162,13 @@ Result<S3Storage::HttpResult> S3Storage::Request(
     const std::string& query, const std::string& body,
     const std::vector<std::pair<std::string, std::string>>& extra_headers)
     const {
+  if (host_.empty()) {
+    std::string host;
+    uint16_t port = 0;
+    // Again, for what is wrong with it.
+    auto st = ParseEndpoint(config_.endpoint, &host, &port);
+    if (!st.ok()) return st;
+  }
   if (host_.empty() || config_.bucket.empty()) {
     return Status::InvalidArgument("S3 endpoint/bucket not configured");
   }

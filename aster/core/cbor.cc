@@ -4,10 +4,14 @@
 #include "aster/core/cbor.h"
 
 #include <cctype>
+#include <cerrno>
+#include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <type_traits>
 
@@ -127,6 +131,10 @@ Status EncodeValue(const Value& value, std::string* out) {
   return Status::InvalidArgument("unknown CBOR value type");
 }
 
+// Every level of nesting is a recursion. Without a limit, a few kilobytes of
+// input could use up the stack.
+constexpr int kMaxDepth = 100;
+
 // Reads values from `in` at `pos`. A failed read leaves `pos` anywhere, so
 // decoding ends there.
 struct Decoder {
@@ -173,9 +181,6 @@ struct Decoder {
     return s;
   }
 
-  // Every level is a recursion. Without a limit, a few kilobytes of input could
-  // use up the stack.
-  static constexpr int kMaxDepth = 100;
   Result<Value> DecodeOne() {
     if (depth_ >= kMaxDepth) return Status::InvalidArgument("CBOR too deep");
     ++depth_;
@@ -237,7 +242,7 @@ Result<Value> Decoder::DecodeValue() {
     case kMajorNegative: {
       auto arg = ReadArg(ai);
       if (!arg.ok()) return arg.status();
-      if (arg.value() >=
+      if (arg.value() >
           static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
         return Status::InvalidArgument("CBOR negative exceeds int64");
       }
@@ -325,7 +330,38 @@ size_t SkipWs(std::string_view s, size_t i) {
   return i;
 }
 
-Result<Value> ParseJsonValue(std::string_view s, size_t* i);
+Result<Value> ParseJsonValue(std::string_view s, size_t* i, int depth);
+
+// The four hex digits at `at`; nothing if they are not all there.
+std::optional<uint32_t> ParseHex4(std::string_view s, size_t at) {
+  if (at + 4 > s.size()) return std::nullopt;
+  uint32_t code = 0;
+  const char* end = s.data() + at + 4;
+  const auto [stop, error] = std::from_chars(s.data() + at, end, code, 16);
+  if (error != std::errc() || stop != end) return std::nullopt;
+  return code;
+}
+
+void AppendUtf8(uint32_t code, std::string* out) {
+  const auto put = [out](uint32_t byte) {
+    out->push_back(static_cast<char>(byte));
+  };
+  if (code <= 0x7f) {
+    put(code);
+  } else if (code <= 0x7ff) {
+    put(0xc0 | (code >> 6));
+    put(0x80 | (code & 0x3f));
+  } else if (code <= 0xffff) {
+    put(0xe0 | (code >> 12));
+    put(0x80 | ((code >> 6) & 0x3f));
+    put(0x80 | (code & 0x3f));
+  } else {
+    put(0xf0 | (code >> 18));
+    put(0x80 | ((code >> 12) & 0x3f));
+    put(0x80 | ((code >> 6) & 0x3f));
+    put(0x80 | (code & 0x3f));
+  }
+}
 
 Result<std::string> ParseJsonString(std::string_view s, size_t* i) {
   if (*i >= s.size() || s[*i] != '"') {
@@ -366,35 +402,20 @@ Result<std::string> ParseJsonString(std::string_view s, size_t* i) {
           out.push_back('\t');
           break;
         case 'u': {
-          if (*i + 5 >= s.size()) {
-            return Status::InvalidArgument("JSON \\u escape truncated");
-          }
-          unsigned code = 0;
-          for (int k = 0; k < 4; ++k) {
-            const char h = s[*i + 2 + k];
-            code <<= 4;
-            if (h >= '0' && h <= '9') {
-              code |= static_cast<unsigned>(h - '0');
-            } else if (h >= 'a' && h <= 'f') {
-              code |= static_cast<unsigned>(h - 'a' + 10);
-            } else if (h >= 'A' && h <= 'F') {
-              code |= static_cast<unsigned>(h - 'A' + 10);
-            } else {
-              return Status::InvalidArgument("JSON \\u bad hex");
+          auto code = ParseHex4(s, *i + 2);
+          if (!code) return Status::InvalidArgument("JSON bad \\u escape");
+          // Characters beyond 16 bits are two escapes, a surrogate pair. Half
+          // of one is not a character.
+          if (*code >= 0xd800 && *code <= 0xdfff) {
+            const auto low = s.substr(*i + 6, 2) == "\\u" ? ParseHex4(s, *i + 8)
+                                                          : std::nullopt;
+            if (*code > 0xdbff || !low || *low < 0xdc00 || *low > 0xdfff) {
+              return Status::InvalidArgument("JSON unpaired surrogate");
             }
+            code = 0x10000 + ((*code - 0xd800) << 10) + (*low - 0xdc00);
+            *i += 6;
           }
-          // To UTF-8. Each escape stands for itself: the two halves of a
-          // surrogate pair are not joined.
-          if (code <= 0x7f) {
-            out.push_back(static_cast<char>(code));
-          } else if (code <= 0x7ff) {
-            out.push_back(static_cast<char>(0xc0 | (code >> 6)));
-            out.push_back(static_cast<char>(0x80 | (code & 0x3f)));
-          } else {
-            out.push_back(static_cast<char>(0xe0 | (code >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3f)));
-            out.push_back(static_cast<char>(0x80 | (code & 0x3f)));
-          }
+          AppendUtf8(*code, &out);
           *i += 6;
           continue;
         }
@@ -436,9 +457,10 @@ Result<Value> ParseJsonNumber(std::string_view s, size_t* i) {
   const std::string token(s.substr(start, *i - start));
   if (!is_float) {
     char* end = nullptr;
-    // Out of range, strtoll() returns the nearest int64.
+    errno = 0;
     const long long v = std::strtoll(token.c_str(), &end, 10);
-    if (end == token.c_str() + token.size()) {
+    // Beyond int64, a float is as near as it gets.
+    if (errno != ERANGE && end == token.c_str() + token.size()) {
       return Value::Int(static_cast<int64_t>(v));
     }
   }
@@ -450,7 +472,7 @@ Result<Value> ParseJsonNumber(std::string_view s, size_t* i) {
   return Value::Float(d);
 }
 
-Result<Value> ParseJsonArray(std::string_view s, size_t* i) {
+Result<Value> ParseJsonArray(std::string_view s, size_t* i, int depth) {
   if (*i >= s.size() || s[*i] != '[') {
     return Status::InvalidArgument("JSON array expected");
   }
@@ -462,7 +484,7 @@ Result<Value> ParseJsonArray(std::string_view s, size_t* i) {
     return Value::FromArray(std::move(a));
   }
   while (*i < s.size()) {
-    auto el = ParseJsonValue(s, i);
+    auto el = ParseJsonValue(s, i, depth + 1);
     if (!el.ok()) return el.status();
     a.push_back(std::move(el.value()));
     *i = SkipWs(s, *i);
@@ -480,7 +502,7 @@ Result<Value> ParseJsonArray(std::string_view s, size_t* i) {
   return Status::InvalidArgument("JSON array not terminated");
 }
 
-Result<Value> ParseJsonObject(std::string_view s, size_t* i) {
+Result<Value> ParseJsonObject(std::string_view s, size_t* i, int depth) {
   if (*i >= s.size() || s[*i] != '{') {
     return Status::InvalidArgument("JSON object expected");
   }
@@ -499,7 +521,7 @@ Result<Value> ParseJsonObject(std::string_view s, size_t* i) {
       return Status::InvalidArgument("JSON object expects ':'");
     }
     ++(*i);
-    auto val = ParseJsonValue(s, i);
+    auto val = ParseJsonValue(s, i, depth + 1);
     if (!val.ok()) return val.status();
     m.emplace(std::move(key.value()), std::move(val.value()));
     *i = SkipWs(s, *i);
@@ -517,7 +539,8 @@ Result<Value> ParseJsonObject(std::string_view s, size_t* i) {
   return Status::InvalidArgument("JSON object not terminated");
 }
 
-Result<Value> ParseJsonValue(std::string_view s, size_t* i) {
+Result<Value> ParseJsonValue(std::string_view s, size_t* i, int depth) {
+  if (depth >= kMaxDepth) return Status::InvalidArgument("JSON too deep");
   *i = SkipWs(s, *i);
   if (*i >= s.size()) return Status::InvalidArgument("JSON truncated");
   const char c = s[*i];
@@ -547,8 +570,8 @@ Result<Value> ParseJsonValue(std::string_view s, size_t* i) {
     if (!str.ok()) return str.status();
     return Value::String(std::move(str.value()));
   }
-  if (c == '{') return ParseJsonObject(s, i);
-  if (c == '[') return ParseJsonArray(s, i);
+  if (c == '{') return ParseJsonObject(s, i, depth);
+  if (c == '[') return ParseJsonArray(s, i, depth);
   if (c == '-' || c == '+' || std::isdigit(static_cast<unsigned char>(c))) {
     return ParseJsonNumber(s, i);
   }
@@ -606,6 +629,10 @@ void AppendJson(const Value& value, std::string* out) {
       out->append(std::to_string(value.as_int()));
       break;
     case Value::Type::kFloat: {
+      if (!std::isfinite(value.as_float())) {
+        out->append("null");  // JSON has no infinity and no NaN
+        break;
+      }
       std::ostringstream oss;
       // Enough digits to get the same double back.
       oss.precision(std::numeric_limits<double>::max_digits10);
@@ -695,7 +722,7 @@ Result<Value> Decode(std::string_view cbor_bytes) {
 
 Result<Value> ParseJson(std::string_view json) {
   size_t i = 0;
-  auto v = ParseJsonValue(json, &i);
+  auto v = ParseJsonValue(json, &i, /*depth=*/0);
   if (!v.ok()) return v.status();
   i = SkipWs(json, i);
   if (i != json.size()) {
