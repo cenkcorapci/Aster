@@ -27,7 +27,7 @@ namespace {
 
 constexpr uint32_t kMagic = 0x4E545341;  // "ASTN"
 // Changes when nodes of different releases could misunderstand each other.
-constexpr uint32_t kProtocol = 1;
+constexpr uint32_t kProtocol = 2;
 // Sizes in bytes. Before the key is checked, only little is accepted.
 constexpr uint32_t kMaxHello = 4096;
 constexpr uint32_t kMaxFrame = 256u << 20;
@@ -243,8 +243,9 @@ void InternodeServer::Serve(int fd) {
   const auto stopped = [this] { return stop_.load(); };
   uint8_t tag = 0;
   std::string payload;
-  // The greeting: [magic][protocol][key][id of this node][id of the other].
-  // Answered with tag 0, or 1 and the reason.
+  // The greeting: [magic][protocol][key][id of this node, or nothing for
+  // whoever is here][id of the other]. Answered with tag 0, or 1 and the
+  // reason.
   const auto hello_by = Clock::now() + kHelloTime;
   if (!ReceiveFrame(fd, kMaxHello, hello_by, stopped, &tag, &payload)) return;
   Reader hello(payload);
@@ -252,12 +253,13 @@ void InternodeServer::Serve(int fd) {
   const uint32_t protocol = hello.U32();
   const std::string_view key = hello.Bytes();
   const std::string_view target = hello.Bytes();
+  const std::string from(hello.Bytes());
   std::string error;
   if (magic != kMagic || !SameKey(key, options_.key)) {
     error = "wrong API key";
   } else if (protocol != kProtocol) {
     error = "incompatible release";
-  } else if (target != options_.node_id) {
+  } else if (!target.empty() && target != options_.node_id) {
     error = "this address belongs to node " + options_.node_id;
   }
   if (!SendFrame(fd, error.empty() ? 0 : 1, error, hello_by, stopped) ||
@@ -267,7 +269,7 @@ void InternodeServer::Serve(int fd) {
   while (ReceiveFrame(fd, kMaxFrame, kForever, stopped, &tag, &payload)) {
     Reply reply;
     try {
-      reply = handler_(tag, payload);
+      reply = handler_(tag, payload, from);
     } catch (const std::exception& e) {
       reply.status = Status::Internal(e.what());
     }
@@ -292,7 +294,9 @@ Peer::Peer(Options options) : options_(std::move(options)) {
   std::signal(SIGPIPE, SIG_IGN);
 }
 
-Peer::~Peer() {
+Peer::~Peer() { Stop(); }
+
+void Peer::Stop() {
   stop_.store(true);
   // Taking the lock once makes sure that no worker is between its look at stop_
   // and its wait, where it would miss the signal.
@@ -301,16 +305,19 @@ Peer::~Peer() {
   }
   work_ready_.notify_all();
   for (std::thread& worker : workers_) worker.join();
+  workers_.clear();
   for (Request& request : queue_) {
     request.done({Status::Unavailable("shutting down"), false, {}});
   }
+  queue_.clear();
   for (int fd : idle_) ::close(fd);
+  idle_.clear();
 }
 
 Result<int> Peer::Connect(Clock::time_point deadline) {
   deadline = std::min(deadline, Clock::now() + kHelloTime);
   const auto fail = [&](const std::string& why) {
-    return Status::Unavailable("node " + options_.id + ": " + why);
+    return Status::Unavailable("node " + Name() + ": " + why);
   };
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
@@ -391,8 +398,7 @@ Reply Peer::Call(uint8_t op, std::string_view payload,
   }
   for (;;) {
     if (Aborted(even_if_down)) {
-      return {
-          Status::Unavailable("node " + options_.id + " is down"), false, {}};
+      return {Status::Unavailable("node " + Name() + " is down"), false, {}};
     }
     int fd = -1;
     {
@@ -423,23 +429,23 @@ Reply Peer::Call(uint8_t op, std::string_view payload,
     // An old connection may have ended with an earlier life of the node. All
     // requests may be repeated.
     if (reused && closed) continue;
-    return {Status::Unavailable("node " + options_.id + " did not answer"),
-            false,
-            {}};
+    return {
+        Status::Unavailable("node " + Name() + " did not answer"), false, {}};
   }
 }
 
 void Peer::Send(uint8_t op, std::shared_ptr<const std::string> payload,
-                Clock::time_point deadline, Callback done) {
+                Clock::time_point deadline, Callback done, bool even_if_down) {
   Status refused;
-  if (Aborted(false)) {
-    refused = Status::Unavailable("node " + options_.id + " is down");
-  } else {
+  {
+    // Under the lock, so that Stop() sees every thread that this starts.
     std::lock_guard lock(mu_);
-    if (queue_.size() >= kMaxQueued ||
-        (!queue_.empty() &&
-         queued_bytes_ + payload->size() > kMaxQueuedBytes)) {
-      refused = Status::Unavailable("node " + options_.id + " is overloaded");
+    if (Aborted(even_if_down)) {
+      refused = Status::Unavailable("node " + Name() + " is down");
+    } else if (queue_.size() >= kMaxQueued ||
+               (!queue_.empty() &&
+                queued_bytes_ + payload->size() > kMaxQueuedBytes)) {
+      refused = Status::Unavailable("node " + Name() + " is overloaded");
     } else {
       // One more thread if those that wait have enough to do already.
       if (idle_workers_ <= queue_.size() && workers_.size() < kMaxWorkers) {
@@ -451,7 +457,8 @@ void Peer::Send(uint8_t op, std::shared_ptr<const std::string> payload,
       }
       if (refused.ok()) {
         queued_bytes_ += payload->size();
-        queue_.push_back({op, std::move(payload), deadline, std::move(done)});
+        queue_.push_back(
+            {op, std::move(payload), deadline, std::move(done), even_if_down});
         work_ready_.notify_one();
         return;
       }
@@ -471,12 +478,13 @@ void Peer::Work() {
     queue_.pop_front();
     queued_bytes_ -= request.payload->size();
     lock.unlock();
-    Reply reply = Clock::now() < request.deadline
-                      ? Call(request.op, *request.payload, request.deadline)
-                      : Reply{Status::Unavailable("node " + options_.id +
-                                                  " is overloaded"),
-                              false,
-                              {}};
+    Reply reply =
+        Clock::now() < request.deadline
+            ? Call(request.op, *request.payload, request.deadline,
+                   request.even_if_down)
+            : Reply{Status::Unavailable("node " + Name() + " is overloaded"),
+                    false,
+                    {}};
     request.done(std::move(reply));
     // Lets go of the payload and the callback while the lock is free.
     request = {};

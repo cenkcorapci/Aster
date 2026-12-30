@@ -2,9 +2,10 @@
 
 // Requests between nodes: TCP, one request at a time per connection. A
 // connection begins with the shared key and the ids of both ends, so that a
-// wrong address cannot pass for another node. Not encrypted. ClusterCatalog has
-// one InternodeServer and a Peer for every other node; what the requests mean
-// is its business.
+// wrong address cannot pass for another node; only a seed, whose id is not
+// known yet, is greeted without one. Not encrypted. ClusterCatalog has one
+// InternodeServer and a Peer for every other node; what the requests mean is
+// its business.
 
 #include <atomic>
 #include <chrono>
@@ -37,8 +38,10 @@ struct Reply {
   bool ok() const { return status.ok() && !stale; }
 };
 
-// Must not wait for other nodes: these may be waiting for this one.
-using Handler = std::function<Reply(uint8_t op, std::string_view payload)>;
+// Must not wait for other nodes: these may be waiting for this one. `from` is
+// the id that the sender gave in its greeting.
+using Handler = std::function<Reply(uint8_t op, std::string_view payload,
+                                    const std::string& from)>;
 
 // Answers other nodes. The handler is called from many threads at once, one for
 // each connection.
@@ -86,7 +89,7 @@ class Peer {
  public:
   struct Options {
     std::string self;  // this node's id
-    std::string id;
+    std::string id;    // empty: whoever is at the address
     std::string host;
     uint16_t port = 0;
     std::string key;
@@ -94,8 +97,11 @@ class Peer {
   using Callback = std::function<void(Reply)>;
 
   explicit Peer(Options options);
-  // Fails what is still under way; every callback has returned then.
+  // Fails what is still under way; every callback has returned then. Never
+  // on one of its own threads, that is, never in a callback.
   ~Peer();
+  // The same, ahead of the destructor. Nothing can be sent afterwards.
+  void Stop();
   Peer(const Peer&) = delete;
   Peer& operator=(const Peer&) = delete;
 
@@ -104,19 +110,19 @@ class Peer {
     return options_.host + ":" + std::to_string(options_.port);
   }
 
-  // Whether the last heartbeat was answered, and not long ago: the next one may
-  // hang, for example in a name lookup. Requests to a node that is down fail at
-  // once, except with `even_if_down`.
+  // Whether the gossip thread found it up, and not long ago: that thread may
+  // hang itself. Requests to a node that is down fail at once, except with
+  // `even_if_down`.
   bool up() const { return Clock::now().time_since_epoch() < up_until_.load(); }
   void set_up(bool up) {
     up_until_.store(up ? (Clock::now() + kUpTime).time_since_epoch()
                        : Clock::duration::zero());
     if (up) slow_.store(false);
   }
-  // It let a request wait. Others are asked first until the next heartbeat.
+  // It let a request wait. Others are asked first until the next gossip round.
   bool slow() const { return slow_.load(); }
   void set_slow() { slow_.store(true); }
-  // What its release can do, as its heartbeats say; 0 before 1.9.
+  // What its release can do, as its gossip says.
   uint32_t level() const { return level_.load(); }
   void set_level(uint32_t level) { level_.store(level); }
 
@@ -127,7 +133,8 @@ class Peer {
   // Returns at once; `done` gets the answer on another thread, or on this one
   // if the request cannot be sent.
   void Send(uint8_t op, std::shared_ptr<const std::string> payload,
-            Clock::time_point deadline, Callback done);
+            Clock::time_point deadline, Callback done,
+            bool even_if_down = false);
 
  private:
   struct Request {
@@ -135,7 +142,10 @@ class Peer {
     std::shared_ptr<const std::string> payload;
     Clock::time_point deadline;
     Callback done;
+    bool even_if_down = false;
   };
+  // For messages: the id, or the address of a seed.
+  std::string Name() const { return options_.id.empty() ? address() : id(); }
 
   // A socket after the greeting. The caller closes it.
   Result<int> Connect(Clock::time_point deadline);
@@ -151,8 +161,7 @@ class Peer {
   void Work();
 
   const Options options_;
-  // Longer than the pause between two heartbeats (repair.cc) and a slow
-  // answer.
+  // Longer than the pause between two gossip rounds (topology.cc).
   static constexpr auto kUpTime = std::chrono::seconds(4);
   std::atomic<Clock::duration> up_until_{Clock::duration::zero()};
   std::atomic<bool> slow_{false};

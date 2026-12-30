@@ -49,14 +49,28 @@ void Encode(const Record& record, Writer* out) {
   out->Bool(record.dropped);
   EncodeNames(record.replicas, out);
   EncodeNames(record.target, out);
+  if (record.is_topology()) {
+    out->U32(static_cast<uint32_t>(record.topology.size()));
+    for (const Member& member : record.topology) {
+      out->Bytes(member.id);
+      out->Bytes(member.datacenter);
+      out->Bytes(member.rack);
+      out->U8(static_cast<uint8_t>(member.state));
+      out->Bool(member.voter);
+    }
+    out->Bool(record.settled);
+    EncodeNames(record.previous_voters, out);
+  }
   const Replication& replication = record.info.replication;
   out->U32(replication.factor);
   out->U8(
       static_cast<uint8_t>(replication.write.value_or(Consistency::kQuorum)));
   out->U8(
       static_cast<uint8_t>(replication.read.value_or(Consistency::kQuorum)));
-  out->Bytes(record.dropped || record.seq == 0 ? std::string()
-                                               : Catalog::ToLine(record.info));
+  // The topology has no collection info.
+  out->Bytes(record.dropped || record.seq == 0 || record.is_topology()
+                 ? std::string()
+                 : Catalog::ToLine(record.info));
 }
 
 Result<Record> DecodeRecord(Reader* in) {
@@ -69,14 +83,46 @@ Result<Record> DecodeRecord(Reader* in) {
   record.dropped = in->Bool();
   record.replicas = DecodeNames(in);
   record.target = DecodeNames(in);
+  bool members_ok = true;
+  if (record.is_topology()) {
+    // Three lengths, the state and the flag.
+    record.topology.resize(in->Count(14));
+    const std::string* before = nullptr;
+    for (Member& member : record.topology) {
+      member.id = in->String();
+      // Sorted, and none twice.
+      members_ok = members_ok && (before == nullptr || *before < member.id);
+      before = &member.id;
+      member.datacenter = in->String();
+      member.rack = in->String();
+      const uint8_t state = in->U8();
+      member.voter = in->Bool();
+      members_ok = members_ok && state >= 1 && state <= 2 &&
+                   Catalog::ValidateName(member.id).ok();
+      member.state = static_cast<MemberState>(state);
+    }
+    record.settled = in->Bool();
+    record.previous_voters = DecodeNames(in);
+    members_ok =
+        members_ok &&
+        std::is_sorted(record.previous_voters.begin(),
+                       record.previous_voters.end()) &&
+        std::adjacent_find(record.previous_voters.begin(),
+                           record.previous_voters.end()) ==
+            record.previous_voters.end() &&
+        std::all_of(record.previous_voters.begin(),
+                    record.previous_voters.end(), [](const std::string& id) {
+                      return Catalog::ValidateName(id).ok();
+                    });
+  }
   Replication replication;
   replication.factor = in->U32();
   const uint8_t write = in->U8();
   const uint8_t read = in->U8();
   const std::string line = in->String();
   // 2 is the highest value of Consistency.
-  if (!in->ok() || write > 2 || read > 2 ||
-      !Catalog::ValidateName(record.name).ok()) {
+  if (!in->ok() || write > 2 || read > 2 || !members_ok ||
+      (!record.is_topology() && !Catalog::ValidateName(record.name).ok())) {
     return Status::Corruption("malformed collection record");
   }
   if (!line.empty()) {

@@ -74,18 +74,13 @@ void ClusterCatalog::Gate::Open() {
   cv_.notify_all();
 }
 
-Reply ClusterCatalog::Handle(uint8_t op, std::string_view payload) const {
+Reply ClusterCatalog::Handle(uint8_t op, std::string_view payload,
+                             const std::string& from) const {
+  // Anybody with the key may gossip, ask for records and propose: that is how
+  // a node joins. The rest is for members.
   switch (op) {
-    case kPing: {
-      const bool ready = Ready();
-      std::lock_guard lock(mu_);
-      Writer out;
-      out.Bool(joined_);
-      out.Bool(ready);
-      out.U64(RecordsDigestLocked());
-      out.U32(kLevel);
-      return Answered(out);
-    }
+    case kGossip:
+      return Gossip(payload);
     case kRecords:
       return Records(payload);
     case kPrepare:
@@ -98,6 +93,14 @@ Reply ClusterCatalog::Handle(uint8_t op, std::string_view payload) const {
       if (!record.ok() || !in.Done()) return Malformed();
       return Refuse(Learn(record.value()));
     }
+    default:
+      break;
+  }
+  if (from != self_ && FindMember(*Topology(), from) == nullptr) {
+    return Refuse(Status::Unavailable("node " + from +
+                                      " is not a member of the cluster"));
+  }
+  switch (op) {
     case kQueries: {
       Reader in(payload);
       const std::string client = in.String();

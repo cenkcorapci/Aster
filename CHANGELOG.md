@@ -5,6 +5,13 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 
 ## [Unreleased]
 
+### Cluster
+- Nodes discover each other through gossip. Configure each node's advertised address and seed
+  addresses. A small set of voters agrees on membership and collection changes.
+- Nodes record a rack and a data center, and copies are placed across them.
+- The internode protocol and cluster state format changed. Back up the cluster and upgrade all
+  nodes together. See [cluster upgrades](docs/cluster.md#operation).
+
 ### Performance
 - IVF training skips redundant centroid comparisons for vectors with at least 128 dimensions
   and produces byte-identical indexes.

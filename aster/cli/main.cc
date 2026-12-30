@@ -68,8 +68,11 @@ void PrintUsage(const char* argv0) {
       "  ASTER_API_KEY    Optional API key for serve; required in a cluster\n"
       "\n"
       "Cluster (docs/cluster.md), for serve and serve-rpc:\n"
-      "  --node-id ID                       or ASTER_NODE_ID\n"
-      "  --cluster-nodes ID=HOST:PORT,...   or ASTER_CLUSTER_NODES\n"
+      "  --node-id ID                      or ASTER_NODE_ID\n"
+      "  --cluster-address HOST:PORT       or ASTER_CLUSTER_ADDRESS\n"
+      "  --cluster-seeds HOST:PORT,...     or ASTER_CLUSTER_SEEDS\n"
+      "  --datacenter NAME                 or ASTER_DATACENTER\n"
+      "  --rack NAME                       or ASTER_RACK\n"
       "\n"
       "TOML config:\n"
       "  --config PATH    Loads server, catalog and cluster knobs\n"
@@ -192,20 +195,49 @@ bool IsLoopback(const std::string& host) { return host.starts_with("127."); }
 // file, so that all nodes can share one.
 struct ClusterFlags {
   std::string node_id;
-  std::string nodes;  // separated by commas
+  std::string address;
+  std::string seeds;  // separated by commas
+  std::string datacenter;
+  std::string rack;
 
   ClusterFlags() {
-    if (const char* id = std::getenv("ASTER_NODE_ID")) node_id = id;
-    if (const char* list = std::getenv("ASTER_CLUSTER_NODES")) nodes = list;
+    const auto env = [](const char* name, std::string* to) {
+      if (const char* value = std::getenv(name)) *to = value;
+    };
+    env("ASTER_NODE_ID", &node_id);
+    env("ASTER_CLUSTER_ADDRESS", &address);
+    env("ASTER_CLUSTER_SEEDS", &seeds);
+    env("ASTER_DATACENTER", &datacenter);
+    env("ASTER_RACK", &rack);
+  }
+  // True if `argv[*i]` is one of the flags; its value is taken then.
+  bool Take(int argc, char** argv, int* i) {
+    for (const auto& [flag, to] :
+         {std::pair{"--node-id", &node_id},
+          std::pair{"--cluster-address", &address},
+          std::pair{"--cluster-seeds", &seeds},
+          std::pair{"--datacenter", &datacenter}, std::pair{"--rack", &rack}}) {
+      if (std::strcmp(argv[*i], flag) != 0) continue;
+      if (*i + 1 >= argc) {
+        std::fprintf(stderr, "missing value for %s\n", flag);
+        std::exit(2);
+      }
+      *to = argv[++*i];
+      return true;
+    }
+    return false;
   }
   void ApplyTo(aster::cli::TomlClusterConfig* config) const {
     if (!node_id.empty()) config->node_id = node_id;
-    if (nodes.empty()) return;
-    config->nodes.emplace();
-    for (size_t begin = 0; begin <= nodes.size();) {
-      const size_t end = std::min(nodes.find(',', begin), nodes.size());
+    if (!address.empty()) config->address = address;
+    if (!datacenter.empty()) config->datacenter = datacenter;
+    if (!rack.empty()) config->rack = rack;
+    if (seeds.empty()) return;
+    config->seeds.emplace();
+    for (size_t begin = 0; begin <= seeds.size();) {
+      const size_t end = std::min(seeds.find(',', begin), seeds.size());
       if (end > begin) {
-        config->nodes->push_back(nodes.substr(begin, end - begin));
+        config->seeds->push_back(seeds.substr(begin, end - begin));
       }
       begin = end + 1;
     }
@@ -230,13 +262,13 @@ aster::Result<std::unique_ptr<aster::CollectionStore>> OpenStore(
   take(config.catalog.idle_compaction_ms, &local.idle_compaction_ms);
 
   const aster::cli::TomlClusterConfig& cluster = config.cluster;
-  if (!cluster.nodes.has_value()) {
-    // Without this, a node whose list got lost would serve what it has.
-    if (cluster.node_id.has_value() ||
-        ::access((data_dir + "/CLUSTER").c_str(), F_OK) == 0) {
+  if (!cluster.node_id && !cluster.address && !cluster.seeds) {
+    // Without this, a node whose settings got lost would serve what it has.
+    if (::access((data_dir + "/CLUSTER").c_str(), F_OK) == 0) {
       return aster::Status::InvalidArgument(
-          "cluster: this is a node of a cluster, but its nodes are not "
-          "configured (cluster.nodes or ASTER_CLUSTER_NODES)");
+          "cluster: this is a node of a cluster, but it is not configured as "
+          "one (cluster.node_id and cluster.address, or ASTER_NODE_ID and "
+          "ASTER_CLUSTER_ADDRESS)");
     }
     auto catalog = aster::Catalog::Open(std::move(local));
     if (!catalog.ok()) {
@@ -250,16 +282,11 @@ aster::Result<std::unique_ptr<aster::CollectionStore>> OpenStore(
   aster::cluster::ClusterOptions options;
   options.key = api_key;
   take(cluster.node_id, &options.node_id);
-  for (const std::string& text : *cluster.nodes) {
-    auto node = aster::cluster::ParseNode(text);
-    if (!node.ok()) return node.status();
-    if (node.value().port == 0) {
-      return aster::Status::InvalidArgument("cluster node \"" + text +
-                                            "\": invalid port");
-    }
-    options.nodes.push_back(std::move(node).value());
-  }
-  take(cluster.leaving, &options.leaving);
+  take(cluster.address, &options.address);
+  take(cluster.seeds, &options.seeds);
+  take(cluster.datacenter, &options.datacenter);
+  take(cluster.rack, &options.rack);
+  take(cluster.voters, &options.voters);
   take(cluster.host, &options.host);
   take(cluster.replication_factor, &options.replication_factor);
   take(cluster.write_consistency, &options.write_consistency);
@@ -271,8 +298,8 @@ aster::Result<std::unique_ptr<aster::CollectionStore>> OpenStore(
   auto opened = aster::cluster::ClusterCatalog::Open(std::move(options),
                                                      std::move(local));
   if (!opened.ok()) return opened.status();
-  std::printf("cluster node %s of %zu, listening to the others on port %u\n",
-              cluster.node_id->c_str(), cluster.nodes->size(),
+  std::printf("cluster node %s, listening to the others on port %u\n",
+              opened.value()->Cluster()->node_id.c_str(),
               opened.value()->port());
   return std::unique_ptr<aster::CollectionStore>(
       std::make_unique<aster::PartitionedStore>(std::move(opened).value()));
@@ -317,10 +344,7 @@ int RunServe(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--port") == 0) {
       port = ParsePortOrExit(need("--port"));
       port_set = true;
-    } else if (std::strcmp(argv[i], "--node-id") == 0) {
-      cluster.node_id = need("--node-id");
-    } else if (std::strcmp(argv[i], "--cluster-nodes") == 0) {
-      cluster.nodes = need("--cluster-nodes");
+    } else if (cluster.Take(argc, argv, &i)) {
     } else if (std::strcmp(argv[i], "--api-key") == 0) {
       api_key = need("--api-key");
     } else {
@@ -435,10 +459,7 @@ int RunServeRpc(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--port") == 0) {
       port = ParsePortOrExit(need("--port"));
       port_set = true;
-    } else if (std::strcmp(argv[i], "--node-id") == 0) {
-      cluster.node_id = need("--node-id");
-    } else if (std::strcmp(argv[i], "--cluster-nodes") == 0) {
-      cluster.nodes = need("--cluster-nodes");
+    } else if (cluster.Take(argc, argv, &i)) {
     } else if (std::strcmp(argv[i], "--tls") == 0) {
       tls = true;
     } else if (std::strcmp(argv[i], "--tls-insecure") == 0) {

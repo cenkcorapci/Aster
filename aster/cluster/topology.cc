@@ -1,0 +1,713 @@
+// Who the nodes of the cluster are: gossip, joining, and the maintenance of
+// the topology record. One thread gossips (GossipLoop); joining and
+// maintenance run on the maintenance thread of repair.cc. The rules are in
+// membership.h, the agreement on the record in schema.cc. Follows
+// tla/AsterMembership.tla; docs/consistency.md, "Why the nodes of a cluster
+// can change", explains it.
+
+#include <algorithm>
+#include <chrono>
+
+#include "aster/cluster/cluster_catalog.h"
+#include "aster/metrics/metrics.h"
+
+namespace aster::cluster {
+namespace {
+
+// A gossip exchange that takes longer has failed.
+constexpr auto kGossipTime = std::chrono::milliseconds(1500);
+
+Reply Malformed() {
+  return {Status::InvalidArgument("malformed request"), false, {}};
+}
+
+}  // namespace
+
+RecordPtr ClusterCatalog::Topology() const {
+  std::lock_guard lock(mu_);
+  return topology_->known;
+}
+
+// A node seen in gossip gets its peer here if the gossip round has not made it
+// yet: a message can bring the address before the next round does.
+std::shared_ptr<Peer> ClusterCatalog::FindPeer(const std::string& id) const {
+  {
+    std::lock_guard lock(peers_mu_);
+    const auto it = peers_.find(id);
+    if (it != peers_.end()) return it->second;
+  }
+  std::string address;
+  bool up = false;
+  uint32_t level = 0;
+  {
+    std::lock_guard lock(gossip_mu_);
+    const auto& endpoints = gossiper_.endpoint_states();
+    const auto it = endpoints.find(id);
+    if (it == endpoints.end()) return nullptr;
+    address = it->second.app.address;
+    level = it->second.app.level;
+    up = gossiper_.IsUp(id);
+  }
+  // Addresses in gossip were checked when they were decoded.
+  if (address.empty()) return nullptr;
+  const NodeAddress parsed = ParseAddress(address).value();
+  std::lock_guard lock(peers_mu_);
+  std::shared_ptr<Peer>& peer = peers_[id];
+  if (peer == nullptr) {
+    peer = std::make_shared<Peer>(
+        Peer::Options{self_, id, parsed.host, parsed.port, options_.key});
+    peer->set_up(up);
+    peer->set_level(level);
+  }
+  return peer;
+}
+
+std::vector<std::shared_ptr<Peer>> ClusterCatalog::Peers() const {
+  std::lock_guard lock(peers_mu_);
+  std::vector<std::shared_ptr<Peer>> out;
+  out.reserve(peers_.size());
+  for (const auto& [_, peer] : peers_) out.push_back(peer);
+  return out;
+}
+
+bool ClusterCatalog::Up(const std::string& node) const {
+  if (node == self_) return true;
+  const auto peer = FindPeer(node);
+  return peer != nullptr && peer->up();
+}
+
+std::optional<ClusterState> ClusterCatalog::Cluster() const {
+  const bool ready = Ready();
+  ClusterState state;
+  state.node_id = self_;
+  RecordPtr topology;
+  NodeState self;
+  {
+    std::lock_guard lock(mu_);
+    topology = topology_->known;
+    self.error = join_error_;
+  }
+  self.id = self_;
+  self.address = options_.address;
+  self.self = self.up = true;
+  self.ready = ready;
+  state.epoch = topology->epoch();
+  state.settled = topology->settled;
+  self.datacenter = options_.datacenter;
+  self.rack = options_.rack;
+  self.state = "joining";
+  std::lock_guard lock(gossip_mu_);
+  const auto& endpoints = gossiper_.endpoint_states();
+  for (const Member& member : topology->topology) {
+    NodeState node;
+    if (member.id == self_) {
+      node = self;
+    } else {
+      node.id = member.id;
+      const auto it = endpoints.find(member.id);
+      const bool known = it != endpoints.end();
+      node.up = gossiper_.IsUp(member.id);
+      if (known) node.address = it->second.app.address;
+      const bool joined = known && it->second.app.joined;
+      node.ready = node.up && joined && it->second.app.ready;
+      node.error = !known     ? "no contact yet"
+                   : !node.up ? "does not answer"
+                   : !joined  ? "joining the cluster"
+                              : "";
+    }
+    node.datacenter = member.datacenter;
+    node.rack = member.rack;
+    node.state = member.state == MemberState::kLeaving ? "leaving" : "normal";
+    node.voter = member.voter;
+    state.nodes.push_back(std::move(node));
+  }
+  if (FindMember(*topology, self_) == nullptr) {
+    state.nodes.push_back(std::move(self));
+  }
+  return state;
+}
+
+// ---------------------------------------------------------------------------
+// Gossip
+// ---------------------------------------------------------------------------
+
+void ClusterCatalog::GossipLoop() {
+  while (!Stopping()) {
+    GossipRound();
+    std::unique_lock lock(wake_mu_);
+    wake_.wait_for(lock, std::chrono::milliseconds(options_.gossip_interval_ms),
+                   [&] { return Stopping(); });
+  }
+}
+
+std::string ClusterCatalog::GossipState() const {
+  GossipWire message;
+  message.from = self_;
+  {
+    std::lock_guard lock(mu_);
+    message.has_topology = topology_->known->seq != 0;
+    message.digest = RecordsDigestLocked();
+  }
+  {
+    std::lock_guard lock(gossip_mu_);
+    message.states = gossiper_.endpoint_states();
+  }
+  if (!announce_.load()) message.states.erase(self_);
+  Writer out;
+  Encode(message, &out);
+  return out.Take();
+}
+
+void ClusterCatalog::MergeGossip(const GossipWire& message) const {
+  const RecordPtr topology = Topology();
+  // Whether the sender tells of itself, or only listens.
+  const bool direct = message.states.count(message.from) > 0;
+  // Up or down as the gossip says now, for the peers that are not told of it
+  // until the next round.
+  struct Heard {
+    std::string id;
+    bool up;
+    uint32_t level;
+  };
+  std::vector<Heard> heard;
+  {
+    std::lock_guard lock(gossip_mu_);
+    GossipMessage accepted;
+    if (direct) accepted.from = message.from;
+    for (const auto& [id, state] : message.states) {
+      if (id == self_ && state.app.address != options_.address) {
+        // Somebody else has this id, or had it. TryJoin decides.
+        if (!twin_ || twin_->heartbeat != state.heartbeat) {
+          twin_ = Twin{state.heartbeat, state.app.address, Clock::now()};
+        }
+      }
+      // A node that is neither a member nor known is not taken from hearsay:
+      // one that was removed would come back for ever.
+      if (id == message.from || gossiper_.Has(id) ||
+          FindMember(*topology, id) != nullptr) {
+        accepted.states[id] = state;
+      }
+    }
+    gossiper_.Ingest(accepted);
+    for (const auto& [id, state] : accepted.states) {
+      if (id != self_) {
+        heard.push_back({id, gossiper_.IsUp(id), state.app.level});
+      }
+    }
+  }
+  for (const Heard& node : heard) {
+    if (const auto peer = FindPeer(node.id)) {
+      peer->set_up(node.up);
+      peer->set_level(node.level);
+    }
+  }
+  if (!direct) return;
+  std::lock_guard lock(mu_);
+  met_.insert(message.from);
+}
+
+Reply ClusterCatalog::Gossip(std::string_view payload) const {
+  Reader in(payload);
+  const auto message = DecodeGossip(&in);
+  if (!message.ok()) return Malformed();
+  MergeGossip(message.value());
+  return {Status::Ok(), false, GossipState()};
+}
+
+bool ClusterCatalog::GossipAnswered(const Reply& reply, Peer* seed) const {
+  if (!reply.ok()) return false;
+  Reader in(reply.body);
+  const auto decoded = DecodeGossip(&in);
+  if (!decoded.ok()) return false;
+  const GossipWire& message = decoded.value();
+  if (message.from == self_) return false;
+  if (message.has_topology) cluster_exists_.store(true);
+  MergeGossip(message);
+  Writer payload;
+  {
+    std::lock_guard lock(mu_);
+    const uint64_t mine = RecordsDigestLocked();
+    if (!message.has_topology || message.digest == mine) {
+      return !message.has_topology;
+    }
+    payload.U64(mine);
+  }
+  payload.Bool(false);
+  // The other node knows different records. Some may be news here.
+  const std::shared_ptr<Peer> peer = FindPeer(message.from);
+  Peer* const from = seed != nullptr ? seed : peer.get();
+  if (from == nullptr) return false;
+  const Reply records =
+      from->Call(kRecords, payload.str(), Deadline(), /*even_if_down=*/true);
+  if (records.ok()) LearnAll(records.body);
+  return false;
+}
+
+void ClusterCatalog::GossipRound() {
+  const bool ready = Ready();
+  ApplicationState app;
+  app.address = options_.address;
+  app.level = kLevel;
+  app.ready = ready;
+  app.datacenter = options_.datacenter;
+  app.rack = options_.rack;
+  RecordPtr topology;
+  {
+    std::lock_guard lock(mu_);
+    topology = topology_->known;
+    app.joined = joined_;
+    app.digest = RecordsDigestLocked();
+  }
+  const bool member = FindMember(*topology, self_) != nullptr;
+
+  // What the gossip says of the others now.
+  struct Seen {
+    std::string id, address;
+    uint32_t level;
+    bool up;
+  };
+  std::vector<Seen> seen;
+  {
+    std::lock_guard lock(gossip_mu_);
+    gossiper_.SetFailureThreshold(DetectorFor(options_.gossip_interval_ms,
+                                              options_.failure_timeout_ms,
+                                              topology->topology.size())
+                                      .threshold);
+    gossiper_.SetLocal(app);
+    gossiper_.Heartbeat();
+    gossiper_.Tick();
+    std::vector<std::string> gone;
+    for (const auto& [id, state] : gossiper_.endpoint_states()) {
+      if (id == self_) continue;
+      const bool up = gossiper_.IsUp(id);
+      // A node that is neither a member nor up is forgotten: it was removed,
+      // or gave up joining. If it comes back, it says so itself.
+      if (!up && topology->seq > 0 && FindMember(*topology, id) == nullptr) {
+        gone.push_back(id);
+      } else if (!state.app.address.empty()) {
+        seen.push_back({id, state.app.address, state.app.level, up});
+      }
+    }
+    for (const std::string& id : gone) gossiper_.Remove(id);
+  }
+
+  // Peers follow: one for every node with an address, at that address.
+  std::vector<std::string> came_up, went_down, live, down;
+  std::set<std::string> up_now;
+  {
+    std::map<std::string_view, std::string_view> addresses;
+    for (const Seen& node : seen) addresses[node.id] = node.address;
+    std::lock_guard lock(peers_mu_);
+    for (auto it = peers_.begin(); it != peers_.end();) {
+      const auto now = addresses.find(it->first);
+      if (now != addresses.end() && now->second == it->second->address()) {
+        ++it;
+        continue;
+      }
+      it->second->set_up(false);
+      retired_.push_back(std::move(it->second));
+      it = peers_.erase(it);
+    }
+    for (const Seen& node : seen) {
+      std::shared_ptr<Peer>& peer = peers_[node.id];
+      if (peer == nullptr) {
+        // DecodeGossip has checked the address.
+        const NodeAddress address = ParseAddress(node.address).value();
+        peer = std::make_shared<Peer>(Peer::Options{
+            self_, node.id, address.host, address.port, options_.key});
+      }
+      peer->set_up(node.up);
+      peer->set_level(node.level);
+      if (node.up) up_now.insert(node.id);
+      if (FindMember(*topology, node.id) != nullptr) {
+        (node.up ? live : down).push_back(node.id);
+      }
+    }
+  }
+  // Nobody can get hold of a retired peer any more, so one that only this
+  // list has is not in use.
+  std::erase_if(retired_, [](const std::shared_ptr<Peer>& peer) {
+    return peer.use_count() == 1;
+  });
+  for (const std::string& id : up_now) {
+    if (was_up_.count(id) == 0) came_up.push_back(id);
+  }
+  for (const std::string& id : was_up_) {
+    if (up_now.count(id) == 0) went_down.push_back(id);
+  }
+  was_up_ = std::move(up_now);
+  if (!went_down.empty()) {
+    // They miss writes from now on, whoever sends them.
+    std::lock_guard lock(mu_);
+    for (const auto& [_, entry] : entries_) {
+      if (!entry->known->Has(self_)) continue;
+      for (const std::string& id : went_down) {
+        if (entry->known->Has(id)) entry->dirty.insert(id);
+      }
+    }
+  }
+  MetricsRegistry::Instance()
+      .Gauge("cluster_nodes_up")
+      .Set(static_cast<int64_t>(live.size()) + 1);
+  if (!came_up.empty()) Wake();
+
+  // Exchange state with some of them. The answers come on other threads, so
+  // that a node that hangs does not hold up the heartbeat of this one.
+  std::vector<std::string> seeds;
+  for (const auto& peer : seed_peers_) seeds.push_back(peer->address());
+  const bool all_seeds = !member || live.empty();
+  const GossipTargets targets =
+      ChooseGossipTargets(live, down, seeds, all_seeds, RandomBits);
+  const auto payload = std::make_shared<const std::string>(GossipState());
+  const Clock::time_point deadline = Clock::now() + kGossipTime;
+  for (const std::string& id : targets.nodes) {
+    if (const auto peer = FindPeer(id)) {
+      peer->Send(
+          kGossip, payload, deadline,
+          [this](Reply reply) { GossipAnswered(reply, nullptr); },
+          /*even_if_down=*/true);
+    }
+  }
+  // An unanswered seed may belong to a cluster that already exists.
+  const auto pending_clear =
+      std::make_shared<std::atomic<size_t>>(targets.seeds.size());
+  for (const std::string& address : targets.seeds) {
+    const auto peer = std::find_if(
+        seed_peers_.begin(), seed_peers_.end(),
+        [&](const auto& seed) { return seed->address() == address; });
+    (*peer)->Send(
+        kGossip, payload, deadline,
+        [this, seed = peer->get(), pending_clear, all_seeds](Reply reply) {
+          const bool clear = GossipAnswered(reply, seed);
+          if (all_seeds && clear && pending_clear->fetch_sub(1) == 1) {
+            seeds_clear_.store(true);
+            Wake();
+          }
+        },
+        /*even_if_down=*/true);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Joining
+// ---------------------------------------------------------------------------
+
+bool ClusterCatalog::TryJoin() {
+  const auto wait = [&](std::string why) {
+    std::lock_guard lock(mu_);
+    join_error_ = std::move(why);
+    return false;
+  };
+  const RecordPtr topology = Topology();
+  if (topology->seq == 0) {
+    // No cluster known. Only the node that the others look for first begins
+    // one, and only after every peer seed confirms it knows of none.
+    if (!options_.seeds.empty() && options_.seeds[0] != options_.address) {
+      return wait("waiting for a seed that knows the cluster");
+    }
+    if (cluster_exists_.load()) return wait("learning the cluster");
+    if (!seed_peers_.empty() && !seeds_clear_.load()) {
+      return wait("waiting for every seed before bootstrapping");
+    }
+    return Bootstrap();
+  }
+  RecordPtr joining_topology;
+  if (FindMember(*topology, self_) == nullptr) {
+    if (!local_->ListCollections().empty()) {
+      return wait(
+          "only the first node of a cluster may bring collections; start this "
+          "one with an empty data directory");
+    }
+    announce_.store(true);
+    if (!RefreshFromVoters().ok()) {
+      return wait("waiting for a majority of the voters");
+    }
+    const auto added = Propose(
+        kTopologyName,
+        [&](const Record& current) -> Result<Record> {
+          if (FindMember(current, self_) != nullptr) {
+            return Status::Unavailable("changed meanwhile");
+          }
+          Record next = current;
+          PutMember(&next, {self_, options_.datacenter, options_.rack,
+                            MemberState::kNormal, false});
+          return next;
+        },
+        /*joining=*/true);
+    if (!added.ok()) return wait(added.status().message());
+    if (const Status refreshed = RefreshFromVoters(); !refreshed.ok()) {
+      return wait(refreshed.message());
+    }
+    joining_topology = Topology();
+  } else {
+    // The topology has this id, but this node does not remember to have
+    // joined. It lost its disk; or it is another node that was given the id of
+    // one that runs. Listen for that one before saying anything.
+    const Clock::time_point now = Clock::now();
+    if (!listening_since_) listening_since_ = now;
+    const auto timeout = std::chrono::milliseconds(options_.failure_timeout_ms);
+    {
+      std::lock_guard lock(gossip_mu_);
+      if (twin_ && now < twin_->advanced + timeout) {
+        const std::string address = twin_->address;
+        return wait("a node with the id " + self_ + " runs at " + address);
+      }
+    }
+    if (now < *listening_since_ + timeout) {
+      return wait("making sure that no other node has the id " + self_);
+    }
+    // A round may still hold a promise from that previous process. Wait out
+    // even the longest permitted timeout, regardless of our own setting.
+    if (now < started_ + std::chrono::milliseconds(kMaxTimeoutMs)) {
+      return wait("waiting for proposals from the previous process to expire");
+    }
+    announce_.store(true);
+    joining_topology = TakeOver();
+    if (joining_topology == nullptr) return false;
+  }
+  return FinishJoin(joining_topology);
+}
+
+bool ClusterCatalog::FinishJoin(const RecordPtr& topology) {
+  const Status saved = Save(topology);
+  std::lock_guard lock(mu_);
+  if (!saved.ok()) {
+    join_error_ = saved.message();
+    return false;
+  }
+  if (topology_->known != topology || FindMember(*topology, self_) == nullptr) {
+    join_error_ = "topology changed while joining";
+    return false;
+  }
+  joined_ = true;
+  join_error_.clear();
+  return true;
+}
+
+bool ClusterCatalog::Bootstrap() {
+  const auto collections = local_->ListCollections();
+  RecordPtr topology;
+  {
+    std::lock_guard lock(mu_);
+    if (topology_->known->seq > 0 || cluster_exists_.load()) return false;
+    topology = std::make_shared<KnownRecord>(FirstTopology(
+        {self_, options_.datacenter, options_.rack}, RandomBits()));
+    topology_->known = topology;
+    topology_->value = topology;
+    // Collections that a single server made stay, with this node as their only
+    // replica for now.
+    for (const CollectionInfo& info : collections) {
+      if (!info.configured()) continue;
+      Record first;
+      first.name = info.name;
+      first.seq = first.incarnation = first.stage = 1;
+      first.change = RandomBits();
+      first.info = info;
+      first.info.replication = {options_.replication_factor,
+                                options_.write_consistency,
+                                options_.read_consistency};
+      first.replicas = {self_};
+      const auto record = std::make_shared<KnownRecord>(std::move(first));
+      EntryPtr& entry = entries_[info.name];
+      if (entry == nullptr) entry = std::make_shared<Entry>();
+      entry->known = record;
+      entry->value = record;
+      entry->copy = {.complete = true, .applied = true};
+    }
+  }
+  if (!FinishJoin(topology)) return false;
+  announce_.store(true);
+  return true;
+}
+
+// A node that forgot its promises must recover from the latest voter sets.
+RecordPtr ClusterCatalog::TakeOver() {
+  // Needs mu_. An in-flight topology change might have won even when only
+  // its acceptors have heard of it.
+  const auto voter_sets = [&] {
+    const Record& known = *topology_->known;
+    std::set<std::vector<std::string>> sets{VotersOf(known)};
+    if (!known.settled && !known.previous_voters.empty()) {
+      sets.insert(known.previous_voters);
+    }
+    const RecordPtr& accepted = topology_->value;
+    if (accepted != nullptr && accepted->seq > known.seq) {
+      sets.insert(VotersOf(*accepted));
+      if (!accepted->previous_voters.empty()) {
+        sets.insert(accepted->previous_voters);
+      }
+    }
+    return sets;
+  };
+
+  std::set<std::string> candidates;
+  {
+    std::lock_guard lock(mu_);
+    for (const auto& voters : voter_sets()) {
+      candidates.insert(voters.begin(), voters.end());
+    }
+  }
+  candidates.erase(self_);
+  const std::vector<std::string> nodes(candidates.begin(), candidates.end());
+  Writer payload;
+  payload.U64(0);
+  payload.Bool(true);
+  const auto answers = AskAll(kRecords, payload.Take(), nodes, nodes.size(),
+                              Deadline(), [&](const std::vector<Answer>& got) {
+                                return got.size() == nodes.size();
+                              });
+  std::set<std::string> recovered;
+  for (const Answer& answer : answers) {
+    if (!answer.reply.ok() || !Reader(answer.reply.body).Bool()) continue;
+    bool stored = true;
+    const bool valid =
+        ForEachRecord(answer.reply.body, [&](Record known, Votes votes) {
+          const EntryPtr entry = GetEntry(known.name);
+          {
+            std::lock_guard lock(mu_);
+            max_round_ = std::max(max_round_.load(), votes.promised.round);
+            entry->promised = std::max(entry->promised, votes.promised);
+            if (votes.value != nullptr &&
+                (entry->value == nullptr || entry->accepted < votes.accepted ||
+                 (entry->accepted == votes.accepted &&
+                  entry->value->seq < votes.value->seq))) {
+              entry->accepted = votes.accepted;
+              entry->value = votes.value;
+            }
+          }
+          if (known.seq > 0) stored = Learn(known).ok() && stored;
+        });
+    if (valid && stored) recovered.insert(answer.node);
+  }
+
+  std::lock_guard lock(mu_);
+  for (const auto& voters : voter_sets()) {
+    const auto count = std::count_if(
+        voters.begin(), voters.end(),
+        [&](const std::string& id) { return recovered.contains(id); });
+    if (static_cast<size_t>(count) < Quota(voters.size())) {
+      join_error_ =
+          "waiting for other voters to recover the records and promises";
+      return nullptr;
+    }
+  }
+  return topology_->known;
+}
+
+// ---------------------------------------------------------------------------
+// Maintenance of the topology
+// ---------------------------------------------------------------------------
+
+bool ClusterCatalog::MaintainTopology() {
+  const RecordPtr topology = Topology();
+  const Member* const self = FindMember(*topology, self_);
+  if (self == nullptr) return false;
+  const auto unchanged = [&](const Record& current) {
+    return current.seq == topology->seq;
+  };
+  if (self->datacenter != options_.datacenter || self->rack != options_.rack) {
+    // It was moved, or its settings were corrected.
+    return Propose(kTopologyName,
+                   [&](const Record& current) -> Result<Record> {
+                     const Member* const now = FindMember(current, self_);
+                     if (now == nullptr) {
+                       return Status::Unavailable("changed meanwhile");
+                     }
+                     Member moved = *now;
+                     moved.datacenter = options_.datacenter;
+                     moved.rack = options_.rack;
+                     Record next = current;
+                     PutMember(&next, std::move(moved));
+                     return next;
+                   })
+        .ok();
+  }
+  // The rest is for one node, by convention. If two think that it is them,
+  // one of their changes wins.
+  const IsUp up = [&](const std::string& node) { return Up(node); };
+  if (LeaderOf(*topology, up) != self_) return false;
+  if (!topology->settled) return Settle(topology).ok();
+  // A new voter must be able to vote.
+  const IsUp fit = [&](const std::string& node) {
+    if (!Up(node)) return false;
+    std::lock_guard lock(gossip_mu_);
+    const auto& endpoints = gossiper_.endpoint_states();
+    const auto it = endpoints.find(node);
+    return it != endpoints.end() && it->second.app.joined;
+  };
+  const auto step = NextVoterStep(*topology, options_.voters, fit);
+  if (!step) return false;
+  return Propose(kTopologyName,
+                 [&](const Record& current) -> Result<Record> {
+                   if (!unchanged(current)) {
+                     return Status::Unavailable("changed meanwhile");
+                   }
+                   return ApplyVoterStep(current, *step);
+                 })
+      .ok();
+}
+
+// R4. After the voters changed, a majority of the new ones may lack the latest
+// value of a record: the new voter never voted on it. One round of agreement
+// for every record, at this epoch, puts it there, and before that is done the
+// voters do not change again. Can be repeated after a failure at any point.
+Status ClusterCatalog::Settle(const RecordPtr& topology) {
+  const std::vector<std::string> voters = VotersOf(*topology);
+  const auto all = [&](const std::vector<Answer>& got) {
+    return got.size() == voters.size();
+  };
+  // 1. The voters learn the epoch. From then on they refuse votes of earlier
+  // ones (R3).
+  (void)AskAll(kLearn, topology->wire, voters, voters.size(), Deadline(), all);
+  // 2. What a majority of them knows, after that. Every record that a majority
+  // of the voters before accepted is among it, since the two majorities share
+  // a node (R1). A voter that has not joined does not count: it may have lost
+  // its disk (R5).
+  Writer payload;
+  payload.U64(0);
+  payload.Bool(true);
+  const std::vector<Answer> answers =
+      AskAll(kRecords, payload.Take(), voters, voters.size(), Deadline(), all);
+  std::set<std::string> names;
+  size_t stored = 0;
+  for (const Answer& answer : answers) {
+    if (!answer.reply.ok() || !Reader(answer.reply.body).Bool()) continue;
+    std::vector<std::string> has;
+    bool there = false;
+    const bool ok = ForEachRecord(answer.reply.body, [&](Record known, Votes) {
+      there =
+          there || (known.is_topology() && known.epoch() == topology->epoch());
+      has.push_back(std::move(known.name));
+    });
+    if (!ok || !there) continue;
+    ++stored;
+    names.insert(has.begin(), has.end());
+  }
+  if (stored < Quorum(voters.size())) {
+    return Status::Unavailable("cannot reach a majority of the voters");
+  }
+  // 3. A round that changes nothing, for each. It fails with the reason given
+  // here once a majority has accepted the latest value, or if none has any.
+  for (const std::string& name : names) {
+    if (Stopping()) return Status::Unavailable("shutting down");
+    const auto confirmed = Propose(name, [](const Record&) -> Result<Record> {
+      return Status::Cancelled("confirmed");
+    });
+    if (confirmed.status().code() != StatusCode::kCancelled) {
+      return confirmed.status();
+    }
+  }
+  // 4. Only now may the voters change again (R2).
+  const auto settled =
+      Propose(kTopologyName, [&](const Record& current) -> Result<Record> {
+        if (current.epoch() != topology->epoch() || current.settled) {
+          return Status::Unavailable("changed meanwhile");
+        }
+        Record next = current;
+        next.settled = true;
+        return next;
+      });
+  return settled.ok() ? Status::Ok() : settled.status();
+}
+
+}  // namespace aster::cluster

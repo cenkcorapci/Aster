@@ -285,13 +285,18 @@ HttpResponse ApiHandler::Cluster() const {
   if (!cluster) {
     return {200, "application/json", "{\"enabled\":false,\"nodes\":[]}"};
   }
-  std::string out = "{\"enabled\":true,\"node_id\":\"" +
-                    json::Escape(cluster->node_id) + "\",\"nodes\":[";
+  std::string out =
+      "{\"enabled\":true,\"node_id\":\"" + json::Escape(cluster->node_id) +
+      "\",\"epoch\":" + std::to_string(cluster->epoch) +
+      ",\"settled\":" + (cluster->settled ? "true" : "false") + ",\"nodes\":[";
   for (const NodeState& node : cluster->nodes) {
     if (out.back() == '}') out += ',';
     out += "{\"id\":\"" + json::Escape(node.id) + "\",\"address\":\"" +
-           json::Escape(node.address) +
-           "\",\"up\":" + (node.up ? "true" : "false") +
+           json::Escape(node.address) + "\",\"datacenter\":\"" +
+           json::Escape(node.datacenter) + "\",\"rack\":\"" +
+           json::Escape(node.rack) + "\",\"state\":\"" + node.state +
+           "\",\"voter\":" + (node.voter ? "true" : "false") +
+           ",\"up\":" + (node.up ? "true" : "false") +
            ",\"ready\":" + (node.ready ? "true" : "false");
     if (!node.error.empty()) {
       out += ",\"error\":\"" + json::Escape(node.error) + '"';

@@ -184,10 +184,18 @@ struct NodeState {
   bool up = false;     // answers
   bool ready = false;  // has all the data it should have
   std::string error;   // why not
+  std::string datacenter;
+  std::string rack;
+  // "normal"; "leaving": gives its copies away; "joining": not a member yet.
+  std::string state;
+  bool voter = false;  // takes part in agreement on collections and nodes
 };
 
 struct ClusterState {
   std::string node_id;
+  // Counts the changes of the voters; not settled just after one.
+  uint64_t epoch = 0;
+  bool settled = false;
   std::vector<NodeState> nodes;
 };
 

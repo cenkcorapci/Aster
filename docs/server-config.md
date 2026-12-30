@@ -33,10 +33,11 @@ TOML is parsed as a strict subset:
     - `idle_compaction_ms` (integer, default 5000; 0 disables): once no write
       arrived for this long, flush 2,048 or more rows that have no index yet, and merge
       leftover segments
-  - `[cluster]`: `node_id`, `nodes`, `leaving`, `host`, `replication_factor`,
+  - `[cluster]`: `node_id`, `address`, `seeds`, `datacenter`, `rack`, `voters`,
+    `host`, `replication_factor`,
     `write_consistency`, `read_consistency`, `request_timeout_ms` and
     `repair_interval_seconds`, explained in [cluster](cluster.md#configuration)
-- Arrays of strings, for `nodes` and `leaving`, can go over several lines
+- The `seeds` array can go over several lines
 
 What each `wal_sync` value protects against: [durability](consistency.md#durability).
 
@@ -70,8 +71,8 @@ For each knob, precedence is:
 
 1) explicit CLI flags (e.g. `--host`, `--port`, `--data-dir`)
 2) `--config` TOML
-3) environment defaults (`ASTER_DATA_DIR`, etc.). `ASTER_NODE_ID` and `ASTER_CLUSTER_NODES`
-   are the exception and win over the file, so that all nodes can share one
+3) environment defaults (`ASTER_DATA_DIR`, etc.). `ASTER_NODE_ID`, `ASTER_CLUSTER_ADDRESS`,
+   `ASTER_CLUSTER_SEEDS`, `ASTER_DATACENTER` and `ASTER_RACK` take precedence over the file
 4) built-in defaults: host `127.0.0.1`; port 8080 for `serve`, 9090 for `serve-rpc`;
    `wal_sync` is `every_ms`
 

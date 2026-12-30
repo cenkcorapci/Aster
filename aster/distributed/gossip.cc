@@ -99,6 +99,11 @@ bool PhiAccrualFailureDetector::IsAvailable(const NodeId& endpoint,
   return Phi(endpoint, now_ms) < config_.threshold;
 }
 
+bool PhiAccrualFailureDetector::Seen(const NodeId& endpoint) const {
+  const auto it = windows_.find(endpoint);
+  return it != windows_.end() && it->second.last_arrival_ms >= 0;
+}
+
 void PhiAccrualFailureDetector::Remove(const NodeId& endpoint) {
   windows_.erase(endpoint);
 }
@@ -111,7 +116,7 @@ Gossiper::Gossiper(NodeId local_id, GossipClock* clock,
       clock_(clock),
       fd_(std::move(fd_config)) {}
 
-void Gossiper::Start(int32_t generation) {
+void Gossiper::Start(int64_t generation) {
   EndpointState self;
   self.heartbeat.generation = generation;
   self.heartbeat.version = 1;
@@ -119,6 +124,17 @@ void Gossiper::Start(int32_t generation) {
   endpoints_[local_id_] = self;
   started_ = true;
   fd_.Report(local_id_, clock_->NowMs());
+}
+
+void Gossiper::SetLocal(ApplicationState app) {
+  if (!started_) Start();
+  endpoints_[local_id_].app = std::move(app);
+}
+
+void Gossiper::Remove(const NodeId& id) {
+  if (id == local_id_) return;
+  endpoints_.erase(id);
+  fd_.Remove(id);
 }
 
 void Gossiper::Leave() {
@@ -157,22 +173,26 @@ void Gossiper::MaybeReportHeartbeat(const NodeId& id,
   fd_.Report(id, clock_->NowMs());
 }
 
-void Gossiper::MergeState(const NodeId& id, const EndpointState& remote,
-                          bool /*from_live_peer*/) {
+void Gossiper::MergeState(const NodeId& id, const EndpointState& remote) {
   auto it = endpoints_.find(id);
   if (it == endpoints_.end()) {
+    // Not a heartbeat yet: the node may have been silent for long. Ingest
+    // reports it if it is the sender itself.
     endpoints_.emplace(id, remote);
-    if (id != local_id_ && remote.status == MemberStatus::kAlive) {
-      fd_.Report(id, clock_->NowMs());
-    } else if (remote.status == MemberStatus::kLeft) {
-      fd_.Remove(id);
-    }
+    if (remote.status == MemberStatus::kLeft) fd_.Remove(id);
     return;
   }
 
   EndpointState& local = it->second;
-  // Each node is authoritative for its own endpoint record.
-  if (id == local_id_) return;
+  // Each node is authoritative for its own endpoint record. If the others know
+  // a later life of it, because its clock was set back, it moves past that, or
+  // they would ignore it.
+  if (id == local_id_) {
+    if (remote.heartbeat.generation > local.heartbeat.generation) {
+      local.heartbeat.generation = remote.heartbeat.generation + 1;
+    }
+    return;
+  }
 
   if (!IsNewer(remote.heartbeat, local.heartbeat)) {
     // Same heartbeat: propagate explicit Leave; do not clear local Dead via a
@@ -198,7 +218,7 @@ void Gossiper::MergeState(const NodeId& id, const EndpointState& remote,
 
 void Gossiper::Ingest(const GossipMessage& msg) {
   for (const auto& [id, state] : msg.states) {
-    MergeState(id, state, /*from_live_peer=*/true);
+    MergeState(id, state);
   }
   // Seeing the sender's message is itself evidence of liveness when they
   // claim Alive.
@@ -242,6 +262,11 @@ bool Gossiper::IsAlive(const NodeId& id) const {
 
 bool Gossiper::IsDead(const NodeId& id) const {
   return Has(id) && StatusOf(id) == MemberStatus::kDead;
+}
+
+bool Gossiper::IsUp(const NodeId& id) const {
+  if (id == local_id_) return true;
+  return IsAlive(id) && fd_.Seen(id) && fd_.IsAvailable(id, clock_->NowMs());
 }
 
 bool Gossiper::IsLeft(const NodeId& id) const {

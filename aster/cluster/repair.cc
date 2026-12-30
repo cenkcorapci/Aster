@@ -1,8 +1,8 @@
-// What happens without anybody asking: heartbeats, joining, moving copies to
-// other nodes, and comparing copies with each other. One thread per other node
-// sends heartbeats, and one more does the rest (MaintenanceLoop). Moves follow
-// tla/AsterCluster.tla and purging deletes tla/AsterTombstones.tla;
-// docs/consistency.md explains both.
+// What happens without anybody asking: moving copies to other nodes, and
+// comparing copies with each other, on one thread (MaintenanceLoop), which
+// also joins the cluster and looks after the topology (topology.cc). Moves
+// follow tla/AsterCluster.tla and purging deletes tla/AsterTombstones.tla;
+// docs/consistency.md explains both. Starting and stopping a node is here too.
 
 #include <algorithm>
 #include <chrono>
@@ -16,16 +16,12 @@
 namespace aster::cluster {
 namespace {
 
-constexpr auto kHeartbeat = std::chrono::seconds(1);
-constexpr auto kHeartbeatTime = std::chrono::milliseconds(1500);
 // Between two looks for work, unless Wake() ends it.
 constexpr auto kPause = std::chrono::milliseconds(250);
 // Rows to compare, and to send, at a time.
 constexpr size_t kChunkRows = 100'000;
 constexpr size_t kPushRows = 500;
 constexpr size_t kPushBytes = size_t{4} << 20;
-// Longer than any request lasts.
-constexpr uint64_t kMaxTimeoutMs = 60'000;
 
 size_t BucketOf(std::string_view id) {
   // The upper 12 bits: one of 4096 buckets, see kBuckets.
@@ -79,36 +75,6 @@ std::unordered_map<RowId, RowVersion> VersionsOf(
   return versions;
 }
 
-Result<NodeAddress> ParseNode(const std::string& text) {
-  const auto bad = [&](const char* why) {
-    return Status::InvalidArgument("cluster node \"" + text + "\": " + why);
-  };
-  const size_t equals = text.find('=');
-  const size_t colon = text.rfind(':');
-  if (equals == std::string::npos || colon == std::string::npos ||
-      colon < equals) {
-    return bad("expected id=host:port");
-  }
-  NodeAddress node;
-  node.id = text.substr(0, equals);
-  node.host = text.substr(equals + 1, colon - equals - 1);
-  if (node.host.size() > 2 && node.host.front() == '[' &&
-      node.host.back() == ']') {  // IPv6
-    node.host = node.host.substr(1, node.host.size() - 2);
-  }
-  if (!Catalog::ValidateName(node.id).ok()) return bad("invalid id");
-  if (node.host.empty()) return bad("host missing");
-  const std::string port = text.substr(colon + 1);
-  uint32_t number = 0;
-  for (char c : port) {
-    if (c < '0' || c > '9' || number > 65535) return bad("invalid port");
-    number = number * 10 + static_cast<uint32_t>(c - '0');
-  }
-  if (port.empty() || number > 65535) return bad("invalid port");
-  node.port = static_cast<uint16_t>(number);
-  return node;
-}
-
 // ---------------------------------------------------------------------------
 // Life cycle
 // ---------------------------------------------------------------------------
@@ -116,31 +82,47 @@ Result<NodeAddress> ParseNode(const std::string& text) {
 ClusterCatalog::ClusterCatalog(ClusterOptions options)
     : options_(std::move(options)),
       self_(options_.node_id),
-      bounds_(std::make_shared<PurgeBounds>()) {}
+      bounds_(std::make_shared<PurgeBounds>()),
+      gossiper_(options_.node_id, &gossip_clock_,
+                DetectorFor(options_.gossip_interval_ms,
+                            options_.failure_timeout_ms)) {}
 
 Result<std::unique_ptr<ClusterCatalog>> ClusterCatalog::Open(
     ClusterOptions options, Catalog::Options local) {
   const auto bad = [](const std::string& why) {
     return Status::InvalidArgument("cluster: " + why);
   };
-  std::set<std::string> ids, addresses;
-  bool found = false;
-  for (const NodeAddress& node : options.nodes) {
-    if (!ids.insert(node.id).second) return bad("node " + node.id + " twice");
-    if (node.port != 0 &&
-        !addresses.insert(node.host + ":" + std::to_string(node.port)).second) {
-      return bad("two nodes with address " + node.host + ":" +
-                 std::to_string(node.port));
-    }
-    found = found || node.id == options.node_id;
-  }
-  if (options.nodes.size() > 64) return bad("more than 64 nodes");
   if (options.node_id.empty()) return bad("node_id missing");
-  if (!found) return bad("node " + options.node_id + " is not among the nodes");
-  for (const std::string& node : options.leaving) {
-    if (ids.erase(node) == 0) return bad("leaving node " + node + " unknown");
+  if (!Catalog::ValidateName(options.node_id).ok()) {
+    return bad("invalid node_id " + options.node_id);
   }
-  if (ids.empty()) return bad("all nodes are leaving");
+  if (options.address.empty()) {
+    return bad(
+        "address missing: host:port at which the other nodes reach "
+        "this one");
+  }
+  for (const std::string* text : {&options.datacenter, &options.rack}) {
+    if (!Catalog::ValidateName(*text).ok()) {
+      return bad("invalid name of a data center or rack: " + *text);
+    }
+  }
+  // Addresses are compared as text from here on.
+  const auto address = ParseAddress(options.address);
+  if (!address.ok()) return address.status();
+  if (address.value().port == 0) return bad("the address needs a port");
+  options.address = address.value().ToString();
+  for (std::string& seed : options.seeds) {
+    const auto parsed = ParseAddress(seed);
+    if (!parsed.ok()) return parsed.status();
+    seed = parsed.value().ToString();
+  }
+  if (options.voters < 1 || options.voters > 9) {
+    return bad("voters must be between 1 and 9");
+  }
+  if (options.gossip_interval_ms == 0 ||
+      options.failure_timeout_ms < options.gossip_interval_ms) {
+    return bad("failure_timeout_ms must not be less than gossip_interval_ms");
+  }
   if (options.key.empty()) {
     return bad("an API key is required, the same on all nodes");
   }
@@ -161,11 +143,6 @@ Result<std::unique_ptr<ClusterCatalog>> ClusterCatalog::Open(
 }
 
 Status ClusterCatalog::Start(Catalog::Options local) {
-  uint16_t port = 0;
-  for (const NodeAddress& node : options_.nodes) {
-    node_ids_.push_back(node.id);
-    if (node.id == self_) port = node.port;
-  }
   state_path_ = local.data_dir + "/CLUSTER";
   local.purge_tombstones_before = [bounds = bounds_](const std::string& name) {
     return bounds->Get(name);
@@ -174,36 +151,39 @@ Status ClusterCatalog::Start(Catalog::Options local) {
   if (!opened.ok()) return opened.status();
   local_ = std::move(opened).value();
   if (auto st = Load(); !st.ok()) return st;
+  topology_ = GetEntry(kTopologyName);
   // From its first start, the directory belongs to this node.
   if (auto st = Save(); !st.ok()) return st;
+  {
+    std::lock_guard lock(mu_);
+    // A node that was in the cluster before tells so at once.
+    announce_ = joined_;
+  }
+  {
+    std::lock_guard lock(gossip_mu_);
+    // Later than that of any earlier life of this node; see Gossiper.
+    gossiper_.Start(static_cast<int64_t>(WallMs()));
+  }
 
   InternodeServer::Options server;
   server.host = options_.host;
-  server.port = port;
+  server.port = ParseAddress(options_.address).value().port;
   server.node_id = self_;
   server.key = options_.key;
   server_ = std::make_unique<InternodeServer>(
-      server, [this](uint8_t op, std::string_view payload) {
-        return Handle(op, payload);
+      server,
+      [this](uint8_t op, std::string_view payload, const std::string& from) {
+        return Handle(op, payload, from);
       });
-  for (const NodeAddress& node : options_.nodes) {
-    if (node.id == self_) continue;
-    peers_.push_back(std::make_unique<Peer>(
-        Peer::Options{self_, node.id, node.host, node.port, options_.key}));
-    states_[node.id] = {node.id, peers_.back()->address(), false, false,
-                        false,   "no contact yet"};
+  for (const std::string& seed : options_.seeds) {
+    if (seed == options_.address) continue;
+    const NodeAddress address = ParseAddress(seed).value();
+    seed_peers_.push_back(std::make_unique<Peer>(
+        Peer::Options{self_, "", address.host, address.port, options_.key}));
   }
   if (auto st = server_->Start(); !st.ok()) return st;
-  for (const auto& peer : peers_) {
-    threads_.emplace_back([this, p = peer.get()] {
-      while (!Stopping()) {
-        Heartbeat(*p);
-        std::unique_lock lock(wake_mu_);
-        wake_.wait_for(lock, kHeartbeat, [&] { return Stopping(); });
-      }
-    });
-  }
-  threads_.emplace_back([this] { MaintenanceLoop(); });
+  gossip_thread_ = std::thread([this] { GossipLoop(); });
+  maintenance_thread_ = std::thread([this] { MaintenanceLoop(); });
   return Status::Ok();
 }
 
@@ -213,11 +193,18 @@ ClusterCatalog::~ClusterCatalog() {
     stop_.store(true);
   }
   wake_.notify_all();
-  // Ends what is being waited for. No thread uses peers_ itself after this.
-  for (const auto& peer : peers_) peer->set_up(false);
-  for (std::thread& thread : threads_) thread.join();
+  // First the thread that says who is up; then nothing takes this back, and
+  // what is being waited for ends.
+  if (gossip_thread_.joinable()) gossip_thread_.join();
+  const std::vector<std::shared_ptr<Peer>> peers = Peers();
+  for (const auto& peer : peers) peer->set_up(false);
+  if (maintenance_thread_.joinable()) maintenance_thread_.join();
   if (server_ != nullptr) server_->Stop();
-  peers_.clear();
+  // Their callbacks use the rest, and each other: all of them end before any
+  // is destroyed.
+  for (const auto& peer : seed_peers_) peer->Stop();
+  for (const auto& peer : peers) peer->Stop();
+  for (const auto& peer : retired_) peer->Stop();
 }
 
 void ClusterCatalog::Wake() const {
@@ -231,13 +218,19 @@ void ClusterCatalog::Wake() const {
 bool ClusterCatalog::Ready() const {
   std::lock_guard lock(mu_);
   if (!joined_) return false;
+  const KnownRecord& topology = *topology_->known;
+  if (FindMember(topology, self_) == nullptr) return false;
   // Whoever restarts nodes one after the other goes on to the next when this
   // one is ready, so it must be of use to the others by then. Later on, it
-  // stays ready without them, for requests that need no majority.
-  if (met_.size() + 1 < node_ids_.size() &&
-      (met_.size() + 1 < Quorum(node_ids_.size()) ||
-       Clock::now() <
-           started_ + std::chrono::milliseconds(options_.introduction_ms))) {
+  // is ready without them, for requests that need no majority.
+  const std::vector<std::string> voters = VotersOf(topology);
+  const auto met = static_cast<size_t>(
+      std::count_if(voters.begin(), voters.end(), [&](const std::string& id) {
+        return id == self_ || met_.count(id) > 0;
+      }));
+  if (met < Quorum(voters.size()) &&
+      Clock::now() <
+          started_ + std::chrono::milliseconds(options_.introduction_ms)) {
     return false;
   }
   for (const auto& [_, entry] : entries_) {
@@ -246,77 +239,6 @@ bool ClusterCatalog::Ready() const {
     if (!entry->copy.applied || !entry->copy.complete) return false;
   }
   return true;
-}
-
-std::optional<ClusterState> ClusterCatalog::Cluster() const {
-  const bool ready = Ready();
-  ClusterState state;
-  state.node_id = self_;
-  std::lock_guard lock(mu_);
-  for (const NodeAddress& node : options_.nodes) {
-    if (node.id != self_) {
-      state.nodes.push_back(states_.at(node.id));
-      continue;
-    }
-    state.nodes.push_back({node.id, node.host + ":" + std::to_string(node.port),
-                           true, true, ready, join_error_});
-  }
-  return state;
-}
-
-// ---------------------------------------------------------------------------
-// Heartbeats
-// ---------------------------------------------------------------------------
-
-void ClusterCatalog::Heartbeat(Peer& peer) {
-  Reply reply;
-  // A single lost answer does not make a node count as down.
-  for (int attempt = 0; attempt < 2 && !Stopping(); ++attempt) {
-    reply = peer.Call(kPing, {}, Clock::now() + kHeartbeatTime,
-                      /*even_if_down=*/true);
-    if (reply.ok()) break;
-  }
-  if (Stopping()) return;
-  Reader in(reply.body);
-  // All false and 0 if there was no answer.
-  const bool joined = in.Bool();
-  const bool ready = in.Bool();
-  const uint64_t digest = in.U64();
-  if (reply.ok()) peer.set_level(in.More() ? in.U32() : 0);
-  bool was_up = false;
-  bool behind = false;
-  Writer payload;
-  int64_t up = 1;
-  {
-    std::lock_guard lock(mu_);
-    NodeState& state = states_[peer.id()];
-    was_up = state.up;
-    if (reply.ok()) met_.insert(peer.id());
-    state.up = reply.ok();
-    state.ready = reply.ok() && joined && ready;
-    state.error = reply.ok() ? (joined ? "" : "joining the cluster")
-                             : reply.status.message();
-    for (const auto& [_, other] : states_) up += other.up ? 1 : 0;
-    if (was_up && !reply.ok()) {
-      // It misses writes from now on, whoever sends them.
-      for (const auto& [_, entry] : entries_) {
-        if (entry->known->Has(self_) && entry->known->Has(peer.id())) {
-          entry->dirty.insert(peer.id());
-        }
-      }
-    }
-    const uint64_t mine = RecordsDigestLocked();
-    behind = reply.ok() && joined && joined_ && digest != mine;
-    payload.U64(mine);
-    payload.Bool(false);
-  }
-  MetricsRegistry::Instance().Gauge("cluster_nodes_up").Set(up);
-  peer.set_up(reply.ok());
-  if (reply.ok() && !was_up) Wake();
-  // The other node knows different records. Some may be news here.
-  if (!behind) return;
-  const Reply records = peer.Call(kRecords, payload.str(), Deadline());
-  if (records.ok() && Reader(records.body).Bool()) LearnAll(records.body);
 }
 
 // ---------------------------------------------------------------------------
@@ -343,9 +265,10 @@ void ClusterCatalog::MaintenanceLoop() {
 }
 
 bool ClusterCatalog::Maintain() {
-  bool more = false;
+  bool more = MaintainTopology();
   for (const EntryPtr& entry : Entries()) {
     if (Stopping()) return false;
+    if (entry == topology_) continue;
     more = MaintainCollection(entry) || more;
   }
   return more;
@@ -377,11 +300,7 @@ bool ClusterCatalog::MaintainCollection(const EntryPtr& entry) {
     look();
   }
   if (!record->Has(self_) || !record->info.configured()) return false;
-  const auto up = [&](const std::string& node) {
-    if (node == self_) return true;
-    const Peer* const peer = FindPeer(node);
-    return peer != nullptr && peer->up();
-  };
+  const auto up = [&](const std::string& node) { return Up(node); };
   const auto same_stage = [&] {  // needs mu_
     return !entry->known->LaterThan(*record);
   };
@@ -433,9 +352,12 @@ bool ClusterCatalog::MaintainCollection(const EntryPtr& entry) {
   const bool leads = first_up != members.end() && *first_up == self_;
   if (record->moving()) {
     if (!leads) return false;
-    const bool lost = std::any_of(
-        record->target.begin(), record->target.end(),
-        [&](const std::string& node) { return !Contains(node_ids_, node); });
+    const RecordPtr topology = Topology();
+    const bool lost =
+        std::any_of(record->target.begin(), record->target.end(),
+                    [&](const std::string& node) {
+                      return FindMember(*topology, node) == nullptr;
+                    });
     const auto end_move = [&](bool give_up) {
       return Propose(record->name,
                      [&](const Record& current) -> Result<Record> {
@@ -451,8 +373,8 @@ bool ClusterCatalog::MaintainCollection(const EntryPtr& entry) {
                      })
           .ok();
     };
-    // A node that was taken off the list will never have its copy. Later, the
-    // collection moves to other nodes instead.
+    // A node that was taken off the cluster will never have its copy. Later,
+    // the collection moves to other nodes instead.
     if (lost) return end_move(/*give_up=*/true);
     Writer payload;
     Encode(*record, &payload);
@@ -674,7 +596,7 @@ Status ClusterCatalog::Sync(const EntryPtr& entry, const RecordPtr& record,
       // No row was timed by this request; see ApplyRows.
       merge.U64(0);
       EncodeRows(fetched.value(), &merge);
-      const Reply merged = Handle(kMerge, merge.str());
+      const Reply merged = Here(kMerge, merge.str());
       if (!merged.ok()) {
         return merged.status.ok() ? Status::Unavailable("the collection moved")
                                   : merged.status;

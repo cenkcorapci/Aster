@@ -1,8 +1,8 @@
 #pragma once
 
 // Membership by gossip, and a detector of failed nodes. Library code without
-// any network, which the servers do not use: nodes of a cluster are configured
-// and send heartbeats (aster/cluster/repair.cc). Nothing here is thread-safe.
+// any network: the nodes of a cluster (aster/cluster/topology.cc) send the
+// messages and call this under a lock. Nothing here is thread-safe.
 
 #include <cstdint>
 #include <deque>
@@ -67,11 +67,14 @@ class PhiAccrualFailureDetector {
 
   // True while phi < threshold (or endpoint never seen).
   bool IsAvailable(const NodeId& endpoint, int64_t now_ms) const;
+  // Whether a heartbeat of it was ever reported.
+  bool Seen(const NodeId& endpoint) const;
 
   void Remove(const NodeId& endpoint);
   void Clear();
 
   const PhiAccrualConfig& config() const { return config_; }
+  void SetThreshold(double threshold) { config_.threshold = threshold; }
 
  private:
   struct ArrivalWindow {
@@ -94,13 +97,28 @@ enum class MemberStatus : uint8_t {
 
 // Cassandra-style heartbeat: generation bumps on restart; version on each beat.
 struct HeartbeatState {
-  int32_t generation = 0;
+  int64_t generation = 0;
   int32_t version = 0;
+  bool operator==(const HeartbeatState&) const = default;
+};
+
+// What a node of a cluster tells the others about itself. Travels with its
+// heartbeat, and is replaced as a whole by a newer one.
+struct ApplicationState {
+  std::string address;  // host:port for the other nodes
+  uint32_t level = 0;   // what its release can do
+  bool joined = false;
+  bool ready = false;
+  uint64_t digest = 0;  // of the records it knows
+  std::string datacenter;
+  std::string rack;
+  bool operator==(const ApplicationState&) const = default;
 };
 
 struct EndpointState {
   HeartbeatState heartbeat;
   MemberStatus status = MemberStatus::kAlive;
+  ApplicationState app;
 };
 
 // What nodes exchange in a gossip round: all that the sender knows.
@@ -120,7 +138,13 @@ class Gossiper {
   const NodeId& local_id() const { return local_id_; }
 
   // Publish this node as Alive at the current generation/version.
-  void Start(int32_t generation = 1);
+  void Start(int64_t generation = 1);
+
+  // What this node says about itself from now on.
+  void SetLocal(ApplicationState app);
+
+  // Forgets a node, which comes back if it is heard of again.
+  void Remove(const NodeId& id);
 
   // Explicit leave: mark local status Left and bump heartbeat so peers learn.
   void Leave();
@@ -147,6 +171,10 @@ class Gossiper {
   bool IsAlive(const NodeId& id) const;
   bool IsDead(const NodeId& id) const;
   bool IsLeft(const NodeId& id) const;
+  // Stricter than IsAlive: a heartbeat of the node was seen to arrive or to
+  // advance, and not too long ago. Always true for this node.
+  bool IsUp(const NodeId& id) const;
+  void SetFailureThreshold(double threshold) { fd_.SetThreshold(threshold); }
 
   std::vector<NodeId> Members() const;
   std::vector<NodeId> AliveMembers() const;
@@ -161,8 +189,7 @@ class Gossiper {
  private:
   // A restart, with its higher generation, beats any number of heartbeats.
   static bool IsNewer(const HeartbeatState& a, const HeartbeatState& b);
-  void MergeState(const NodeId& id, const EndpointState& remote,
-                  bool from_live_peer);
+  void MergeState(const NodeId& id, const EndpointState& remote);
   void MaybeReportHeartbeat(const NodeId& id, const EndpointState& before,
                             const EndpointState& after);
 

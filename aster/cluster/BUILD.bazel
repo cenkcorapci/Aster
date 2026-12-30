@@ -8,15 +8,18 @@ cc_library(
     name = "cluster",
     srcs = [
         "coordinator.cc",
+        "membership.cc",
         "purge_bounds.h",
         "record.cc",
         "repair.cc",
         "replica.cc",
         "schema.cc",
+        "topology.cc",
         "transport.cc",
     ],
     hdrs = [
         "cluster_catalog.h",
+        "membership.h",
         "record.h",
         "transport.h",
         "wire.h",
@@ -28,6 +31,7 @@ cc_library(
     deps = [
         "//aster/core",
         "//aster/db",
+        "//aster/distributed",
         "//aster/metrics",
         "//aster/server",
         "//aster/storage",
@@ -46,6 +50,20 @@ cc_test(
     deps = [
         ":cluster",
         "//aster/server",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "membership_test",
+    size = "small",
+    srcs = ["membership_test.cc"],
+    target_compatible_with = select({
+        "//platforms:is_baremetal": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":cluster",
         "@googletest//:gtest_main",
     ],
 )

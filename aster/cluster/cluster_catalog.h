@@ -22,32 +22,31 @@
 #include <utility>
 #include <vector>
 
+#include "aster/cluster/membership.h"
 #include "aster/cluster/record.h"
 #include "aster/cluster/transport.h"
 #include "aster/core/status.h"
+#include "aster/distributed/gossip.h"
 #include "aster/server/catalog.h"
 
 namespace aster::cluster {
 
-struct NodeAddress {
-  std::string id;
-  std::string host;
-  uint16_t port = 0;
-};
-
-// Parses "id=host:port". An IPv6 address may be in brackets.
-Result<NodeAddress> ParseNode(const std::string& text);
-
 struct ClusterOptions {
   std::string node_id;
-  // Every node, this one included. The same on all nodes.
-  std::vector<NodeAddress> nodes;
-  // Nodes to move collections away from, before they are taken off the list.
-  std::vector<std::string> leaving;
-  std::string host = "0.0.0.0";  // to listen on, at this node's port
+  // host:port at which the other nodes reach this one. It listens on that
+  // port, at `host`.
+  std::string address;
+  // Addresses of some nodes, to find the cluster by. A node without seeds, or
+  // whose own address is the first of them, begins a cluster if it finds none.
+  std::vector<std::string> seeds;
+  std::string datacenter = "dc1";
+  std::string rack = "rack1";
+  // How many nodes take part in agreement on records, if there are as many.
+  uint32_t voters = 5;
+  std::string host = "0.0.0.0";  // to listen on
   std::string key;               // the same on all nodes; required
   // For collections that do not say.
-  uint32_t replication_factor = 3;  // or the number of nodes, if fewer
+  uint32_t replication_factor = 3;  // or the number of nodes, while fewer
   Consistency write_consistency = Consistency::kQuorum;
   Consistency read_consistency = Consistency::kQuorum;
   uint64_t request_timeout_ms = 10'000;
@@ -55,9 +54,13 @@ struct ClusterOptions {
   uint64_t repair_interval_ms = 3'600'000;
   // A delete is remembered for at least this long.
   uint64_t tombstone_margin_ms = 600'000;
-  // How long a node that starts waits to hear from every other one before it is
-  // ready without them.
+  // How long a node that starts waits to gossip with a majority of the voters
+  // before it is ready without them.
   uint64_t introduction_ms = 10'000;
+  // How often a node gossips, and after how much silence another one counts
+  // as down (see DetectorFor). Tests make both short.
+  uint64_t gossip_interval_ms = 1000;
+  uint64_t failure_timeout_ms = 5000;
 };
 
 // The collections of a cluster, seen from one of its nodes. Each collection is
@@ -65,10 +68,12 @@ struct ClusterOptions {
 // asking those. See docs/cluster.md for what it guarantees and
 // tla/AsterCluster.tla for why.
 //
-//   schema.cc       records of collections, agreed on by a majority; joining
+//   schema.cc       records, agreed on by a majority of the voters
+//   topology.cc     gossip, joining, and the maintenance of the topology
 //   coordinator.cc  requests of clients
 //   replica.cc      requests of other nodes to the copies here
-//   repair.cc       heartbeats, moving and comparing copies
+//   repair.cc       moving and comparing copies
+//   membership.h    the rules of all this, without network
 class ClusterCatalog : public CollectionStore {
  public:
   // Checks the options, opens the collections in `local.data_dir` and starts to
@@ -78,7 +83,7 @@ class ClusterCatalog : public CollectionStore {
   // Ends requests to other nodes and waits for those in progress here.
   ~ClusterCatalog() override;
 
-  // Changes of collections need a majority of all nodes, and fail with
+  // Changes of collections need a majority of the voters, and fail with
   // kUnavailable without one. They may take effect later nevertheless.
   Status CreateCollectionCreated(const std::string& name) override;
   Status ConfigureCollection(const CollectionInfo& info) override;
@@ -113,8 +118,8 @@ class ClusterCatalog : public CollectionStore {
   UsageStats Usage() const override;
   Result<CollectionStats> Statistics(
       const std::string& collection) const override;
-  // Whether this node has joined, has met the others or waited long enough for
-  // them, and has complete copies of what it should have.
+  // Whether this node has joined, has met a majority of the voters or waited
+  // long enough for them, and has complete copies of what it should have.
   bool Ready() const override;
   std::optional<ClusterState> Cluster() const override;
   QueryRegistry& queries() const override { return queries_; }
@@ -216,12 +221,12 @@ class ClusterCatalog : public CollectionStore {
 
   // Requests between nodes. The numbers are part of the protocol.
   enum Op : uint8_t {
-    kPing = 1,
+    kGossip = 1,
     kRecords,
     kPrepare,
     kAccept,
     kLearn,
-    kQueries = 100,  // since 1.9
+    kQueries = 100,
     kStop,
     // From here on: about the copy of one collection. They begin with its
     // record.
@@ -269,8 +274,21 @@ class ClusterCatalog : public CollectionStore {
   RecordPtr Known(const std::string& name) const;
   // The record of a collection that exists, asking the others if need be.
   Result<RecordPtr> Lookup(const std::string& name) const;
-  // Learns what a majority knows.
+  // Learns what a majority of the voters knows.
   Status Refresh() const;
+  // The same for a node that has not joined yet.
+  Status RefreshFromVoters() const;
+  // Calls `each` for the records in an answer to kRecords, with the votes of
+  // the node for them. False if the answer is malformed.
+  struct Votes {
+    Ballot promised, accepted;
+    RecordPtr value;  // null = none
+  };
+  static bool ForEachRecord(
+      std::string_view records,
+      const std::function<void(Record known, Votes votes)>& each);
+  // kUnavailable while this node cannot answer for the cluster.
+  Status Usable() const;
   void LearnAll(std::string_view records) const;
   // Takes note of a chosen record and makes the copy here follow it.
   Status Learn(const Record& record) const;
@@ -278,7 +296,11 @@ class ClusterCatalog : public CollectionStore {
   // Compare-and-set. `change` gets the current record, and gives the next one
   // or an error.
   using Change = std::function<Result<Record>(const Record& current)>;
-  Result<RecordPtr> Propose(const std::string& name, const Change& change);
+  // `joining`: also before this node has joined, for its own membership.
+  Result<RecordPtr> Propose(const std::string& name, const Change& change,
+                            bool joining = false);
+  // R3: null if this node may vote in `epoch`, else its refusal. Needs mu_.
+  std::optional<Reply> RefuseVoteLocked(uint64_t epoch) const;
   // The two votes of a round of agreement, and what this node knows. The
   // formats are at the definitions.
   Reply Prepare(std::string_view payload) const;
@@ -287,10 +309,12 @@ class ClusterCatalog : public CollectionStore {
   // The same on two nodes that know the same records. Needs mu_.
   uint64_t RecordsDigestLocked() const;
   // The nodes that a collection should be on. With `keep`, those come first and
-  // then what is up; without, it depends on the configuration only.
+  // then what is up; without, it depends on the topology only.
   Result<std::vector<std::string>> Place(
       const std::string& name, uint32_t factor,
       const std::vector<std::string>* keep) const;
+  // How many members may have copies: those that are not leaving.
+  uint32_t Places() const;
   // Starts a move if the collection should be elsewhere.
   Status Rearrange(Record* record) const;
   // `placeholder`: only takes the name; ConfigureCollection says the rest.
@@ -298,9 +322,42 @@ class ClusterCatalog : public CollectionStore {
   // The CLUSTER file in the data directory: records, votes, state of copies.
   // Save takes save_mu_ and mu_.
   Status Load();
-  Status Save() const;
-  // Until this returns true, the node knows less than it should.
+  Status Save(const RecordPtr& joining_topology = nullptr) const;
+
+  // --- topology.cc ---
+  // What this node knows of the topology; seq 0 if nothing yet. Never null.
+  RecordPtr Topology() const;
+  // Whether a node counts as up; this one always does.
+  bool Up(const std::string& node) const;
+  // Null if the node has not told its address yet.
+  std::shared_ptr<Peer> FindPeer(const std::string& id) const;
+  std::vector<std::shared_ptr<Peer>> Peers() const;
+  void GossipLoop();
+  // Tells the others of this node, makes peers_ and their liveness follow
+  // what is known, and exchanges state with some nodes.
+  void GossipRound();
+  // All that this node knows, as a GossipWire.
+  std::string GossipState() const;
+  // Takes in what another node knows.
+  void MergeGossip(const GossipWire& message) const;
+  // The request of another node: both tell all.
+  Reply Gossip(std::string_view payload) const;
+  // The answer to a request of this node. Gets the records of the other one if
+  // they differ. `seed`: the peer that was asked, if by its address only.
+  bool GossipAnswered(const Reply& reply, Peer* seed) const;
+  // Until this returns true, the node knows less than it should: section 6 of
+  // the design. Sets join_error_ otherwise.
   bool TryJoin();
+  // Begins a cluster with this node alone.
+  bool Bootstrap();
+  // R5: takes over the votes of enough other voters.
+  RecordPtr TakeOver();
+  bool FinishJoin(const RecordPtr& topology);
+  // What every node, and what the leader, does for the topology. True if there
+  // is more to do now.
+  bool MaintainTopology();
+  // R4, the settle pass.
+  Status Settle(const RecordPtr& topology);
 
   // --- coordinator.cc ---
   // One request to one node, which may be this one.
@@ -355,10 +412,14 @@ class ClusterCatalog : public CollectionStore {
   Status CheckLevel(const CollectionInfo& info) const;
   // Has `node` compared soon, because it may lack a write.
   void MarkDirty(const std::string& name, const std::string& node) const;
-  Peer* FindPeer(const std::string& id) const;
 
   // --- replica.cc ---
-  Reply Handle(uint8_t op, std::string_view payload) const;
+  Reply Handle(uint8_t op, std::string_view payload,
+               const std::string& from) const;
+  // A request of this node to itself.
+  Reply Here(uint8_t op, std::string_view payload) const {
+    return Handle(op, payload, self_);
+  }
   Reply HandleCopy(uint8_t op, Reader in) const;
   // Lets a request with this record use the copy here. False: `reply` says
   // why not.
@@ -369,8 +430,6 @@ class ClusterCatalog : public CollectionStore {
   Reply ApplyRows(Hold& hold, Db& db, Reader& in, bool limited) const;
 
   // --- repair.cc ---
-  // Asks how the node is, and for its records if they differ.
-  void Heartbeat(Peer& peer);
   void MaintenanceLoop();
   // One pass over the collections. True if there is more to do now.
   bool Maintain();
@@ -385,7 +444,6 @@ class ClusterCatalog : public CollectionStore {
 
   const ClusterOptions options_;
   const std::string& self_;  // options_.node_id
-  std::vector<std::string> node_ids_;
   std::string state_path_;
 
   // Shared with callbacks of `local_`. Defined in purge_bounds.h.
@@ -394,15 +452,17 @@ class ClusterCatalog : public CollectionStore {
   std::unique_ptr<Catalog> local_;
 
   // Locks are taken in this order: a gate, apply_mu_, save_mu_, mu_. mu_ is
-  // never held while waiting for the disk or another node.
+  // never held while waiting for the disk or another node, and never together
+  // with gossip_mu_. peers_mu_ is taken last.
   mutable std::mutex mu_;
   mutable std::unordered_map<std::string, EntryPtr> entries_;
+  EntryPtr topology_;  // that of kTopologyName; set once, by Start()
   bool joined_ = false;
-  std::set<std::string> met_;  // who answered since this node started
+  // Whom this node has exchanged gossip with since it started.
+  mutable std::set<std::string> met_;
   std::string join_error_;
-  std::map<std::string, NodeState> states_;  // of the other nodes
-  mutable std::mutex save_mu_;               // before mu_
-  mutable std::mutex apply_mu_;              // one collection at a time
+  mutable std::mutex save_mu_;   // before mu_
+  mutable std::mutex apply_mu_;  // one collection at a time
 
   const Clock::time_point started_ = Clock::now();
   // Highest timestamp given, and highest round of agreement seen.
@@ -419,14 +479,48 @@ class ClusterCatalog : public CollectionStore {
   // Makes the maintenance thread look for work at once.
   void Wake() const;
 
+  // --- Gossip. The rest of this needs gossip_mu_ unless it says otherwise. ---
+  mutable std::mutex gossip_mu_;
+  SteadyGossipClock gossip_clock_;
+  mutable Gossiper gossiper_;
+  // Another node that gossips under the id of this one, at another address.
+  struct Twin {
+    HeartbeatState heartbeat;
+    std::string address;
+    Clock::time_point advanced;  // when its heartbeat last did
+  };
+  mutable std::optional<Twin> twin_;
+  // False while this node only listens: before it knows that its id is its
+  // own (TryJoin).
+  std::atomic<bool> announce_{false};
+  // A seed knows records, so there is a cluster to join.
+  mutable std::atomic<bool> cluster_exists_{false};
+  // At least one round in which all configured peers reported no topology.
+  std::atomic<bool> seeds_clear_{false};
+  // Of the gossip thread alone: who was up in the last round.
+  std::set<std::string> was_up_;
+  // Of the maintenance thread alone: since when TryJoin has listened for
+  // another node with this id.
+  std::optional<Clock::time_point> listening_since_;
+
   std::unique_ptr<InternodeServer> server_;
-  std::vector<std::thread> threads_;
-  // Last, so that it goes first: its callbacks use the rest.
-  std::vector<std::unique_ptr<Peer>> peers_;
+  std::thread gossip_thread_, maintenance_thread_;
+  // The other nodes that have told their address, by id. They change while the
+  // server runs; a Peer that is replaced waits in retired_ until nobody uses it
+  // and is destroyed by the gossip thread, never by one of its own callbacks.
+  mutable std::mutex peers_mu_;
+  mutable std::map<std::string, std::shared_ptr<Peer>> peers_;
+  std::vector<std::shared_ptr<Peer>> retired_;  // the gossip thread's
+  // The seeds other than this node, greeted without an id. Set by Start().
+  std::vector<std::unique_ptr<Peer>> seed_peers_;
 };
 
-// What this release can do, for others to know: 1 = columns and expiry.
+// What this release can do, for others to know by gossip: 1 = columns and
+// expiry.
 inline constexpr uint32_t kLevel = 1;
+
+// The longest a proposal can use promises from other nodes.
+inline constexpr uint64_t kMaxTimeoutMs = 60'000;
 
 // Milliseconds since the epoch.
 uint64_t WallMs();

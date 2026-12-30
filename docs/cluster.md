@@ -4,48 +4,44 @@ Several servers that keep copies of the same collections. When one of them fails
 go on with everything that was acknowledged. Available since 1.8.0, with `aster serve` and
 `aster serve-rpc`.
 
-**In short:** give every server the same list of nodes and the same API key. All nodes are
-equal, so clients can talk to any of them. A collection is on three nodes unless you say
-otherwise, and a write is acknowledged once two of them have it.
-
-If you know Cassandra: the list of nodes, the replication factor, `ONE`/`QUORUM`/`ALL`,
-last-write-wins, read repair and tombstones work as you expect. The differences are
-[below](#compared-with-cassandra).
+Give each server a unique ID, its own advertised address and the same API key. Seed
+addresses let nodes discover the cluster. Clients can connect to any ready node. By default
+a collection has up to three copies, and a write waits for a majority.
 
 ## Start three nodes
 
-Each server needs a data directory of its own, an id, the list of all nodes and the key:
+Configure the seeds in the same order on all three nodes. The first seed initializes a new
+cluster after the other configured seeds report that they know of no existing cluster.
 
 ```bash
 export ASTER_API_KEY=secret
-export ASTER_CLUSTER_NODES=n1=10.0.0.1:7946,n2=10.0.0.2:7946,n3=10.0.0.3:7946
+export ASTER_CLUSTER_SEEDS=10.0.0.1:7946,10.0.0.2:7946,10.0.0.3:7946
 
-aster serve --data-dir /data --host 0.0.0.0 --port 8080 --node-id n1   # on 10.0.0.1
-aster serve --data-dir /data --host 0.0.0.0 --port 8080 --node-id n2   # on 10.0.0.2
-aster serve --data-dir /data --host 0.0.0.0 --port 8080 --node-id n3   # on 10.0.0.3
+# Run each command on the corresponding host.
+aster serve --data-dir /data --host 0.0.0.0 --port 8080 --node-id n1 --cluster-address 10.0.0.1:7946
+aster serve --data-dir /data --host 0.0.0.0 --port 8080 --node-id n2 --cluster-address 10.0.0.2:7946
+aster serve --data-dir /data --host 0.0.0.0 --port 8080 --node-id n3 --cluster-address 10.0.0.3:7946
 ```
 
-The addresses in the list are for the nodes among themselves, on a port of their own. Clients
-use `--port` as before. To try it on one machine:
-`docker compose -f deploy/docker/docker-compose.cluster.yml up`.
+The cluster addresses are for traffic between nodes. Clients connect to port 8080. To try it
+on one machine, run `docker compose -f deploy/docker/docker-compose.cluster.yml up`.
 
 ```bash
-curl -s http://10.0.0.1:8080/ready                                  # {"ready":true}
-curl -s -H 'X-Api-Key: secret' http://10.0.0.1:8080/v1/cluster      # all nodes and their state
+curl -s http://10.0.0.1:8080/ready
+curl -s -H 'X-Api-Key: secret' http://10.0.0.1:8080/v1/cluster
 ```
 
 ## Configuration
 
-The same in the file for `--config`, which all nodes can share when the id comes from
-`ASTER_NODE_ID` or `--node-id`:
+A TOML example for the first node:
 
 ```toml
 [cluster]
-nodes = [
-  "n1=10.0.0.1:7946",
-  "n2=10.0.0.2:7946",
-  "n3=10.0.0.3:7946",
-]
+node_id = "n1"
+address = "10.0.0.1:7946"
+seeds = ["10.0.0.1:7946", "10.0.0.2:7946", "10.0.0.3:7946"]
+datacenter = "dc1"
+rack = "rack1"
 replication_factor = 3
 write_consistency = "quorum"
 read_consistency = "quorum"
@@ -53,18 +49,18 @@ read_consistency = "quorum"
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `node_id` | | Which of the nodes this server is. Also `--node-id`, `ASTER_NODE_ID` |
-| `nodes` | | Every node as `id=host:port`, up to 64. Also `--cluster-nodes`, `ASTER_CLUSTER_NODES`, separated by commas |
-| `leaving` | none | Ids of nodes that give their collections away, see [removing a node](#remove-a-node) |
-| `host` | `0.0.0.0` | Address to listen on for other nodes, at the port of this node in the list |
-| `replication_factor` | 3, or the number of nodes if fewer | Copies of a collection that does not say |
-| `write_consistency` | `quorum` | How many copies a write waits for, for collections that do not say |
-| `read_consistency` | `quorum` | How many copies a read or a search asks, likewise |
+| `node_id` | | Unique node ID. Also `--node-id` or `ASTER_NODE_ID` |
+| `address` | | Advertised cluster address as `host:port`. Also `--cluster-address` or `ASTER_CLUSTER_ADDRESS` |
+| `seeds` | none | Ordered addresses of some nodes. Also `--cluster-seeds` or `ASTER_CLUSTER_SEEDS`, separated by commas |
+| `datacenter` | `dc1` | Data center of this node. Also `--datacenter` or `ASTER_DATACENTER` |
+| `rack` | `rack1` | Rack within the data center. Also `--rack` or `ASTER_RACK` |
+| `voters` | 5 | Target number of nodes that vote on schema and membership changes, from 1 to 9 |
+| `host` | `0.0.0.0` | Bind address for cluster traffic, at the port in `address` |
+| `replication_factor` | 3, or the number of nodes if fewer | Copies of a collection that does not specify a factor |
+| `write_consistency` | `quorum` | Default number of copies a write waits for |
+| `read_consistency` | `quorum` | Default number of copies a read or a search asks |
 | `request_timeout_ms` | 10000 | Longest time a request may take, up to 60000 |
 | `repair_interval_seconds` | 3600 | How often copies are compared when nothing looks wrong |
-
-`nodes` and `leaving` must be the same on all nodes, apart from the moment in which you
-restart them one after the other to change them.
 
 ## Settings of a collection
 
@@ -150,9 +146,9 @@ This adds to the [guarantees of one server](consistency.md), which stay as they 
   all nodes; a delete wins against both.
 - **Deletes do not come back.** A copy forgets a delete only after every other copy has it, no
   matter how long one of them was down. There is no `gc_grace_seconds` to get wrong.
-- **Schema changes need a majority of all nodes.** Creating, changing and dropping collections,
-  and moving copies, is agreed upon by more than half of the nodes in the list. Of several who
-  create a collection at once, one succeeds.
+- **Schema changes need a majority of voters.** Voters agree on creating, changing and
+  dropping collections, moving copies and changing membership. Any node can coordinate
+  a change.
 
 Not covered: transactions over several documents, and clocks that are off by more than an hour.
 Keep NTP running.
@@ -163,43 +159,26 @@ Nothing has to be done. The others notice within about 4 seconds; until then, a 
 needs an answer from the node may take a second longer. Collections with enough copies left go on. When the node is
 back, it compares its copies with the others and fetches what it missed.
 
-- **The disk is lost.** Start the node with the same id and an empty data directory. It answers
-  requests only once it knows what the others decided, and copies its collections from them,
-  beginning after `request_timeout_ms`.
-  Do this for one node at a time, and never for a majority: what only the lost disks had is gone.
-- **The node will not come back.** [Remove it](#remove-a-node). Its collections are copied to
-  other nodes, if there are more nodes than copies.
-- **More than half of the nodes are down.** Reads and writes with `one` still work where a copy
-  is left, and everything else returns 503.
+- **The disk is lost.** Start the node with the same ID and an empty data directory. It
+  waits up to 60 seconds for proposals from its previous process to expire, then recovers
+  promises and accepted values from the relevant voters before it answers for its copies.
+  Copy repair then fetches the missing data. Recover one node at a time.
+- **A majority of voters is down.** Schema and membership changes return 503. Reads and
+  writes depend on how many copies of the collection are still reachable and which
+  consistency level the request uses.
 
 A cluster does not replace [backups](tutorials/database-management.md): a mistaken delete is
 replicated like any other write.
 
 ## Change the nodes
 
-Change the list on all nodes, then restart them one after the other. Before going on to the next
-one, wait until `/ready` of the restarted one returns 200. **Add or remove one node at a time.**
-
-### Add a node
-
-1. Add it to `nodes` everywhere and restart the old nodes one after the other.
-2. Start the new one.
-
-Collections are spread by hashing their name with the ids of the nodes, so some of them move to
-the new node once it is up. The others stay.
-
-### Remove a node
-
-1. Put its id into `leaving` on all nodes, and restart them one after the other.
-2. Wait until no collection has it in `replicas` or shows `"moving":true`.
-3. Stop it, take it off `nodes` and `leaving`, and restart the others one after the other.
-
-If the node is lost anyway, start with step 3. Copies that were being made on it are given up,
-and made elsewhere.
+Start a new node with its own ID and address, an empty data directory and seed addresses
+that reach the existing cluster. The new node joins through gossip. The other nodes keep
+their existing configuration. Some collection copies move to the new node in the background.
 
 ### Grow a single server
 
-1. Update it to 1.8.0 or newer, and restart it as the first node of the list, with its data
+1. Update it to the current release and restart it as the first seed, with its data
    directory as it is.
 2. Start the other nodes with empty data directories.
 
@@ -215,28 +194,27 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
 | Where | What |
 | --- | --- |
 | `GET /health` | The process runs. No key needed. For liveness probes |
-| `GET /ready` | 200 if the node takes requests, otherwise 503. After a start, that is once it has reached all other nodes, or a majority after 10 seconds. No key needed. For load balancers and readiness probes |
-| `GET /v1/cluster` | Every node with `up`, `ready`, and in `error` what is wrong |
+| `GET /ready` | 200 if the node takes requests, otherwise 503. After a start, that is once its local copies are complete and it has reached a majority of voters or waited 10 seconds. No key needed. For load balancers and readiness probes |
+| `GET /v1/cluster` | The topology epoch and settle status, and each node’s address, data center, rack, voter and readiness state |
 | `GET /metrics` | `cluster_nodes_up`, `read_repairs_total`, `repaired_rows_total` |
 
 - **Clients** can be given any node, or a load balancer that checks `/ready`. The Python client
   also takes several nodes, and tries the next if it cannot connect to one.
 - **On Kubernetes**, use a StatefulSet with `/ready` as the readiness probe, and take the pod's
   name as the id. Give each pod a service of its own with `publishNotReadyAddresses: true`, and
-  use those as the addresses in `nodes`. A headless service is not enough: the pods get new
+  use those as seed and advertised addresses. A headless service is not enough: the pods get new
   addresses when they restart, and the cluster's DNS can give out the old ones for half a minute.
 - **Security.** The nodes check the API key of each other, but their traffic is not encrypted.
   Keep their port inside a private network, or use WireGuard or the like.
 - **Limits of a collection** are checked by each copy. `max_qps` therefore counts the searches
   that reach a copy, not all of them.
-- **Updates.** Restart one node at a time with the new version, and wait for `/ready`. Collections
-  with columns, `ttl_seconds` or virtual nodes can be created once all nodes have 1.9.0.
+- **Updates.** This release changes the internode protocol and the cluster state format.
+  Upgrade all nodes together using a backup and a fresh cluster. Restore collections into
+  the new cluster using the current release.
 
 ## Limits of this version
 
 - **Virtual nodes are chosen once.** The number of parts of a collection cannot change later.
-- Up to 64 nodes. There are no racks or data centers: all nodes should be near each other.
-- Nodes are configured, not discovered.
 - Names of dropped collections are remembered forever, in a few bytes each.
 
 ## Compared with Cassandra
@@ -244,12 +222,12 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
 | | Cassandra | Aster |
 | --- | --- | --- |
 | Placement | Rows, by a hash ring | Whole collections or their virtual nodes, by rendezvous hashing |
-| Nodes | Found by gossip from seeds | Listed in the configuration; heartbeats tell who is up |
+| Nodes | Found by gossip from seeds | Found by gossip from seeds |
 | Virtual nodes | Per node, 16 by default | Per collection, 1 by default |
 | Replication | Per keyspace | Per collection, decided when it is created |
 | Consistency | Per request | Default per collection, overridden per request |
 | Deletes | Forgotten after `gc_grace_seconds` | Forgotten when all copies have them |
-| Schema and membership | Paxos (since 5.1) | Paxos for collections and where their copies are |
+| Schema and membership | Paxos (since 5.1) | Paxos for collections, their copies and voter membership |
 | Repair | `nodetool repair`, hints | Automatic: after failures and every hour |
 
 Why whole collections by default: a vector search has to ask every part of a collection anyway. With a

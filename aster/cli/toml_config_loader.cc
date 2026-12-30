@@ -450,10 +450,16 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
       Status st;
       if (key == "node_id") {
         st = text(&cluster.node_id);
-      } else if (key == "nodes") {
-        st = list(&cluster.nodes);
-      } else if (key == "leaving") {
-        st = list(&cluster.leaving);
+      } else if (key == "address") {
+        st = text(&cluster.address);
+      } else if (key == "seeds") {
+        st = list(&cluster.seeds);
+      } else if (key == "datacenter") {
+        st = text(&cluster.datacenter);
+      } else if (key == "rack") {
+        st = text(&cluster.rack);
+      } else if (key == "voters") {
+        st = number(9, &cluster.voters);
       } else if (key == "host") {
         st = text(&cluster.host);
       } else if (key == "replication_factor") {

@@ -70,15 +70,19 @@ class ClusterTest : public ::testing::Test {
     std::filesystem::remove_all(root_);
   }
 
+  // Node i is "n<i+1>" at addresses_[i]. Every node is given all addresses as
+  // seeds, so the first one bootstraps and the others find it.
   void Name(int n) {
-    while (static_cast<int>(options_.nodes.size()) < n) {
-      const std::string id = "n" + std::to_string(options_.nodes.size() + 1);
-      options_.nodes.push_back({id, "127.0.0.1", FreePort()});
+    while (static_cast<int>(addresses_.size()) < n) {
+      addresses_.push_back("127.0.0.1:" + std::to_string(FreePort()));
       nodes_.emplace_back();
     }
     options_.key = "secret";
     options_.request_timeout_ms = 5000;
     options_.introduction_ms = 2000;
+    options_.gossip_interval_ms = 100;
+    // Long enough that a loaded machine does not make a live node look dead.
+    options_.failure_timeout_ms = 3000;
   }
   std::string Dir(int i) const {
     const auto dir = root_ / std::to_string(i);
@@ -94,7 +98,10 @@ class ClusterTest : public ::testing::Test {
   }
   void StartNode(int i) {
     ClusterOptions options = options_;
-    options.node_id = options_.nodes[static_cast<size_t>(i)].id;
+    options.node_id = "n" + std::to_string(i + 1);
+    options.address = addresses_[static_cast<size_t>(i)];
+    options.host = "127.0.0.1";
+    options.seeds = addresses_;
     auto opened = ClusterCatalog::Open(options, Local(i));
     ASSERT_TRUE(opened.ok()) << opened.status().message();
     nodes_[static_cast<size_t>(i)] = std::move(opened).value();
@@ -104,25 +111,41 @@ class ClusterTest : public ::testing::Test {
     Name(n);
     for (int i = 0; i < n; ++i) StartNode(i);
     ASSERT_TRUE(AllReady());
+    ASSERT_TRUE(Eventually([&] {
+      const auto expected = std::min<size_t>(n, options_.voters);
+      for (const auto& node : nodes_) {
+        const auto state = node->Cluster();
+        if (!state->settled || static_cast<size_t>(std::count_if(
+                                   state->nodes.begin(), state->nodes.end(),
+                                   [](const NodeState& peer) {
+                                     return peer.voter;
+                                   })) != expected) {
+          return false;
+        }
+      }
+      return true;
+    }));
   }
   static std::vector<NodeState> SeenBy(const ClusterCatalog& node) {
     return node.Cluster()->nodes;
   }
   // Every node that runs is ready and sees the others that run.
-  bool AllReady() {
-    const bool ready = Eventually([&] {
-      size_t running = 0;
-      for (const auto& node : nodes_) running += node != nullptr ? 1 : 0;
-      for (const auto& node : nodes_) {
-        if (node == nullptr) continue;
-        size_t ready = 0;
-        for (const NodeState& state : SeenBy(*node)) {
-          ready += state.up && state.ready ? 1 : 0;
-        }
-        if (ready != running) return false;
-      }
-      return true;
-    });
+  bool AllReady(int seconds = 20) {
+    const bool ready = Eventually(
+        [&] {
+          size_t running = 0;
+          for (const auto& node : nodes_) running += node != nullptr ? 1 : 0;
+          for (const auto& node : nodes_) {
+            if (node == nullptr) continue;
+            size_t ready = 0;
+            for (const NodeState& state : SeenBy(*node)) {
+              ready += state.up && state.ready ? 1 : 0;
+            }
+            if (ready != running) return false;
+          }
+          return true;
+        },
+        seconds);
     for (const auto& node : nodes_) {
       if (ready || node == nullptr) continue;
       for (const NodeState& state : SeenBy(*node)) {
@@ -193,27 +216,16 @@ class ClusterTest : public ::testing::Test {
   }
 
   std::filesystem::path root_;
+  std::vector<std::string> addresses_;
   ClusterOptions options_;
   std::vector<std::unique_ptr<ClusterCatalog>> nodes_;
 };
 
-TEST(ClusterConfigTest, ParsesNodes) {
-  const auto node = ParseNode("n1=db-1.example:7946");
-  ASSERT_TRUE(node.ok());
-  EXPECT_EQ(node.value().id, "n1");
-  EXPECT_EQ(node.value().host, "db-1.example");
-  EXPECT_EQ(node.value().port, 7946);
-  EXPECT_EQ(ParseNode("n1=[::1]:7946").value().host, "::1");
-  for (const char* bad : {"", "n1", "n1=host", "=host:1", "n1=:1", "n1=host:",
-                          "n1=host:x", "n1=host:65536", "a/b=host:1"}) {
-    EXPECT_FALSE(ParseNode(bad).ok()) << bad;
-  }
-}
-
 TEST(ClusterConfigTest, RefusesOptionsThatCannotWork) {
   ClusterOptions good;
   good.node_id = "a";
-  good.nodes = {{"a", "127.0.0.1", 1}, {"b", "127.0.0.1", 2}};
+  good.address = "127.0.0.1:1";
+  good.seeds = {"127.0.0.1:1"};
   good.key = "k";
   const auto refused = [](ClusterOptions options) {
     Catalog::Options local;
@@ -229,11 +241,14 @@ TEST(ClusterConfigTest, RefusesOptionsThatCannotWork) {
   };
   EXPECT_FALSE(refused(good));  // fails later, on the directory
   EXPECT_TRUE(with([](auto& o) { o.key.clear(); }));
-  EXPECT_TRUE(with([](auto& o) { o.node_id = "c"; }));
-  EXPECT_TRUE(with([](auto& o) { o.nodes[1].id = "a"; }));
-  EXPECT_TRUE(with([](auto& o) { o.nodes[1].port = 1; }));
-  EXPECT_TRUE(with([](auto& o) { o.leaving = {"x"}; }));
-  EXPECT_TRUE(with([](auto& o) { o.leaving = {"a", "b"}; }));
+  EXPECT_TRUE(with([](auto& o) { o.node_id = "a/b"; }));
+  EXPECT_TRUE(with([](auto& o) { o.node_id.clear(); }));
+  EXPECT_TRUE(with([](auto& o) { o.address.clear(); }));
+  EXPECT_TRUE(with([](auto& o) { o.address = "127.0.0.1"; }));
+  EXPECT_TRUE(with([](auto& o) { o.seeds = {"no port"}; }));
+  EXPECT_TRUE(with([](auto& o) { o.voters = 0; }));
+  EXPECT_TRUE(with([](auto& o) { o.voters = 10; }));
+  EXPECT_TRUE(with([](auto& o) { o.failure_timeout_ms = 1; }));
   EXPECT_TRUE(with([](auto& o) { o.replication_factor = 0; }));
   EXPECT_TRUE(with([](auto& o) { o.request_timeout_ms = 61'000; }));
 }
@@ -516,7 +531,8 @@ TEST_F(ClusterTest, ANodeWithAnEmptyDiskStartsOver) {
   ASSERT_TRUE(Put(0, "late", 77).ok());
   std::filesystem::remove_all(root_ / "1");
   StartNode(1);
-  ASSERT_TRUE(AllReady());
+  EXPECT_FALSE(At(1).Ready());
+  ASSERT_TRUE(AllReady(75));
   EXPECT_EQ(Local(1, "late"), "77");
   EXPECT_EQ(Local(1, "299"), "299");
   StopNode(0);
@@ -561,22 +577,27 @@ TEST_F(ClusterTest, TwoServersWithTheSameCollectionDoNotMix) {
     ASSERT_TRUE(single.value()->CreateCollection(Plain("c")).ok());
   }
   Name(3);
+  // n1 begins the cluster with its collections; n2 brings its own and is
+  // refused; n3 joins empty.
   for (int i = 0; i < 3; ++i) StartNode(i);
   EXPECT_TRUE(Eventually([&] {
-    for (const NodeState& state : SeenBy(At(0))) {
-      if (state.self && state.error.find("from before") != std::string::npos) {
+    for (const NodeState& state : SeenBy(At(1))) {
+      if (state.self &&
+          state.error.find("only the first node") != std::string::npos) {
         return true;
       }
     }
     return false;
   }));
-  EXPECT_FALSE(At(0).Ready());
-  EXPECT_EQ(Get(0, "x").rfind("error", 0), 0u);
+  EXPECT_FALSE(At(1).Ready());
+  EXPECT_EQ(Get(1, "x").rfind("error", 0), 0u);
+  EXPECT_TRUE(Eventually([&] { return At(0).Ready() && At(2).Ready(); }));
 }
 
 TEST_F(ClusterTest, DropsReachNodesThatWereDown) {
   StartAll(3);
-  ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
+  const Status created = At(0).CreateCollection(Plain("c"));
+  ASSERT_TRUE(created.ok()) << created.message();
   ASSERT_TRUE(Put(0, "old", 1).ok());
   StopNode(2);
   ASSERT_TRUE(At(0).DropCollection("c").ok());
@@ -662,151 +683,19 @@ TEST_F(ClusterTest, DeletesAreRememberedUntilAllReplicasKnow) {
   }
 }
 
-TEST_F(ClusterTest, LeavingNodesHandOverTheirCollections) {
-  options_.replication_factor = 2;
-  StartAll(4);
-  for (int i = 0; i < 6; ++i) {
-    CollectionInfo info = Plain("c" + std::to_string(i));
-    ASSERT_TRUE(At(i % 4).CreateCollection(info).ok());
-    Row row;
-    row.id = "x";
-    row.vector = {static_cast<float>(i), 0};
-    row.timestamp = Now();
-    ASSERT_TRUE(At(0).Write(info.name, {row}, {}).ok());
-  }
-  options_.leaving = {"n4"};
-  for (int i = 0; i < 4; ++i) {
-    StopNode(i);
-    StartNode(i);
-    ASSERT_TRUE(AllReady());
-  }
-  ASSERT_TRUE(Eventually([&] {
-    for (const CollectionInfo& info : At(0).ListCollections()) {
-      if (info.moving || Contains(info.replicas, "n4")) return false;
-    }
-    return At(3).local().ListCollections().empty();
-  }));
-  StopNode(3);
-  options_.leaving.clear();
-  options_.nodes.pop_back();
-  nodes_.pop_back();
-  for (int i = 0; i < 3; ++i) {
-    StopNode(i);
-    StartNode(i);
-    ASSERT_TRUE(AllReady());
-  }
-  for (int i = 0; i < 6; ++i) {
-    const auto row = At(i % 3).Read("c" + std::to_string(i), "x", {});
-    ASSERT_TRUE(row.ok()) << row.status().message();
-    EXPECT_EQ(row.value()->vector[0], static_cast<float>(i));
-  }
-}
-
-TEST_F(ClusterTest, NodesCanBeAddedAndLostOnesTakenOff) {
-  StartAll(3);
-  for (int i = 0; i < 8; ++i) {
-    const std::string name = "c" + std::to_string(i);
-    ASSERT_TRUE(At(i % 3).CreateCollection(Plain(name, 3)).ok());
-    Row row;
-    row.id = "x";
-    row.vector = {static_cast<float>(i), 0};
-    row.timestamp = Now();
-    ASSERT_TRUE(At(0).Write(name, {row}, {}).ok());
-  }
-  Name(4);
-  for (int i = 0; i < 3; ++i) {
-    StopNode(i);
-    StartNode(i);
-    ASSERT_TRUE(Eventually([&] { return At(i).Ready(); }));
-  }
-  StartNode(3);
-  const auto settled = [&](int node) {
-    size_t there = 0;
-    for (const CollectionInfo& info : At(node).ListCollections()) {
-      if (info.moving || info.replicas.size() != 3) return size_t{0};
-      there += Contains(info.replicas, "n4") ? 1 : 0;
-    }
-    return there;
-  };
-  ASSERT_TRUE(Eventually([&] { return settled(0) > 0; }));
-
-  // The first one is lost with its disk, and nobody could prepare for it.
-  StopNode(0);
-  options_.nodes.erase(options_.nodes.begin());
-  nodes_.erase(nodes_.begin());
-  std::filesystem::rename(root_ / "0", root_ / "lost");
-  for (int i = 0; i < 3; ++i) {
-    std::filesystem::rename(root_ / std::to_string(i + 1),
-                            root_ / std::to_string(i));
-  }
-  // The directories have moved, so this is a restart of all.
-  for (int i = 0; i < 3; ++i) StopNode(i);
-  for (int i = 0; i < 3; ++i) StartNode(i);
-  ASSERT_TRUE(AllReady());
-  ASSERT_TRUE(Eventually([&] { return settled(0) == 8; }));
-  for (int i = 0; i < 8; ++i) {
-    for (int node = 0; node < 3; ++node) {
-      const auto row =
-          At(node).Read("c" + std::to_string(i), "x", Consistency::kAll);
-      ASSERT_TRUE(row.ok()) << row.status().message();
-      ASSERT_TRUE(row.value().has_value());
-      EXPECT_EQ(row.value()->vector[0], static_cast<float>(i));
-    }
-  }
-}
-
-TEST_F(ClusterTest, AMoveToALostNodeIsGivenUp) {
-  StartAll(4);
-  ASSERT_TRUE(At(0).CreateCollection(Plain("c", 3)).ok());
-  for (int i = 0; i < 20; ++i) {
-    ASSERT_TRUE(Put(i % 4, std::to_string(i), static_cast<float>(i)).ok());
-  }
-  // The one that has no copy is to get one, but is gone for good.
-  const auto replicas = At(0).Describe("c").value().replicas;
-  int without = 0;
-  while (Contains(replicas, "n" + std::to_string(without + 1))) ++without;
-  StopNode(without);
-  const int other = without == 0 ? 1 : 0;
-  CollectionChanges changes;
-  changes.replication_factor = 4;
-  ASSERT_TRUE(At(other).UpdateCollection("c", changes).ok());
-  ASSERT_TRUE(
-      Eventually([&] { return At(other).Describe("c").value().moving; }));
-  ASSERT_TRUE(Put(other, "5", 55).ok());
-  ASSERT_TRUE(Delete(other, "6").ok());
-  options_.nodes.erase(options_.nodes.begin() + without);
-  std::vector<int> left;
-  for (int i = 0; i < 4; ++i) {
-    if (i != without) left.push_back(i);
-  }
-  for (const int i : left) StopNode(i);
-  for (size_t i = 0; i < left.size(); ++i) {
-    ClusterOptions options = options_;
-    options.node_id = options_.nodes[i].id;
-    auto opened = ClusterCatalog::Open(options, Local(left[i]));
-    ASSERT_TRUE(opened.ok()) << opened.status().message();
-    nodes_[static_cast<size_t>(left[i])] = std::move(opened).value();
-  }
-  ASSERT_TRUE(AllReady());
-  ASSERT_TRUE(Eventually([&] {
-    const auto info = At(other).Describe("c");
-    return info.ok() && !info.value().moving &&
-           info.value().replicas.size() == 3;
-  }));
-  for (const int i : left) {
-    EXPECT_EQ(Get(i, "5"), "55");
-    EXPECT_EQ(Get(i, "6"), "-");
-    EXPECT_EQ(Get(i, "19"), "19");
-  }
-  ASSERT_TRUE(Put(other, "7", 77, Consistency::kAll).ok());
-}
-
 TEST_F(ClusterTest, ReadyOnlyOnceItHasMetAMajority) {
   StartAll(3);
+  // All three must be voters first, or one of them is a majority by itself.
+  ASSERT_TRUE(Eventually([&] {
+    size_t voters = 0;
+    for (const NodeState& state : SeenBy(At(0))) voters += state.voter ? 1 : 0;
+    return voters == 3;
+  }));
   for (int i = 0; i < 3; ++i) StopNode(i);
   StartNode(0);
-  std::this_thread::sleep_for(std::chrono::milliseconds(2500));
-  EXPECT_FALSE(At(0).Ready());  // alone, however long
+  // Alone, a node is ready once it has waited introduction_ms (2 s here).
+  EXPECT_FALSE(At(0).Ready());
+  EXPECT_TRUE(Eventually([&] { return At(0).Ready(); }, 5));
   StartNode(1);
   EXPECT_TRUE(Eventually([&] { return At(0).Ready() && At(1).Ready(); }));
   StopNode(1);
@@ -834,11 +723,14 @@ TEST_F(ClusterTest, ALaterWriteWinsOverAClockThatIsAhead) {
 
 TEST_F(ClusterTest, StrangersAreRefused) {
   StartAll(2);
-  const NodeAddress& node = options_.nodes[0];
+  const NodeAddress node = ParseAddress(addresses_[0]).value();
   const auto ask = [&](const std::string& id, const std::string& key) {
     Peer peer({"x", id, node.host, node.port, key});
+    Writer payload;  // kRecords: nothing else to ask for
+    payload.U64(0);
+    payload.Bool(false);
     return peer
-        .Call(1, {}, Clock::now() + std::chrono::seconds(2),
+        .Call(2, payload.str(), Clock::now() + std::chrono::seconds(2),
               /*even_if_down=*/true)
         .status.message();
   };

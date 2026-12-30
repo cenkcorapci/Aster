@@ -586,8 +586,8 @@ TEST(ClusterTest, SetsReplicationAndConsistency) {
   cluster::ClusterOptions options;
   options.node_id = "n1";
   options.host = "127.0.0.1";
-  options.nodes = {
-      {"n1", "127.0.0.1", static_cast<uint16_t>(20000 + ::getpid() % 10000)}};
+  options.address = "127.0.0.1:" + std::to_string(20000 + ::getpid() % 10000);
+  options.gossip_interval_ms = 25;
   options.key = "key";
   auto node = cluster::ClusterCatalog::Open(options, local);
   ASSERT_TRUE(node.ok()) << node.status().message();

@@ -37,8 +37,11 @@ struct TomlCatalogConfig {
 // Present when this server is a node of a cluster (docs/cluster.md).
 struct TomlClusterConfig {
   std::optional<std::string> node_id;
-  std::optional<std::vector<std::string>> nodes;  // "id=host:port"
-  std::optional<std::vector<std::string>> leaving;
+  std::optional<std::string> address;             // "host:port"
+  std::optional<std::vector<std::string>> seeds;  // "host:port"
+  std::optional<std::string> datacenter;
+  std::optional<std::string> rack;
+  std::optional<uint32_t> voters;
   std::optional<std::string> host;
   std::optional<uint32_t> replication_factor;
   std::optional<Consistency> write_consistency;

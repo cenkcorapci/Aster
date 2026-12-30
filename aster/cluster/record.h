@@ -1,7 +1,8 @@
 #pragma once
 
 // The record of a collection that the nodes agree on, and how it, searches and
-// hits are written for other nodes (wire.h). Used by all of aster/cluster. See
+// hits are written for other nodes (wire.h). One more record of the same kind,
+// the topology, says who the nodes are. Used by all of aster/cluster. See
 // docs/consistency.md, "Why collections can move while in use".
 
 #include <cstdint>
@@ -22,6 +23,24 @@ inline size_t Quota(size_t nodes) { return nodes - Quorum(nodes) + 1; }
 
 bool Contains(const std::vector<std::string>& nodes, const std::string& node);
 
+// The name of the topology record. No collection can have it.
+inline const std::string kTopologyName = "$topology";
+
+// The numbers are part of the protocol. A node is `joining` for the others
+// until the topology has it; no record says so.
+enum class MemberState : uint8_t { kJoining = 0, kNormal = 1, kLeaving = 2 };
+
+// A node of the cluster, in the topology record. Its address is not here: the
+// nodes tell it each other by gossip.
+struct Member {
+  std::string id;
+  std::string datacenter;
+  std::string rack;
+  MemberState state = MemberState::kNormal;
+  bool voter = false;  // takes part in agreement
+  bool operator==(const Member&) const = default;
+};
+
 // What all nodes know of a collection. Changes only by compare-and-set on a
 // majority of the nodes (schema.cc), so there is one history of it.
 struct Record {
@@ -36,6 +55,14 @@ struct Record {
   CollectionInfo info;
   std::vector<std::string> replicas;  // nodes that have it
   std::vector<std::string> target;    // where it is being copied to, if it is
+  // Of the topology record only, where `stage` is the epoch: +1 whenever the
+  // set of voters changes. See membership.h for the rules.
+  std::vector<Member> topology;              // sorted by id
+  std::vector<std::string> previous_voters;  // before the last voter change
+  bool settled = false;  // the settle pass of this epoch is done
+
+  bool is_topology() const { return name == kTopologyName; }
+  uint64_t epoch() const { return stage; }
 
   bool exists() const { return seq > 0 && !dropped; }
   bool moving() const { return !target.empty(); }

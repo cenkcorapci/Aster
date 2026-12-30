@@ -85,13 +85,6 @@ bool ClusterCatalog::Need::Met(const std::vector<std::string>& whole,
   return false;
 }
 
-Peer* ClusterCatalog::FindPeer(const std::string& id) const {
-  for (const auto& peer : peers_) {
-    if (peer->id() == id) return peer.get();
-  }
-  return nullptr;
-}
-
 Clock::time_point ClusterCatalog::Deadline() const {
   return Clock::now() + std::chrono::milliseconds(options_.request_timeout_ms);
 }
@@ -99,10 +92,10 @@ Clock::time_point ClusterCatalog::Deadline() const {
 Reply ClusterCatalog::Ask(const std::string& node, uint8_t op,
                           std::string_view payload,
                           Clock::time_point deadline) const {
-  if (node == self_) return Handle(op, payload);
-  Peer* const peer = FindPeer(node);
+  if (node == self_) return Here(op, payload);
+  const auto peer = FindPeer(node);
   if (peer == nullptr) {
-    return {Status::Unavailable("node " + node + " is not in the cluster"),
+    return {Status::Unavailable("node " + node + " is not known here yet"),
             false,
             {}};
   }
@@ -140,7 +133,7 @@ std::vector<ClusterCatalog::Answer> ClusterCatalog::AskAll(
       const std::string& node = nodes[sent];
       if (node == self_) {
         here = true;
-      } else if (Peer* const peer = FindPeer(node); peer != nullptr) {
+      } else if (const auto peer = FindPeer(node); peer != nullptr) {
         peer->Send(op, text, deadline,
                    [add, node](Reply reply) { add({node, std::move(reply)}); });
       } else {
@@ -148,7 +141,7 @@ std::vector<ClusterCatalog::Answer> ClusterCatalog::AskAll(
       }
     }
     // Last, so that the others work meanwhile.
-    if (here) add({self_, Handle(op, *text)});
+    if (here) add({self_, Here(op, *text)});
   };
   send_until(initial);
 
@@ -172,7 +165,7 @@ std::vector<ClusterCatalog::Answer> ClusterCatalog::AskAll(
           if (std::none_of(
                   gathered->answers.begin(), gathered->answers.end(),
                   [&](const Answer& a) { return a.node == nodes[i]; })) {
-            if (Peer* const peer = FindPeer(nodes[i])) peer->set_slow();
+            if (const auto peer = FindPeer(nodes[i])) peer->set_slow();
           }
         }
       }
@@ -213,7 +206,7 @@ std::pair<std::vector<std::string>, size_t> ClusterCatalog::ReadOrder(
     int rank = 1;
     if (node == self_) {
       rank = complete ? 0 : 3;
-    } else if (const Peer* peer = FindPeer(node);
+    } else if (const auto peer = FindPeer(node);
                peer == nullptr || !peer->up()) {
       rank = 5;
     } else if (peer->slow()) {
@@ -285,7 +278,7 @@ void ClusterCatalog::MarkDirty(const std::string& name,
   }
   // Only those with a copy can repair another one.
   for (const std::string& member : record->Members()) {
-    Peer* const peer = FindPeer(member);
+    const auto peer = FindPeer(member);
     if (member == node || peer == nullptr || !peer->up()) continue;
     Writer out;
     Encode(*record, &out);
@@ -438,14 +431,14 @@ Status ClusterCatalog::Repair(
     Clock::time_point deadline) const {
   // Reads go on with other nodes if one of these fails meanwhile.
   const auto limit = [&](const std::string& node, size_t rows) {
-    const Peer* const peer = FindPeer(node);
+    const auto peer = FindPeer(node);
     return peer == nullptr
                ? deadline
                : std::min(deadline, Clock::now() + kPatience +
                                         std::chrono::milliseconds(rows));
   };
   const auto failed = [&](const std::string& node, const Status& status) {
-    if (Peer* const peer = FindPeer(node);
+    if (const auto peer = FindPeer(node);
         peer != nullptr && status.code() == StatusCode::kUnavailable) {
       peer->set_slow();
     }
@@ -653,7 +646,7 @@ Result<bool> ClusterCatalog::MergeHits(const KnownRecord& record,
   }
   if (states.size() != nodes.size()) {
     for (const std::string& node : nodes) {
-      Peer* const peer = FindPeer(node);
+      const auto peer = FindPeer(node);
       if (peer != nullptr &&
           std::none_of(states.begin(), states.end(),
                        [&](const Answer& a) { return a.node == node; })) {
@@ -728,7 +721,8 @@ Result<std::vector<SearchHit>> ClusterCatalog::Find(
   }
   // Older nodes would not understand who asks. What else they do not know is
   // only in collections that they cannot have (CheckLevel).
-  if (std::any_of(peers_.begin(), peers_.end(), [](const auto& peer) {
+  const auto peers = Peers();
+  if (std::any_of(peers.begin(), peers.end(), [](const auto& peer) {
         return peer->up() && peer->level() < 1;
       })) {
     request.query_id.clear();
@@ -901,10 +895,11 @@ std::vector<QueryInfo> ClusterCatalog::Queries(
     const std::string& client) const {
   Writer payload;
   payload.Bytes(client);
+  const std::vector<std::string> nodes = MemberIds(*Topology());
   const std::vector<Answer> answers =
-      AskAll(kQueries, payload.Take(), node_ids_, node_ids_.size(),
+      AskAll(kQueries, payload.Take(), nodes, nodes.size(),
              Clock::now() + kPatience, [&](const std::vector<Answer>& got) {
-               return got.size() == node_ids_.size();
+               return got.size() == nodes.size();
              });
   std::vector<QueryInfo> out;
   for (const Answer& answer : answers) {
@@ -932,10 +927,11 @@ size_t ClusterCatalog::StopQueries(const std::string& id,
   Writer payload;
   payload.Bytes(id);
   payload.Bytes(client);
+  const std::vector<std::string> nodes = MemberIds(*Topology());
   const std::vector<Answer> answers =
-      AskAll(kStop, payload.Take(), node_ids_, node_ids_.size(),
+      AskAll(kStop, payload.Take(), nodes, nodes.size(),
              Clock::now() + kPatience, [&](const std::vector<Answer>& got) {
-               return got.size() == node_ids_.size();
+               return got.size() == nodes.size();
              });
   size_t stopped = 0;
   for (const Answer& answer : answers) {

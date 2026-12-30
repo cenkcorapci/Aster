@@ -1,12 +1,14 @@
-// Records of collections: what every node knows, how a majority agrees on
-// changes, and how a node with an empty disk catches up.
+// Records of collections and the topology: what every node knows, and how a
+// majority of the voters agrees on changes.
 //
-// A change is one round of CASPaxos, with the name of the collection as the
-// key: a majority promises to ignore earlier rounds and tells what it accepted
-// last; the change is applied to the latest of that; a majority accepts the
-// result. Nodes then learn it, from the proposer, from any request about the
-// collection, or by comparing notes in heartbeats. See docs/consistency.md,
-// "Why collections can move while in use".
+// A change is one round of CASPaxos, with the name of the record as the key: a
+// majority of the voters promises to ignore earlier rounds and tells what it
+// accepted last; the change is applied to the latest of that; a majority
+// accepts the result. Nodes then learn it, from the proposer, from any request
+// about the collection, or by comparing notes after gossip. Who the voters are
+// is in the topology record, which changes in the same way; membership.h has
+// the rules for that. See docs/consistency.md, "Why collections can move
+// while in use" and "Why the nodes of a cluster can change".
 
 #include <algorithm>
 #include <fstream>
@@ -20,7 +22,7 @@
 namespace aster::cluster {
 namespace {
 
-constexpr std::string_view kStateHeader = "ASTER-CLUSTER-1\n";
+constexpr std::string_view kStateHeader = "ASTER-CLUSTER-2\n";
 // How long a change keeps trying while too few nodes answer.
 constexpr auto kPatience = std::chrono::seconds(3);
 
@@ -73,11 +75,14 @@ RecordPtr ClusterCatalog::Known(const std::string& name) const {
   return it == entries_.end() ? nullptr : it->second->known;
 }
 
+Status ClusterCatalog::Usable() const {
+  std::lock_guard lock(mu_);
+  return joined_ ? Status::Ok() : Joining();
+}
+
 Result<RecordPtr> ClusterCatalog::Lookup(const std::string& name) const {
-  {
-    std::lock_guard lock(mu_);
-    if (!joined_) return Joining();
-  }
+  if (auto st = Usable(); !st.ok()) return st;
+  if (name == kTopologyName) return Status::NotFound("collection not found");
   RecordPtr known = Known(name);
   // It may have been created on another node just now. A record that does exist
   // here may be outdated; the copies will say so.
@@ -127,35 +132,65 @@ Reply ClusterCatalog::Records(std::string_view payload) const {
   return {Status::Ok(), false, out.Take()};
 }
 
-void ClusterCatalog::LearnAll(std::string_view records) const {
+bool ClusterCatalog::ForEachRecord(
+    std::string_view records,
+    const std::function<void(Record known, Votes votes)>& each) {
   Reader in(records);
   (void)in.Bool();
   (void)in.U64();
   const uint32_t n = in.U32();
-  for (uint32_t i = 0; i < n && in.ok(); ++i) {
-    auto record = DecodeRecord(&in);
-    if (!record.ok()) return;
-    for (int k = 0; k < 2; ++k) {
-      (void)in.U64();
-      (void)in.Bytes();
+  for (uint32_t i = 0; i < n; ++i) {
+    auto known = DecodeRecord(&in);
+    if (!known.ok()) return false;
+    Votes votes;
+    for (Ballot* ballot : {&votes.promised, &votes.accepted}) {
+      ballot->round = in.U64();
+      ballot->node = in.String();
     }
-    if (in.Bool() && !DecodeRecord(&in).ok()) return;
-    if (record.value().seq > 0) (void)Learn(record.value());
+    if (in.Bool()) {
+      auto value = DecodeRecord(&in);
+      if (!value.ok()) return false;
+      votes.value = std::make_shared<KnownRecord>(std::move(value).value());
+    }
+    each(std::move(known).value(), std::move(votes));
   }
+  return in.Done();
+}
+
+void ClusterCatalog::LearnAll(std::string_view records) const {
+  // A node that is not a member and has not joined learns the topology only:
+  // learning a collection would drop its own of the same name. TryJoin
+  // refuses it if it has any.
+  bool topology_only;
+  {
+    const RecordPtr topology = Topology();
+    std::lock_guard lock(mu_);
+    topology_only = !joined_ && FindMember(*topology, self_) == nullptr;
+  }
+  (void)ForEachRecord(records, [&](Record known, Votes) {
+    if (known.seq > 0 && (!topology_only || known.is_topology())) {
+      (void)Learn(known);
+    }
+  });
 }
 
 Status ClusterCatalog::Refresh() const {
+  if (auto st = Usable(); !st.ok()) return st;
+  return RefreshFromVoters();
+}
+
+Status ClusterCatalog::RefreshFromVoters() const {
   Writer payload;
   {
     std::lock_guard lock(mu_);
-    if (!joined_) return Joining();
     payload.U64(RecordsDigestLocked());
   }
   payload.Bool(false);
-  const size_t others = Quorum(node_ids_.size()) - 1;
+  std::vector<std::string> nodes = VotersOf(*Topology());
+  // This node counts if it is one of them.
+  const size_t others =
+      Quorum(nodes.size()) - (std::erase(nodes, self_) > 0 ? 1 : 0);
   if (others == 0) return Status::Ok();
-  std::vector<std::string> nodes;
-  for (const auto& peer : peers_) nodes.push_back(peer->id());
   const auto joined = [](const Answer& answer) {
     return answer.reply.ok() && Reader(answer.reply.body).Bool();
   };
@@ -166,7 +201,7 @@ Status ClusterCatalog::Refresh() const {
   const std::vector<Answer> answers =
       AskAll(kRecords, payload.Take(), nodes, nodes.size(), Deadline(), judge);
   if (!judge(answers)) {
-    return Status::Unavailable("cannot reach a majority of the cluster");
+    return Status::Unavailable("cannot reach a majority of the voters");
   }
   for (const Answer& answer : answers) {
     if (joined(answer)) LearnAll(answer.reply.body);
@@ -180,6 +215,15 @@ Status ClusterCatalog::Learn(const Record& record) const {
     std::lock_guard lock(mu_);
     // The usual case, without waiting for the requests in progress.
     if (record.seq <= entry->known->seq) return Status::Ok();
+    if (record.is_topology()) {
+      // Not a collection: there are no files to follow it.
+      entry->known = std::make_shared<KnownRecord>(record);
+    }
+  }
+  if (record.is_topology()) {
+    const Status st = Save();
+    Wake();
+    return st;
   }
   const Gate::Closed closed(entry->gate);
   {
@@ -276,15 +320,33 @@ Status ClusterCatalog::Apply(Entry& entry) const {
 // Agreement
 // ---------------------------------------------------------------------------
 
-// [name][round][node] -> [bool promised][promised round] and, if promised,
-// [accepted round][accepted node][bool value][record]
+std::optional<Reply> ClusterCatalog::RefuseVoteLocked(uint64_t epoch) const {
+  const KnownRecord& topology = *topology_->known;
+  const Vote vote = JudgeVote(topology, self_, epoch);
+  if (vote == Vote::kGranted) return std::nullopt;
+  // The proposer goes on with the later topology.
+  if (vote == Vote::kAhead) return Reply{Status::Ok(), true, topology.wire};
+  Writer out;
+  out.Bool(false);
+  out.U64(0);
+  out.U8(static_cast<uint8_t>(vote));
+  return Reply{Status::Ok(), false, out.Take()};
+}
+
+// [name][round][node][epoch of the proposer]
+// -> [bool promised][promised round] and, if promised,
+//    [accepted round][accepted node][bool value][record]
+// or, if this node may not vote in that epoch (R3), [false][0][u8 Vote], or
+// its topology as a stale reply.
 Reply ClusterCatalog::Prepare(std::string_view payload) const {
   Reader in(payload);
   const std::string name = in.String();
   Ballot ballot;
   ballot.round = in.U64();
   ballot.node = in.String();
-  if (!in.Done() || !Catalog::ValidateName(name).ok()) {
+  const uint64_t epoch = in.U64();
+  if (!in.Done() ||
+      (name != kTopologyName && !Catalog::ValidateName(name).ok())) {
     return {Status::InvalidArgument("malformed request"), false, {}};
   }
   const EntryPtr entry = GetEntry(name);
@@ -292,6 +354,7 @@ Reply ClusterCatalog::Prepare(std::string_view payload) const {
   {
     std::lock_guard lock(mu_);
     if (!joined_) return {Joining(), false, {}};
+    if (auto refused = RefuseVoteLocked(epoch)) return *refused;
     if (ballot < entry->promised) {
       out.Bool(false);
       out.U64(entry->promised.round);
@@ -311,12 +374,14 @@ Reply ClusterCatalog::Prepare(std::string_view payload) const {
   return {Status::Ok(), false, out.Take()};
 }
 
-// [round][node][record] -> [bool accepted][promised round]
+// [round][node][epoch of the proposer][record]
+// -> [bool accepted][promised round], or a refusal as for Prepare
 Reply ClusterCatalog::Accept(std::string_view payload) const {
   Reader in(payload);
   Ballot ballot;
   ballot.round = in.U64();
   ballot.node = in.String();
+  const uint64_t epoch = in.U64();
   auto record = DecodeRecord(&in);
   if (!record.ok() || !in.Done()) {
     return {Status::InvalidArgument("malformed request"), false, {}};
@@ -326,6 +391,7 @@ Reply ClusterCatalog::Accept(std::string_view payload) const {
   {
     std::lock_guard lock(mu_);
     if (!joined_) return {Joining(), false, {}};
+    if (auto refused = RefuseVoteLocked(epoch)) return *refused;
     if (ballot < entry->promised) {
       out.Bool(false);
       out.U64(entry->promised.round);
@@ -342,38 +408,55 @@ Reply ClusterCatalog::Accept(std::string_view payload) const {
 }
 
 Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
-                                          const Change& change) {
-  {
-    std::lock_guard lock(mu_);
-    if (!joined_) return Joining();
+                                          const Change& change, bool joining) {
+  if (!joining) {
+    if (auto st = Usable(); !st.ok()) return st;
   }
   const Clock::time_point deadline = Deadline();
   const Clock::time_point patience = Clock::now() + kPatience;
-  const size_t majority = Quorum(node_ids_.size());
   const uint64_t id = RandomBits();
   const auto agreed = [](const Answer& answer) {
     return answer.reply.ok() && Reader(answer.reply.body).Bool();
   };
-  const Judge judge = [&](const std::vector<Answer>& answers) {
-    return static_cast<size_t>(std::count_if(answers.begin(), answers.end(),
-                                             agreed)) >= majority;
-  };
-  Status why = Status::Unavailable("cannot reach a majority of the cluster");
+  Status why = Status::Unavailable("cannot reach a majority of the voters");
   for (int attempt = 0; attempt == 0 || Clock::now() < deadline; ++attempt) {
     if (attempt > 0) {
       std::this_thread::sleep_for(std::chrono::milliseconds(
           5 + RandomBits() % (20 * std::min(attempt, 10))));
     }
-    const auto learn_round = [&](const std::vector<Answer>& answers) {
+    // The voters of the topology that this node knows decide. If one of them
+    // knows a later topology, this round fails and the next one uses that.
+    const RecordPtr topology = Topology();
+    const std::vector<std::string> voters = VotersOf(*topology);
+    const size_t majority = Quorum(voters.size());
+    const Judge judge = [&](const std::vector<Answer>& answers) {
+      return static_cast<size_t>(std::count_if(answers.begin(), answers.end(),
+                                               agreed)) >= majority;
+    };
+    // Takes note of rounds and topologies that the voters know, and tells the
+    // topology to those that are behind (R3).
+    const auto take_note = [&](const std::vector<Answer>& answers) {
+      std::vector<std::string> behind;
       for (const Answer& answer : answers) {
         if (!answer.reply.ok()) continue;
         Reader in(answer.reply.body);
-        (void)in.Bool();
+        const bool yes = in.Bool();
         const uint64_t round = in.U64();
         uint64_t seen = max_round_.load();
         while (seen < round && !max_round_.compare_exchange_weak(seen, round)) {
         }
+        if (!yes && in.More() &&
+            in.U8() == static_cast<uint8_t>(Vote::kBehind)) {
+          behind.push_back(answer.node);
+        }
       }
+      (void)LearnFrom(answers);
+      if (behind.empty()) return;
+      (void)AskAll(kLearn, topology->wire, behind, behind.size(),
+                   std::min(deadline, Clock::now() + kPatience),
+                   [&](const std::vector<Answer>& got) {
+                     return got.size() == behind.size();
+                   });
     };
     // Phase 1: a majority promises to ignore earlier rounds.
     const Ballot ballot{max_round_.fetch_add(1) + 1, self_};
@@ -381,13 +464,14 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
     prepare.Bytes(name);
     prepare.U64(ballot.round);
     prepare.Bytes(ballot.node);
-    std::vector<Answer> answers = AskAll(kPrepare, prepare.Take(), node_ids_,
-                                         node_ids_.size(), deadline, judge);
-    learn_round(answers);
+    prepare.U64(topology->epoch());
+    std::vector<Answer> answers = AskAll(kPrepare, prepare.Take(), voters,
+                                         voters.size(), deadline, judge);
+    take_note(answers);
     if (!judge(answers)) {
-      const auto answered =
-          std::count_if(answers.begin(), answers.end(),
-                        [](const Answer& answer) { return answer.reply.ok(); });
+      const auto answered = std::count_if(
+          answers.begin(), answers.end(),
+          [](const Answer& answer) { return answer.reply.status.ok(); });
       // Others are ahead: worth another try. Too few are there: only for as
       // long as nodes that start together, or one that restarts, may take.
       if (Clock::now() >= patience &&
@@ -431,6 +515,12 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
     Status refused;
     if (current.change != id) {
       auto changed = change(current);
+      // R1 and R2 hold for every change of the topology, whoever makes it.
+      if (changed.ok() && current.is_topology()) {
+        if (auto st = CheckTopologyChange(current, changed.value()); !st.ok()) {
+          changed = st;
+        }
+      }
       if (changed.ok()) {
         next = std::move(changed).value();
         next.name = name;
@@ -448,13 +538,14 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
     Writer accept;
     accept.U64(ballot.round);
     accept.Bytes(ballot.node);
+    accept.U64(topology->epoch());
     Encode(next, &accept);
-    answers = AskAll(kAccept, accept.Take(), node_ids_, node_ids_.size(),
-                     deadline, judge);
-    learn_round(answers);
+    answers =
+        AskAll(kAccept, accept.Take(), voters, voters.size(), deadline, judge);
+    take_note(answers);
     if (!judge(answers)) {
       why = Status::Unavailable(
-          "no majority of the cluster accepted the change; it may still take "
+          "no majority of the voters accepted the change; it may still take "
           "effect");
       continue;
     }
@@ -462,17 +553,23 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
     // Phase 3: tell everybody. Once a majority knows, no quorum works with the
     // old record any more. Give the rest a moment, so that later requests find
     // it everywhere.
+    std::vector<std::string> nodes = MemberIds(*topology);
+    for (const Member& member : next.topology) {
+      if (!Contains(nodes, member.id)) nodes.push_back(member.id);
+    }
     std::vector<Answer> learned =
-        AskAll(kLearn, Encoded(next), node_ids_, node_ids_.size(),
+        AskAll(kLearn, Encoded(next), nodes, nodes.size(),
                std::min(deadline, Clock::now() + std::chrono::seconds(5)),
                [&](const std::vector<Answer>& got) {
-                 return got.size() == node_ids_.size();
+                 return got.size() == nodes.size();
                });
     if (auto st = Learn(next); !st.ok()) return st;
     if (!refused.ok()) return refused;
-    if (static_cast<size_t>(std::count_if(
-            learned.begin(), learned.end(),
-            [](const Answer& a) { return a.reply.ok(); })) < majority) {
+    if (next.is_topology()) return Known(name);
+    if (static_cast<size_t>(
+            std::count_if(learned.begin(), learned.end(), [](const Answer& a) {
+              return a.reply.ok();
+            })) < Quorum(nodes.size())) {
       return Status::Unavailable("the change takes effect with a delay");
     }
     return Known(name);
@@ -487,43 +584,22 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
 Result<std::vector<std::string>> ClusterCatalog::Place(
     const std::string& name, uint32_t factor,
     const std::vector<std::string>* keep) const {
-  if (factor > node_ids_.size()) {
-    return Status::InvalidArgument("replication_factor " +
-                                   std::to_string(factor) +
-                                   " needs as many nodes");
+  const RecordPtr topology = Topology();
+  std::vector<PlaceNode> nodes;
+  for (const Member& member : topology->topology) {
+    if (member.state == MemberState::kLeaving) continue;
+    nodes.push_back({member.id, member.datacenter, member.rack, Up(member.id)});
   }
-  struct Candidate {
-    bool kept, up;
-    uint64_t weight;
-    std::string node;
-  };
-  std::vector<Candidate> candidates;
-  for (const std::string& node : node_ids_) {
-    if (Contains(options_.leaving, node)) continue;
-    const Peer* peer = FindPeer(node);
-    const bool up = peer == nullptr || peer->up();
-    candidates.push_back({keep != nullptr && Contains(*keep, node),
-                          keep == nullptr || up, Hash64(name + "/" + node),
-                          node});
-  }
-  // Rendezvous hashing: the same order on every node, and little changes when
-  // one is added or removed.
-  std::sort(candidates.begin(), candidates.end(),
-            [](const Candidate& a, const Candidate& b) {
-              if (a.kept != b.kept) return a.kept;
-              if (a.up != b.up) return a.up;
-              return a.weight > b.weight;
-            });
-  std::vector<std::string> nodes;
-  for (const Candidate& candidate : candidates) {
-    if (nodes.size() < factor) nodes.push_back(candidate.node);
-  }
-  if (nodes.empty()) {
-    return Status::InvalidArgument("all nodes are leaving the cluster");
-  }
-  // The order says nothing, so the same nodes make the same record.
-  std::sort(nodes.begin(), nodes.end());
-  return nodes;
+  return PlaceCopies(name, factor, nodes, keep);
+}
+
+uint32_t ClusterCatalog::Places() const {
+  const RecordPtr topology = Topology();
+  return static_cast<uint32_t>(
+      std::count_if(topology->topology.begin(), topology->topology.end(),
+                    [](const Member& member) {
+                      return member.state != MemberState::kLeaving;
+                    }));
 }
 
 Status ClusterCatalog::Rearrange(Record* record) const {
@@ -531,23 +607,24 @@ Status ClusterCatalog::Rearrange(Record* record) const {
     return Status::Ok();
   }
   const std::vector<std::string>& now = record->replicas;
-  const uint32_t factor = std::min<uint32_t>(
-      record->info.replication.factor, static_cast<uint32_t>(node_ids_.size()));
+  // As many as it should have, or as there are places for now.
+  const uint32_t factor =
+      std::min<uint32_t>(record->info.replication.factor, Places());
   auto nodes = Place(record->name, factor, nullptr);
   if (!nodes.ok()) return nodes.status();
-  const bool all_up = std::all_of(nodes.value().begin(), nodes.value().end(),
-                                  [&](const std::string& node) {
-                                    const Peer* const peer = FindPeer(node);
-                                    return peer == nullptr || peer->up();
-                                  });
+  const bool all_up =
+      std::all_of(nodes.value().begin(), nodes.value().end(),
+                  [&](const std::string& node) { return Up(node); });
   if (!all_up) {
     // Where it belongs is not possible now. What it has will do if it is as
     // many as it should be, even if some of them are down: they may be back
     // soon.
+    const RecordPtr topology = Topology();
     const bool fits =
         now.size() == nodes.value().size() &&
         std::all_of(now.begin(), now.end(), [&](const std::string& node) {
-          return Contains(node_ids_, node) && !Contains(options_.leaving, node);
+          const Member* const member = FindMember(*topology, node);
+          return member != nullptr && member->state != MemberState::kLeaving;
         });
     if (fits) return Status::Ok();
     nodes = Place(record->name, factor, &now);
@@ -564,7 +641,7 @@ Status ClusterCatalog::CheckLevel(const CollectionInfo& info) const {
       info.virtual_nodes == 1) {
     return Status::Ok();
   }
-  for (const auto& peer : peers_) {
+  for (const auto& peer : Peers()) {
     if (peer->up() && peer->level() < 1) {
       return Status::Unavailable(
           "columns, ttl and virtual nodes need Aster 1.9 on every node; node " +
@@ -583,9 +660,12 @@ Status ClusterCatalog::Create(const CollectionInfo& requested,
     if (auto st = CheckLevel(info); !st.ok()) return st;
   }
   Replication& replication = info.replication;
+  // A collection that does not say has as many copies as there are nodes for
+  // now, and more when more nodes join.
+  uint32_t copies = replication.factor;
   if (replication.factor == 0) {
-    replication.factor = std::min<uint32_t>(
-        options_.replication_factor, static_cast<uint32_t>(node_ids_.size()));
+    replication.factor = options_.replication_factor;
+    copies = std::min(replication.factor, Places());
   }
   replication.write = replication.write.value_or(options_.write_consistency);
   replication.read = replication.read.value_or(options_.read_consistency);
@@ -602,7 +682,7 @@ Status ClusterCatalog::Create(const CollectionInfo& requested,
   }
   // Keeps nothing, but prefers nodes that are up.
   const std::vector<std::string> none;
-  const auto nodes = Place(info.name, replication.factor, &none);
+  const auto nodes = Place(info.name, copies, &none);
   if (!nodes.ok()) return nodes.status();
   return [&] {
     const auto made =
@@ -641,7 +721,7 @@ Status ClusterCatalog::CreateCollection(const CollectionInfo& info) {
 
 Result<CollectionInfo> ClusterCatalog::UpdateCollection(
     const std::string& name, const CollectionChanges& changes) {
-  if (changes.replication_factor.value_or(1) > node_ids_.size()) {
+  if (changes.replication_factor.value_or(1) > Places()) {
     return Status::InvalidArgument("replication_factor " +
                                    std::to_string(*changes.replication_factor) +
                                    " needs as many nodes");
@@ -691,7 +771,8 @@ std::vector<CollectionInfo> ClusterCatalog::ListCollections() const {
   std::vector<CollectionInfo> out;
   std::lock_guard lock(mu_);
   for (const auto& [_, entry] : entries_) {
-    if (entry->known->exists()) out.push_back(entry->known->Info());
+    const KnownRecord& record = *entry->known;
+    if (record.exists() && !record.is_topology()) out.push_back(record.Info());
   }
   std::ranges::sort(out, {}, &CollectionInfo::name);
   return out;
@@ -720,15 +801,18 @@ Result<std::shared_ptr<const CollectionShape>> ClusterCatalog::Shape(
 
 // The file: [kStateHeader][u64 hash of the rest][node id][joined][u32 n], then
 // n x [record][complete][ready][wipe][applied][promised][accepted]
-//     [bool value][record]
-Status ClusterCatalog::Save() const {
+//     [bool value][record]. The topology is one of the records.
+Status ClusterCatalog::Save(const RecordPtr& joining_topology) const {
   // Also while writing, so that an older state cannot replace a newer one.
   std::lock_guard save_lock(save_mu_);
   Writer out;
   {
     std::lock_guard lock(mu_);
+    if (joining_topology != nullptr && joining_topology != topology_->known) {
+      return Status::Unavailable("topology changed while joining");
+    }
     out.Bytes(self_);
-    out.Bool(joined_);
+    out.Bool(joined_ || joining_topology != nullptr);
     out.U32(static_cast<uint32_t>(entries_.size()));
     for (const auto& [name, entry] : entries_) {
       Encode(*entry->known, &out);
@@ -753,32 +837,9 @@ Status ClusterCatalog::Save() const {
 
 Status ClusterCatalog::Load() {
   std::ifstream file(state_path_, std::ios::binary);
-  const auto collections = local_->ListCollections();
-  if (!file) {
-    // The first start as a node of a cluster. Collections that a single server
-    // made stay, with this node as their only replica for now.
-    std::lock_guard lock(mu_);
-    for (const CollectionInfo& info : collections) {
-      if (!info.configured()) continue;
-      Record first;
-      first.name = info.name;
-      first.seq = first.incarnation = first.stage = 1;
-      first.change = RandomBits();
-      first.info = info;
-      first.info.replication = {
-          std::min<uint32_t>(options_.replication_factor,
-                             static_cast<uint32_t>(node_ids_.size())),
-          options_.write_consistency, options_.read_consistency};
-      first.replicas = {self_};
-      const auto record = std::make_shared<KnownRecord>(std::move(first));
-      auto entry = std::make_shared<Entry>();
-      entry->known = record;
-      entry->value = record;
-      entry->copy = {.complete = true, .applied = true};
-      entries_[info.name] = std::move(entry);
-    }
-    return Status::Ok();
-  }
+  // None: the first start as a node of a cluster. TryJoin finds one, or
+  // begins one with the collections that are here.
+  if (!file) return Status::Ok();
   std::stringstream buffer;
   buffer << file.rdbuf();
   const std::string text = buffer.str();
@@ -826,98 +887,6 @@ Status ClusterCatalog::Load() {
     entries_[record.name] = std::move(entry);
   }
   return in.Done() ? Status::Ok() : bad;
-}
-
-// Learns all records from enough other nodes. Until then this node neither
-// votes nor answers for its copies, because its disk may have been lost, and
-// with it promises that it made.
-bool ClusterCatalog::TryJoin() {
-  Writer payload;
-  payload.U64(0);
-  payload.Bool(true);
-  std::vector<std::string> nodes;
-  for (const auto& peer : peers_) nodes.push_back(peer->id());
-  // A record that a majority accepted before this node lost its memory is known
-  // to one of any `needed` others. If none of the cluster has begun yet, all
-  // must be there, as each may bring collections of its own.
-  const size_t needed = Quota(node_ids_.size());
-  const auto enough = [&](const std::vector<Answer>& answers) {
-    size_t ok = 0;
-    size_t joined = 0;
-    for (const Answer& answer : answers) {
-      if (!answer.reply.ok()) continue;
-      ++ok;
-      if (Reader(answer.reply.body).Bool()) ++joined;
-    }
-    return ok == nodes.size() || joined >= needed;
-  };
-  const std::vector<Answer> answers =
-      nodes.empty() ? std::vector<Answer>{}
-                    : AskAll(kRecords, payload.Take(), nodes, nodes.size(),
-                             Deadline(), enough);
-  if (!enough(answers)) {
-    std::lock_guard lock(mu_);
-    join_error_ = "waiting for other nodes to join";
-    return false;
-  }
-  for (const Answer& answer : answers) {
-    if (!answer.reply.ok()) continue;
-    Reader in(answer.reply.body);
-    (void)in.Bool();
-    (void)in.U64();
-    const uint32_t n = in.U32();
-    for (uint32_t i = 0; i < n && in.ok(); ++i) {
-      auto known = DecodeRecord(&in);
-      if (!known.ok()) return false;
-      Ballot promised, accepted;
-      for (Ballot* ballot : {&promised, &accepted}) {
-        ballot->round = in.U64();
-        ballot->node = in.String();
-      }
-      RecordPtr value;
-      if (in.Bool()) {
-        auto decoded = DecodeRecord(&in);
-        if (!decoded.ok()) return false;
-        value = std::make_shared<KnownRecord>(std::move(decoded).value());
-      }
-      const EntryPtr entry = GetEntry(known.value().name);
-      bool conflict = false;
-      {
-        std::lock_guard lock(mu_);
-        // Takes over the highest promise and the latest accepted value.
-        max_round_ = std::max(max_round_.load(), promised.round);
-        entry->promised = std::max(entry->promised, promised);
-        if (value != nullptr &&
-            (entry->value == nullptr || entry->accepted < accepted ||
-             (entry->accepted == accepted && entry->value->seq < value->seq))) {
-          entry->accepted = accepted;
-          entry->value = value;
-        }
-        const Record& mine = *entry->known;
-        conflict = mine.exists() && known.value().exists() &&
-                   mine.seq == known.value().seq &&
-                   mine.change != known.value().change;
-        if (conflict) {
-          join_error_ = "collection " + mine.name + " is also on node " +
-                        answer.node +
-                        ", from before the cluster; one of the two must be "
-                        "dropped first";
-        }
-      }
-      if (conflict) return false;
-      if (known.value().seq > 0 && !Learn(known.value()).ok()) return false;
-    }
-  }
-  {
-    std::lock_guard lock(mu_);
-    joined_ = true;
-    join_error_.clear();
-  }
-  if (Save().ok()) return true;
-  std::lock_guard lock(mu_);
-  joined_ = false;
-  join_error_ = "cannot write " + state_path_;
-  return false;
 }
 
 }  // namespace aster::cluster
