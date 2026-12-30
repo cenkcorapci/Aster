@@ -7,7 +7,7 @@ endif()
 
 include(FetchContent)
 FetchContent_Declare(aster GIT_REPOSITORY https://github.com/cenkcorapci/Aster
-                     GIT_TAG v1.9.1 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
+                     GIT_TAG v1.10.0 GIT_SHALLOW TRUE SOURCE_SUBDIR clients/cpp)
 FetchContent_MakeAvailable(aster)
 
 add_executable(ann ann.cc)

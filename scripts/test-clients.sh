@@ -32,7 +32,9 @@ for n in 1 2 3; do
   servers+=("$!")
 done
 trap 'kill "${servers[@]}" 2>/dev/null || true; wait "${servers[@]}" 2>/dev/null || true; rm -rf "$work"' EXIT
-for url in "$ASTER_URL" "$ASTER_AUTH_URL" "$ASTER_CLUSTER_URL"; do
+# All nodes: one that still joins cannot answer, and the tests use all three.
+for url in "$ASTER_URL" "$ASTER_AUTH_URL" "$ASTER_CLUSTER_URL" \
+  "http://127.0.0.1:$((port + 3))" "http://127.0.0.1:$((port + 4))"; do
   for _ in $(seq 100); do
     curl -fs "$url/ready" >/dev/null && continue 2
     sleep 0.1

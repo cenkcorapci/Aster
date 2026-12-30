@@ -24,6 +24,8 @@
 
 namespace aster {
 
+class HnswGraph;
+
 // Immutable per-segment vector index. Built once when a memtable is flushed
 // or when segments are compacted, then never mutated (see docs/indexing.md,
 // "Segmented HNSW"). Implementations must be safe for concurrent Search().
@@ -58,10 +60,9 @@ class VectorIndex {
     return std::nullopt;
   }
 
-#if ASTER_ENABLE_HNSW
-  // The graph behind an HNSW index; null for other kinds.
+  // The graph behind an HNSW index; null for other kinds, and always in builds
+  // without HNSW.
   virtual const HnswGraph* graph() const { return nullptr; }
-#endif
 };
 
 // Entry describing one vector to index at build time.

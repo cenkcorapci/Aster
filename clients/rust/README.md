@@ -4,7 +4,7 @@ Rust client for the [Aster](https://github.com/cenkcorapci/Aster) vector databas
 
 ```toml
 [dependencies]
-aster-client = "1.9"
+aster-client = "1.10"
 ```
 
 ```rust
@@ -32,7 +32,7 @@ dependencies. Rust's standard library has no TLS, so `https://` URLs need a
 feature, which does bring in rustls:
 
 ```toml
-aster-client = { version = "1.9", features = ["tls"] }
+aster-client = { version = "1.10", features = ["tls"] }
 ```
 
 ## More ways to search

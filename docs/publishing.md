@@ -43,7 +43,7 @@ The public half of the signing key must be on a key server, for example
 ## By hand
 
 With `[skip ci]` in the message of the tagged commit, the tag starts no workflow.
-1.9.0 was published this way. Test first: nothing below does.
+Releases since 1.9.0 were published this way. Test first: nothing below does.
 
 Keep the secrets in environment variables, not in arguments, which show in process
 lists. Start in the root of a clean checkout of the tag, with `VERSION=X.Y.Z` exported.

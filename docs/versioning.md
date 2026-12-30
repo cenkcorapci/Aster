@@ -65,8 +65,8 @@ API (no WAL / SSTable).
 
 ## Release steps
 
-1. Run `bazel test //aster/... //clients/cpp/...`, and `./scripts/test-clients.sh` after
-   `bazel build //aster/cli:aster`.
+1. Run `bazel test //aster/... //clients/cpp/...`, `./scripts/build-matrix.sh --quick` for the
+   embedded profiles, and `./scripts/test-clients.sh` after `bazel build //aster/cli:aster`.
 2. Decide the next version (`X.Y.Z` or pre-release).
 3. Bump all package fields from the repo root:
 

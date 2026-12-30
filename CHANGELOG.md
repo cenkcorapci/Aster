@@ -41,6 +41,7 @@ carry can use the index.
   removes one.
 - The embedded database for microcontrollers ranks rows by their newest version only, no longer
   brings back a deleted row when it merges, and refuses columns and expiry instead of losing them.
+- The embedded library builds for Arduino and the `tiny` profile again, which 1.9.0 had broken.
 - `expiry_check_ms = 0` in the C++ library no longer keeps a core busy.
 - The replication library for C++ programs (`aster/distributed`, which the server does not use)
   lost the columns and the expiry of a row that waited for an unreachable replica while the

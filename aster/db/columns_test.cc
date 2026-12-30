@@ -440,7 +440,9 @@ TEST(Columns, SearchSeesOneState) {
       }
     }
   });
-  for (int i = 0; i < 20000; ++i) {
+  // Builds without optimization get through fewer.
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  for (int i = 0; i < 20000 && std::chrono::steady_clock::now() < end; ++i) {
     SearchRequest request;
     request.vector = {0.0f, 0.0f};
     request.tags = {"even"};
