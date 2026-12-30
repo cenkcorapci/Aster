@@ -6,6 +6,8 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 ## [Unreleased]
 
 ### Performance
+- IVF training skips redundant centroid comparisons for vectors with at least 128 dimensions
+  and produces byte-identical indexes.
 - Exact searches across segments share a score cutoff and skip stale rows during the scan, reducing
   rescoring work while preserving result order.
 - AVX2, AVX-512, and NEON decode `int10` vectors in parallel while preserving the original decoded

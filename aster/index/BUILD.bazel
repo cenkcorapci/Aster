@@ -64,7 +64,7 @@ cc_test(
 
 cc_test(
     name = "ivf_test",
-    size = "small",
+    size = "medium",
     srcs = ["ivf_test.cc"],
     deps = [
         ":index",

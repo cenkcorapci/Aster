@@ -101,6 +101,11 @@ IVF details:
 - Each segment has `ivf_params.lists` lists, by default the square root of its vectors.
   Centroids come from ten rounds of k-means on a sample of at most 64 vectors per list and
   32 MiB. They are stored as `float32`, whatever the encoding of the vectors.
+  At 128 dimensions and above, training can reuse assignments. After the first round a
+  sampled vector is compared with its last centroid and the ones that moved. A full
+  scan is used if its centroid moved, at least three quarters of the centroids moved,
+  or its previous score is nonfinite. Training can stop once all centroids stabilize
+  and every list has a member. The serialized index matches full-scan training.
 - `L1` groups by L1 distance, `cosine` and `Jaccard` by direction, the others by L2.
 - A search reads `probes` lists: those of the request, or of the collection, or a tenth of
   the lists and at least 8. More probes find more; reading all lists is exact.

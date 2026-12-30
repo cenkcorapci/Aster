@@ -73,6 +73,35 @@ uint32_t Nearest(FloatKernel kernel, float sign, const float* centroids,
   return best;
 }
 
+// The same answer as Nearest, when `previous` was it before some centroids
+// moved: a centroid that stayed scores as it did then, so only the previous one
+// and those in `changed` (ascending) can be nearest now. `moved` flags them.
+uint32_t NearestAgain(FloatKernel kernel, float sign, const float* centroids,
+                      uint32_t count, std::span<const float> v,
+                      uint32_t previous, const std::vector<uint8_t>& moved,
+                      const std::vector<uint32_t>& changed) {
+  const auto score = [&](uint32_t c) {
+    return sign * kernel(centroids + size_t{c} * v.size(), v.data(), v.size());
+  };
+  // Where most moved, scoring them one by one saves too little to matter.
+  if (!moved[previous] && changed.size() * 4 < size_t{count} * 3) {
+    uint32_t best = previous;
+    float best_score = score(previous);
+    // Without a finite score to beat, all of them are looked at again.
+    if (std::isfinite(best_score)) {
+      for (const uint32_t c : changed) {
+        const float s = score(c);
+        if (s > best_score || (s == best_score && c < best)) {
+          best_score = s;
+          best = c;
+        }
+      }
+      return best;
+    }
+  }
+  return Nearest(kernel, sign, centroids, count, v);
+}
+
 template <typename Fn>
 void For(size_t n, unsigned threads, const Fn& fn) {
   constexpr size_t kGrain = 256;
@@ -171,12 +200,22 @@ Result<IvfLists> IvfLists::Build(Metric metric, const IvfParams& params,
   std::copy_n(sample.begin(), std::min(centroid_words, sample.size()),
               centroids.begin());
   std::vector<uint32_t> nearest(sample_size);
+  // With short vectors the bookkeeping can cost more than a full scan.
+  const bool incremental = dim >= 128 && lists > 1;
+  // Which centroids changed in the last round: at first all count as new.
+  std::vector<uint8_t> moved(incremental ? lists : 0, 1);
+  std::vector<uint32_t> changed;
+  if (incremental) changed.reserve(lists);
+  std::vector<float> before(incremental ? dim : 0);
   for (int round = 0; round < kRounds && lists > 1; ++round) {
     if (cancelled()) return Status::Unavailable("ivf build cancelled");
     For(sample_size, threads, [&](size_t begin, size_t end) {
       for (size_t i = begin; i < end && !cancelled(); ++i) {
-        nearest[i] =
-            Nearest(kernel, sign, centroids.data(), lists, sample_at(i));
+        const auto v = sample_at(i);
+        nearest[i] = incremental
+                         ? NearestAgain(kernel, sign, centroids.data(), lists,
+                                        v, nearest[i], moved, changed)
+                         : Nearest(kernel, sign, centroids.data(), lists, v);
       }
     });
     std::vector<double> sums(centroid_words, 0.0);
@@ -187,19 +226,33 @@ Result<IvfLists> IvfLists::Build(Metric metric, const IvfParams& params,
       for (uint32_t d = 0; d < dim; ++d) sum[d] += v[d];
       ++counts[nearest[i]];
     }
+    changed.clear();
+    bool reseeded = false;
     for (uint32_t c = 0; c < lists; ++c) {
       const std::span<float> centroid(centroids.data() + size_t{c} * dim, dim);
+      if (incremental)
+        std::copy(centroid.begin(), centroid.end(), before.begin());
       if (counts[c] == 0) {
         // Start over from some vector of the sample.
         const std::span<float> v = sample_at(rng() % sample_size);
         std::copy(v.begin(), v.end(), centroid.begin());
-        continue;
+        reseeded = true;
+      } else {
+        for (uint32_t d = 0; d < dim; ++d) {
+          centroid[d] =
+              static_cast<float>(sums[size_t{c} * dim + d] / counts[c]);
+        }
+        if (unit) ScaleToUnit(centroid);
       }
-      for (uint32_t d = 0; d < dim; ++d) {
-        centroid[d] = static_cast<float>(sums[size_t{c} * dim + d] / counts[c]);
+      if (incremental) {
+        // By bytes: a score can tell -0 from 0 or one NaN from another.
+        moved[c] = !std::ranges::equal(std::as_bytes(centroid),
+                                       std::as_bytes(std::span(before)));
+        if (moved[c]) changed.push_back(c);
       }
-      if (unit) ScaleToUnit(centroid);
     }
+    // Later rounds would repeat this one. A reseeded list draws again.
+    if (incremental && changed.empty() && !reseeded) break;
   }
   std::vector<float>().swap(sample);
 
