@@ -124,7 +124,7 @@ Collection products = aster.NewCollection("products")
                           .Dimension(384)
                           .Metric("cosine")     // l2, dot, l1, hamming, jaccard
                           .Index("hnsw")        // ivf, flat
-                          .Encoding("float32")  // float16, int8, binary
+                          .Encoding("float32")  // float16, int10, int8, binary
                           .HnswM(32)
                           .HnswEfConstruction(200)
                           .MaxVectors(1'000'000)

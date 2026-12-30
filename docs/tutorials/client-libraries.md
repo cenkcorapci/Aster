@@ -29,7 +29,11 @@ the same:
 - Several named vectors per document, search by document, `offset`, `min score`, indexes
   and encodings need client and server 1.7.0 or newer. What they mean is in the
   [HTTP API tutorial](http-api.md#several-vectors-per-document).
-- Tags on a search keep only documents that carry all of them.
+- Tags on a search keep only documents that carry all of them. Such a search is exact.
+  `fast tags` lets it use an `hnsw` index, which is faster when many documents carry them and
+  may miss one (client and server 1.10.0 or newer): `fast_tags()` in Python and Rust,
+  `fastTags()` in JavaScript and Java, `fastTags = true` in Kotlin, `FastTags()` in Go and C++,
+  `taggedFast("sale")` in Scala.
 - Writes carry a timestamp in microseconds, now by default. The newest wins.
 - Batches are much faster than single writes. A batch is written as a whole or
   not at all.
@@ -1118,7 +1122,7 @@ each language's style.
 | --- | --- | --- | --- |
 | `metric` | `cosine` | `cosine`, `dot`, `l2`, `l1`, `hamming` or `jaccard` ([compared](http-api.md#metrics)) | no |
 | `index` | `hnsw` | `hnsw`, `ivf` or `flat` ([compared](http-api.md#indexes)) | no |
-| `encoding` | `float32` | `float32`, `float16`, `int8` or `binary` ([compared](http-api.md#encodings)) | no |
+| `encoding` | `float32` | `float32`, `float16`, `int10`, `int8` or `binary` ([compared](http-api.md#encodings)) | no |
 | `hnsw_m` | 16 | Links per node of the search graph: more finds more and takes more memory | no |
 | `hnsw_ef_construction` | 128 | Effort of building the graph | no |
 | `hnsw_ef_search` | 64 | `ef search` of searches that give none | yes |

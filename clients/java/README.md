@@ -126,7 +126,7 @@ Collection products =
         .dimension(384)
         .metric(Metric.COSINE)         // L2, DOT, L1, HAMMING, JACCARD
         .index(Index.HNSW)             // IVF, FLAT
-        .encoding(Encoding.FLOAT32)    // FLOAT16, INT8, BINARY
+        .encoding(Encoding.FLOAT32)    // FLOAT16, INT10, INT8, BINARY
         .hnswM(32)
         .hnswEfConstruction(200)
         .maxVectors(1_000_000)

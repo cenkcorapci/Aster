@@ -19,10 +19,12 @@ RSS so corpus size does not force heap size.
 | `kFloat32` | 0 | `4D` | 409.6 MiB |
 | `kFloat16` | 1 | `2D` | 204.8 MiB |
 | `kInt8Sq` | 2 | `D + 4` | ≈ 103.2 MiB |
+| `kInt10` | 5 | `D + ⌈D/4⌉ + 4` | ≈ 128.8 MiB |
 | `kBinaryRabitq` | 3 | `⌈D/8⌉ + 4` | ≈ 13.6 MiB |
 | `kBits` | 4 | `⌈D/8⌉` | ≈ 12.2 MiB |
 
-Over HTTP and in the clients they are called `float32`, `float16`, `int8` and `binary`;
+Over HTTP and in the clients they are called `float32`, `float16`, `int10`, `int8`
+and `binary`;
 `kBits` comes with the metrics that need it.
 
 ### float16
@@ -41,6 +43,38 @@ code_i = round(clamp(x_i / scale, -127, 127))
 
 No training set. All metrics score the packed codes directly. Expect ~4× compression with high recall; raise
 `ef_search` / over-fetch if needed.
+
+### int10
+
+`int8_sq` with two more bits per dimension (1.10.0 or newer). The bytes of the 8-bit codes come
+first and the extra bits after them, four dimensions per byte:
+
+```text
+scale = max |x_i| / 127
+n_i = round(x_i · 4 / scale), within ±508
+code_i = ⌊(n_i + 2) / 4⌋            (int8)
+extra_i = n_i − 4 · code_i + 2      (2 bits)
+```
+
+An index is built and walked with the 8-bit codes alone, at the speed of `int8_sq`. Only the
+candidates that remain are scored again with all ten bits, so it is the order of the best hits
+that improves. A scan does the same and uses a bound on the error, so it returns what a scan with
+all bits would.
+
+Recall@10 against the exact neighbors, and searches per second, one client, in process on an
+Apple M4, `ef_construction` 128, `ef_search` 256, 2,000 queries, one run:
+
+| Data | `int8_sq` | `int10` | `float16` |
+| --- | ---: | ---: | ---: |
+| SIFT, 200,000 × 128, L2 | 0.987, 10,216/s | 0.996, 9,942/s | 0.999, 7,884/s |
+| Fashion-MNIST, 60,000 × 784, L2 | 0.990, 9,468/s | 0.997, 8,515/s | 1.000, 6,425/s |
+| GloVe, 200,000 × 100, cosine | 0.924, 6,511/s | 0.931, 5,924/s | 0.933, 5,692/s |
+
+On SIFT and Fashion-MNIST a larger `ef_search` does not lift `int8_sq` above 0.99, because the
+codes themselves put some neighbors in the wrong order.
+
+Releases before 1.10.0 cannot open a collection with this encoding. In a cluster, upgrade every
+node before creating one.
 
 ### binary_rabitq
 
@@ -117,7 +151,7 @@ separately; mmap RSS is reclaimable page cache, not a hard working-set claim.
 
 | Approach | Verdict in Aster |
 | --- | --- |
-| float16 / int8 SQ | Shipped |
+| float16 / int10 / int8 SQ | Shipped |
 | RaBitQ 1-bit | Shipped as `binary_rabitq` (practical subset) |
 | mmap sealed vectors | Shipped — default cold residency |
 | Product quantization | Deferred — codebook train + LUT distance |

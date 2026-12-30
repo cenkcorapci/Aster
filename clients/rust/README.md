@@ -138,7 +138,7 @@ let products = aster
     .create_collection("products", 384)
     .metric(Metric::Cosine) // L2, Dot, L1, Hamming, Jaccard
     .index(Index::Hnsw) // Ivf, Flat
-    .encoding(Encoding::Float32) // Float16, Int8, Binary
+    .encoding(Encoding::Float32) // Float16, Int10, Int8, Binary
     .settings(settings)
     .send()?;
 

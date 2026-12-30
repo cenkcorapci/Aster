@@ -118,7 +118,7 @@ for {
 // Metrics: Cosine, L2, Dot, L1, Hamming, Jaccard
 val settings = Settings()
   .withIndex(Index.Hnsw)          // Ivf, Flat
-  .withEncoding(Encoding.Float32) // Float16, Int8, Binary
+  .withEncoding(Encoding.Float32) // Float16, Int10, Int8, Binary
   .withHnswM(32)
   .withHnswEfConstruction(200)
   .withMaxVectors(1000000)

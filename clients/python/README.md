@@ -115,7 +115,7 @@ products = (
     .dimension(384)
     .metric("cosine")      # l2, dot, l1, hamming, jaccard
     .index("hnsw")         # ivf, flat
-    .encoding("float32")   # float16, int8, binary
+    .encoding("float32")   # float16, int10, int8, binary
     .hnsw(m=32, ef_construction=200)
     .limits(max_vectors=1_000_000)
     .create()

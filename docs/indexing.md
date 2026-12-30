@@ -277,7 +277,8 @@ NODE-SEARCH(q, k, ef, tags):
   want ← 2k + 16                              # over-fetch
   for source in view:                         # segments in parallel if cores are idle
       hits[source] ← memtable:        exact scan
-                     tags not empty:  exact scan of rows with all tags (section 7)
+                     tags not empty:  exact scan of rows with all tags, or with
+                                      fast_tags the graph (section 7)
                      segment READY and 16 · max(want, ef) < rows:
                                       s.hnsw.search(q, want, ef)
                      otherwise:       s.exact_scan(q, want)
@@ -326,6 +327,13 @@ The graph file is derived data: it can always be rebuilt from the segment's
 vector block. A crash during build loses only CPU work. The manifest never
 points to a partially written graph (write-temp-then-atomic-swap). Binary
 layout: [`hnsw-format.md`](hnsw-format.md).
+
+All collections of a process build with one pool of threads and share one memory budget
+(1.10.0 or newer): an eighth of the memory that the process may use, at least 32 MiB. A build
+that would exceed it waits for others to finish, in the order of arrival. One build always runs,
+however large, and very small ones do not wait. Until its index is ready, a segment is scanned.
+How much memory and how many cores there are is read from the control group on Linux, so the
+limits of a container count and not the size of the machine.
 
 ### 4.4 Several vectors per row
 
@@ -482,13 +490,40 @@ rows ← intersection of the bitmaps of all requested tags
 hits ← exact scan of rows, best fetch_k
 ```
 
-A search with tags therefore never uses the graph: its recall is 1, `ef_search` has
-no effect, and its cost grows with the number of matching rows. That is cheap for
+By default a search with tags therefore never uses the graph: its recall is 1, `ef_search`
+has no effect, and its cost grows with the number of matching rows. That is cheap for
 selective tags. For a tag that most rows carry it is close to a full scan.
 
-Using the graph for unselective tags (over-fetch, then check the bitmap, as Qdrant
-and Weaviate document) and filter-aware graph construction are possible
-enhancements.
+`fast_tags` (1.10.0 or newer) allows the graph. Each segment with an HNSW index then decides:
+
+```text
+matches ← rows with the tags                   # one tag: known; several: from a sample
+aim ← max(1.5 · want + 8, ef)
+beam ← aim · rows / matches                    # so that about aim matches are in it
+if 16 · beam < matches:                        # cheaper than the scan, see 4.2
+    nodes ← s.hnsw.search(q, beam), without rows that lack a tag
+    if |nodes| ≥ max(want, aim / 2): return the best of nodes
+return exact scan of the matching rows
+```
+
+- **A tag is never ignored.** Rows without it are dropped before they count.
+- **A search never returns fewer hits because of this.** When few of the rows close to the query
+  carry the tag, for example because it stands for another part of the space, the scan runs after
+  all. That costs at most about twice the scan.
+- **It may miss a row**, as a search without tags may. `ef_search` works as it does there.
+
+SIFT, 200,000 rows in one segment, tag on random rows, `top_k` 10, `ef_search` 64, in process on
+an Apple M4, 1,000 queries:
+
+| Rows with the tag | Exact | `fast_tags` | Recall@10 |
+| ---: | ---: | ---: | ---: |
+| 5% | 0.16 ms | 0.16 ms (scan) | 1 |
+| 20% | 0.72 ms | 0.16 ms | 0.999 |
+| 50% | 1.15 ms | 0.07 ms | 0.995 |
+| 90% | 1.17 ms | 0.05 ms | 0.985 |
+
+The scan uses several cores and the graph one. With an `ivf` or `flat` index, and in memtables,
+`fast_tags` changes nothing.
 
 ## 8. Distributed indexing and search
 
@@ -642,7 +677,7 @@ property of the graph — that is what the exact-baseline CI gate is for.
 All hot loops reduce to L2²/dot over contiguous float32. Per
 `design.md`: AVX2/AVX-512/NEON kernels behind runtime dispatch, 32-byte
 aligned vector blocks, and a scalar fallback everywhere. Compact encodings via `VectorEncoding` / `Db::Options::vector_encoding`
-([`vector-encoding.md`](vector-encoding.md)): float16 (~2×), int8 SQ (~4×),
+([`vector-encoding.md`](vector-encoding.md)): float16 (~2×), int10 (~3.2×), int8 SQ (~4×),
 binary RaBitQ-style (~32×). Sealed segments **mmap** uncompressed vector
 blocks by default (`StoragePolicy::vectors = kCold`); anonymous heap for the
 payload is zero when file-backed. Exact / HNSW search scores packed codes
@@ -706,7 +741,7 @@ memtable at a fixed snapshot, so it never waits for writers.
 | Lower memory | `vector_encoding=int8_sq` or `binary_rabitq`; keep `storage_policy.vectors=cold` (default mmap); `M` ↓; COLD storage mode |
 | Faster writes | batch upserts, bigger memtable, async indexing (default) |
 | Fewer per-query graph searches | more aggressive compaction (T ↓) |
-| Queries with tags | already exact; `ef` has no effect |
+| Queries with tags | exact by default, `ef` has no effect; `fast_tags` when many rows match |
 | Lowest memory, quick loading | `index = kIvf`; raise `probes` for recall |
 | Exact results | `index = kFlat` |
 

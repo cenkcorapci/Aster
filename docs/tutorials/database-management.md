@@ -294,7 +294,8 @@ Details: [deploy/sim-arduino/README.md](../../deploy/sim-arduino/README.md).
 - Vector values must be finite, and small enough that a vector's squared length fits a
   `float`; with `kFloat16` at most 65,504.
 - One process at a time. `aster serve` locks its data directory, `Db::Open` does not.
-- A search with tags scans the matching rows exactly instead of using the graph.
+- A search with tags scans the matching rows exactly instead of using the graph. With
+  `request.fast_tags = true` it may use the graph when many rows match.
 - Object storage (`storage_mode` WARM and COLD) needs an `object_store` that you
   supply. Its requests are not signed with SigV4, so AWS S3 rejects them.
 

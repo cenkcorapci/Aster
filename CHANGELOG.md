@@ -3,6 +3,43 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
+## [1.10.0] - 2026-12-30
+
+Made for small servers: indexes need less memory while they are built, a new encoding is almost
+as precise as `float16` in five eighths of its size, and searches among tags that many documents
+carry can use the index.
+
+### Added
+- **Fast search among tags.** `"fast_tags": true` lets a search with `tags` use an `hnsw` index
+  where that is faster. On 200,000 vectors of 128 dimensions, with a tag on half of them, it takes
+  0.07 ms instead of 1.15 at recall 0.995. Tags are never ignored, and when few of the nearest rows
+  have them, the search is exact after all. The default stays exact. See
+  [indexing](docs/indexing.md#7-filtered-search).
+- **Encoding `int10`.** 1.25 bytes per value. Recall@10 of 0.996 on SIFT and 0.997 on
+  Fashion-MNIST with `ef_search` 256, where `int8` has 0.987 and 0.990. See
+  [vector encoding](docs/vector-encoding.md#int10).
+- Both in all eight clients: `fast_tags`, and `int10` as an encoding.
+
+### Performance
+- **Indexes over `float16` vectors are built without a second copy of them.** On an Apple M4 the
+  highest memory use while loading 60,000 vectors of 784 dimensions falls from 664 to 484 MiB, and
+  loading takes 1.8 s instead of 3.2. With 200,000 vectors of 100 to 128 dimensions memory falls by
+  a fifth, and the time is about the same. The index is the same as before.
+- **Searches compare four `float16` vectors at a time**, on ARM and on x86-64 with AVX2. On
+  200,000 GloVe vectors on an Apple M4, about a quarter more searches per second.
+- **Index builds of all collections share one memory budget**, an eighth of the memory. Those that
+  do not fit wait for their turn, so that many collections loading at once do not exhaust a small
+  server.
+- **The limits of a container count.** Aster starts as many threads as its CPU quota allows,
+  not as many as the machine has cores.
+
+### Changed
+- Releases before 1.10.0 cannot open collections with `int10`. In a cluster, upgrade every node
+  before using `int10` or `fast_tags`.
+
+### Documentation
+- Benchmark tables mark results whose recall is below the target they stand for.
+
 ## [1.9.1] - 2026-12-29
 
 Searches are faster after loading, and find a row by its own vector.

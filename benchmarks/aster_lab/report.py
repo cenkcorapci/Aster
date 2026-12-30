@@ -43,6 +43,10 @@ def _dataset_title(results):
     return f"{d['name']}, {d['n']:,} × {d['dim']}, {d['metric']}"
 
 
+MISSED_TARGET = ("† Below the target. `ef` is chosen on tuning queries, and recall "
+                 "is measured on others.")
+
+
 def at_recall(points, target):
     """QPS of the first swept ef whose held-out recall reaches the target."""
     return next((p for p in sorted(points, key=lambda p: p["ef"])
@@ -83,6 +87,7 @@ def service_tables(run):
     cores = m["profile"]["cores"]
     for systems in grouped(run).values():
         title = _dataset_title(systems)
+        missed = False
         lines += [f"**{title}: searches**", "",
                   "| Recall target | Load | System | ef | Recall@10 | QPS | p50 (ms) "
                   "| p95 (ms) | p99 (ms) | Server CPU ms/query | QPS/core | Errors |",
@@ -103,15 +108,21 @@ def service_tables(run):
                         continue
                     ld = [p["loads"][li] for p in pts]
                     get = lambda k: [x[k] for x in ld]
+                    # ef is chosen on other queries, so the target can be missed.
+                    recalls = [p["recall"] for p in pts]
+                    below = "†" if statistics.median(recalls) < target else ""
+                    missed = missed or bool(below)
                     p99 = (rng(get("p99_ms"), 2)
                            if min(get("requests")) >= MIN_P99_SAMPLES else "n/a")
                     lines.append(
                         f"{head} {'/'.join(map(str, sorted({p['ef'] for p in pts})))} | "
-                        f"{rng([p['recall'] for p in pts], 3)} | {rng(get('qps'), 0)} | "
+                        f"{rng(recalls, 3)}{below} | {rng(get('qps'), 0)} | "
                         f"{rng(get('p50_ms'), 2)} | {rng(get('p95_ms'), 2)} | {p99} | "
                         f"{rng(get('server_cpu_ms_per_query'), 2)} | "
                         f"{rng([per_core(q, cores) for q in get('qps')], 0)} | "
                         f"{sum(get('errors'))} |")
+        if missed:
+            lines += ["", MISSED_TARGET]
         lines += ["", f"**{title}: load, memory and disk**", "",
                   "| System | Rows/request | Ingest (s) | Rows/s | Searchable (s) "
                   "| Settled (s) | CPU until settled (s) | Segments | cgroup memory (MiB) | of it anonymous "

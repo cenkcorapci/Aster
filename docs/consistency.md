@@ -42,7 +42,8 @@ the price of a fast search, not a consistency problem. To get exact results:
 
 - Use the `flat` index. With an encoding other than `float32`, scores are still computed
   from the compressed vectors.
-- Search with `tags`: those searches compare every document that has the tags.
+- Search with `tags`: those searches compare every document that has the tags, unless
+  `fast_tags` is set.
 - Read by id. That always finds the current version. With an encoding other than
   `float32`, its vector comes back slightly rounded.
 

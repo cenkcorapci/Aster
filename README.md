@@ -53,7 +53,8 @@ Other ways to run it: [install from source](#install), [embed it in C++](#embed-
 - **Small footprint.** Sealed vectors, ids, metadata and search graphs are
   memory-mapped, not copied to the heap: 100,000 documents of 100 dimensions need
   about [7 MiB](docs/ram-efficiency.md#170-versus-160) besides page cache, which the
-  system can take back. Vectors can be stored as float32, float16, int8 or binary.
+  system can take back. Vectors can be stored as float32, float16, int10, int8 or
+  binary.
 - **Several vectors per document.** Text, picture and more in one document, searched
   alone or [together](docs/tutorials/http-api.md#several-vectors-per-document), at no
   more memory than separate collections.
@@ -92,7 +93,7 @@ These are short runs on a laptop, so the
 | HTTP, 768 dimensions, recall ≥ 0.99, 16 clients | 21,454/s | Qdrant 12,378/s |
 | One core and 1 GiB, GloVe 100k, recall ≥ 0.95, 8 clients | 4,798/s | Qdrant 2,207/s |
 | Time until 100k GloVe rows are indexed | 6.7 s | Qdrant 14.3 s |
-| HTTP, GloVe 100k, recall ≥ 0.95, 16 clients (Aster 1.7.0) | 4,826/s | Cassandra 5.0.9 522/s |
+| HTTP, GloVe 100k, 16 clients (Aster 1.7.0) | 4,826/s at recall 0.956 | Cassandra 5.0.9 522/s at 0.948 |
 | In process, one thread, SIFT 100k, recall ≥ 0.99 | 16,912/s | Faiss HNSW 8,412/s |
 | In process, one thread, GloVe 100k, recall ≥ 0.99 | 1,834/s | hnswlib 890/s |
 | In process, one thread, Fashion-MNIST, recall ≥ 0.99 | 16,849/s | Faiss HNSW 14,365/s |
@@ -178,7 +179,7 @@ meet a condition. Aster finds documents by vectors and by
 | [Columns](docs/columns.md): typed, compressed values; filter, sort, group and sum up hits | Available |
 | Full-text (BM25) and sparse vector search, alone or with vectors | Available |
 | Expiry of documents, per document and per collection | Available |
-| float32, float16, int8, binary encodings | Available |
+| float32, float16, int10, int8, binary encodings | Available |
 | Tag filters | Available |
 | HTTP API: concurrent, keep-alive, batch writes, Prometheus metrics | Available |
 | Clients in eight languages, over HTTP | Available |

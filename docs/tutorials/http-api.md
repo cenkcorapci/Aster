@@ -110,6 +110,7 @@ How they work is in the [indexing reference](../indexing.md).
 | --- | --- | --- |
 | `float32` | 4 bytes | Exact |
 | `float16` | 2 bytes | Practically exact |
+| `int10` | 1.25 bytes | Between the two; 1.10.0 or newer |
 | `int8` | 1 byte | Small loss |
 | `binary` | 1 bit | Large loss: ask for more hits than you need |
 
@@ -173,6 +174,7 @@ Everything else is optional:
 | `offset` | 0 | Best hits to skip, for the next page, up to 10,000 |
 | `min_score` | none | Leaves out hits that score lower |
 | `tags` | none | Only documents with all of these tags |
+| `fast_tags` | `false` | `true`: with `tags`, may use an `hnsw` index, see below |
 | `ef_search` | collection's | Search effort of an `hnsw` index, up to 100,000 |
 | `probes` | collection's | Search effort of an `ivf` index: lists to read |
 
@@ -184,6 +186,11 @@ curl -s "${KEY[@]}" -X POST "$BASE/v1/collections/products/search" \
   -H 'Content-Type: application/json' \
   -d '{"like":"sku-1","top_k":5,"offset":5,"min_score":0.7}'
 ```
+
+A search with `tags` compares every document that has them. That is exact, and slow when it is
+most of a large collection. `"fast_tags":true` (1.10.0 or newer) uses the index where that is
+faster. Hits still have all the tags, but like in a search without tags one of the nearest may be
+missing ([how it decides](../indexing.md#7-filtered-search)).
 
 Pages can shift when documents are written in between, and `offset` costs as much as
 asking for that many more hits.

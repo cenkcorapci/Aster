@@ -134,7 +134,7 @@ merges graphs by rebuilding the result segment.
 | Path | Behavior |
 | --- | --- |
 | Write | No global graph mutation — only the new segment’s index |
-| Search | Parallel per-segment ANN → merge top-k; with tags, exact scan of the matching rows |
+| Search | Parallel per-segment ANN → merge top-k; with tags, exact scan of the matching rows by default |
 | Compact | Merge rows + rebuild HNSW; drop old graphs |
 
 ### Parameters
@@ -149,13 +149,14 @@ merges graphs by rebuilding the result segment.
 ### Tag filter
 
 Each segment maps every tag to a bitmap of rows. A search with tags intersects the
-bitmaps and scores the matching rows exactly; it does not use the graph. Conditions on
+bitmaps and scores the matching rows exactly. Only with `fast_tags` it may use the graph, when
+many rows match ([indexing](indexing.md#7-filtered-search)). Conditions on
 columns are checked among the best candidates of a search instead ([indexing](indexing.md#46-refining)).
 
 ### CPU
 
 SIMD distance kernels (AVX2/512, NEON, scalar). Metrics: cosine, dot, L2, L1, Hamming, Jaccard.
-Aligned contiguous vectors, one or several per row; compact encodings (`float16` /
+Aligned contiguous vectors, one or several per row; compact encodings (`float16` / `int10` /
 `int8_sq` / `binary_rabitq`) via `VectorEncoding` — see [`vector-encoding.md`](vector-encoding.md).
 
 Detail and lifecycle states: [indexing.md](indexing.md).

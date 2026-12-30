@@ -125,7 +125,7 @@ const products = await aster.createCollection(
   "products", 384,
   "cosine",              // l2, dot, l1, hamming, jaccard
   index("hnsw"),         // ivf, flat
-  encoding("float32"),   // float16, int8, binary
+  encoding("float32"),   // float16, int10, int8, binary
   hnswM(32), hnswEfConstruction(200), maxVectors(1_000_000));
 
 await products.configure(maxVectors(2_000_000), efSearch(128)); // while it is in use

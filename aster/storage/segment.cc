@@ -354,7 +354,9 @@ std::vector<RowHit> Segment::SearchRows(VectorView query, uint32_t top_k,
       // Of the closest rows only a share has the tags, so look at that many
       // more. Worth it as long as this costs less than a scan of the matches.
       const uint64_t rows = rows_->size();
-      const uint64_t wanted = std::max(top_k, ef_search);
+      // Some more than top_k, as their number in the beam varies.
+      const uint64_t wanted = std::max(
+          uint64_t{top_k} + top_k / 2 + 8, uint64_t{ef_search});
       const TagIndex::Filter filter(tag_index(), tags);
       const uint64_t matches = filter.estimate();
       if (matches > 0) {

@@ -116,7 +116,7 @@ stopped, err := client.StopQueries(ctx, "shop-backend")
 products, err := client.CreateCollection(ctx, "products", 384,
 	aster.Cosine,                  // L2, Dot, L1, Hamming, Jaccard
 	aster.Index(aster.HNSW),       // IVF, Flat
-	aster.Encoding(aster.Float32), // Float16, Int8, Binary
+	aster.Encoding(aster.Float32), // Float16, Int10, Int8, Binary
 	aster.HNSWM(32), aster.HNSWEfConstruction(200), aster.MaxVectors(1_000_000))
 
 // While it is in use:

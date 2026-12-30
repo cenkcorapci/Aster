@@ -131,7 +131,7 @@ All fields little-endian.
 | 8 | `u32` | `flags` | bitfield, see below |
 | 12 | `u32` | `dimension` | vector length, of all named vectors together; `0` if `live_row_count == 0` |
 | 16 | `u8` | `metric` | `0=L2`, `1=Dot`, `2=Cosine`, `3=L1`, `4=Hamming`, `5=Jaccard` (`aster::Metric`); of the first named vector |
-| 17 | `u8` | `vector_encoding` | `0=float32`, `1=float16`, `2=int8_sq`, `3=binary_rabitq`, `4=bits`, `255=named vectors, each with its own` (see [`vector-encoding.md`](vector-encoding.md)); unknown → reject |
+| 17 | `u8` | `vector_encoding` | `0=float32`, `1=float16`, `2=int8_sq`, `3=binary_rabitq`, `4=bits`, `5=int10`, `255=named vectors, each with its own` (see [`vector-encoding.md`](vector-encoding.md)); unknown → reject |
 | 18 | `u16` | `reserved0` | MUST be `0` |
 | 20 | `u64` | `segment_id` | matches `Segment::id()` / filename id |
 | 28 | `u64` | `row_count` | ID-index cardinality (incl. tombstones) |
@@ -314,6 +314,7 @@ is selected by header `vector_encoding` ([`vector-encoding.md`](vector-encoding.
 | `2` int8_sq | per live slot: `float32 scale` then `int8[D]` |
 | `3` binary_rabitq | per live slot: `float32 scale` then `u8[⌈D/8⌉]` sign bits |
 | `4` bits | per live slot: `u8[⌈D/8⌉]`, bit `i % 8` of byte `i / 8` set where the value is 1 |
+| `5` int10 | per live slot: `float32 scale`, `int8[D]`, then `u8[⌈D/4⌉]` with 2 bits per dimension, lowest first |
 | `255` named vectors (version 3) | per live slot: one record with the codes of each vector, see below |
 
 Uncompressed image layout:

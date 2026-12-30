@@ -136,14 +136,15 @@ class HnswIndex final : public VectorIndex {
     if (top_k == 0 || !prepared.ok()) return std::nullopt;
     beam = std::min(beam, graph_.node_count());
     const uint32_t keep = Spare(prepared, top_k);
-    enough = std::max(enough, keep);
+    enough = std::max(enough, top_k);
+    const size_t collect = std::max(enough, keep);
     std::vector<ScoredNode> nodes = Walk(prepared, beam, beam);
     size_t accepted = 0;
-    for (size_t i = 0; i < nodes.size() && accepted < enough; ++i) {
+    for (size_t i = 0; i < nodes.size() && accepted < collect; ++i) {
       if (admit(graph_.RowOrdinal(nodes[i].id))) nodes[accepted++] = nodes[i];
     }
     if (accepted < enough) return std::nullopt;
-    nodes.resize(keep);
+    nodes.resize(std::min<size_t>(accepted, keep));
     Refine(prepared, top_k, nodes);
     return Hits(nodes);
   }
