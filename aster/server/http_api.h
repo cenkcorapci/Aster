@@ -16,6 +16,8 @@ namespace aster {
 // Answers requests. Handle() may be called from several threads at once.
 class ApiHandler {
  public:
+  // `catalog` must outlive the handler. With an empty key every request is
+  // let in.
   explicit ApiHandler(CollectionStore* catalog,
                       std::string expected_api_key = {});
 

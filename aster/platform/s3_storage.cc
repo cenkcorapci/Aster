@@ -1,3 +1,7 @@
+// A small HTTP/1.1 client with one connection per request, and on top of it the
+// operations of S3. Reads are cut into blocks of fixed size, which go through
+// the LRU cache.
+
 #include "aster/platform/s3_storage.h"
 
 #include <arpa/inet.h>
@@ -22,7 +26,7 @@ Status ParseEndpoint(const std::string& endpoint, std::string* host,
     rest = rest.substr(7);
     *port = 80;
   } else if (rest.rfind("https://", 0) == 0) {
-    // TLS not implemented; still parse for LocalStack HTTPS.
+    // There is no TLS: requests go out in plain text, to port 443.
     rest = rest.substr(8);
     *port = 443;
   } else {
@@ -171,7 +175,7 @@ Result<S3Storage::HttpResult> S3Storage::Request(
       << "Host: " << host_header << "\r\n"
       << "Connection: close\r\n"
       << "Accept: */*\r\n";
-  // Skeleton credentials — not SigV4. LocalStack/FakeS3 accept these.
+  // Not a valid signature. LocalStack/FakeS3 accept it.
   if (!config_.access_key.empty()) {
     req << "Authorization: AWS " << config_.access_key << ":skeleton\r\n"
         << "x-amz-content-sha256: UNSIGNED-PAYLOAD\r\n";
@@ -199,6 +203,7 @@ Result<S3Storage::HttpResult> S3Storage::Request(
     sent += static_cast<size_t>(n);
   }
 
+  // "Connection: close" was asked for, so the answer ends with the connection.
   std::string raw;
   char buf[4096];
   for (;;) {
@@ -352,7 +357,7 @@ uint64_t S3Storage::range_gets() const {
 
 bool S3Storage::PinGet(const std::string& path, size_t start,
                        size_t end_exclusive, std::string* out) const {
-  // caller holds cache_mu_
+  // The caller holds cache_mu_.
   auto it = pins_.find(PinKey{path, start, end_exclusive});
   if (it == pins_.end()) return false;
   *out = it->second;
@@ -421,6 +426,8 @@ Status S3Storage::PutSingle(const std::string& path, const std::string& data) {
 
 Status S3Storage::PutMultipart(const std::string& path,
                                const std::string& data) {
+  // A failure after this step aborts the upload. Otherwise S3 would keep the
+  // parts, which no list of objects shows.
   // 1) Initiate
   auto init = Request("POST", ObjectPath(path), "uploads", "");
   if (!init.ok()) return init.status();
@@ -570,6 +577,7 @@ Result<std::string> S3Storage::ReadRange(const std::string& path, size_t start,
   for (size_t bi = first_block; bi <= last_block; ++bi) {
     auto block = ReadBlock(path, bi, object_size);
     if (!block.ok()) return block.status();
+    // The part of the block that lies in [start, end).
     const size_t block_start = bi * bs;
     const size_t copy_from = start > block_start ? start - block_start : 0;
     const size_t block_end = block_start + block.value().size();

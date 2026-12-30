@@ -1,3 +1,7 @@
+// Appending keeps one invariant: the file consists of intact records up to
+// size_. Whatever fails to get there is cut off again. Replay needs no other
+// metadata.
+
 #include "aster/storage/wal.h"
 
 #include <errno.h>
@@ -30,7 +34,7 @@ uint64_t NowMs() {
 
 std::string& WalBatch::BeginRecord() {
   record_start_ = bytes_.size();
-  bytes_.append(kRecordHeaderBytes, '\0');
+  bytes_.append(kRecordHeaderBytes, '\0');  // filled in by FinishRecord()
   return bytes_;
 }
 
@@ -138,6 +142,8 @@ Status WalWriter::Append(std::span<const WalBatch* const> batches) {
   }
   if (appended == 0) return st;
   if (st.ok() && policy_ != SyncPolicy::kNever) {
+    // Set after the write: a Sync() that runs right now has either seen the
+    // data or leaves the flag set for another one.
     unsynced_.store(true, std::memory_order_release);
     if (policy_ == SyncPolicy::kAlways) {
       st = Sync();
@@ -171,12 +177,15 @@ Result<uint64_t> ReplayWal(const std::string& path,
   const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) return Status::IoError("open failed: " + path);
 
-  std::string buffer;  // unparsed bytes, starting at file offset `intact`
+  // Bytes read from the file; those from `off` on are not parsed yet and begin
+  // at file offset `intact`.
+  std::string buffer;
   uint64_t intact = 0;
   size_t off = 0;
   bool eof = false;
   Status st = Status::Ok();
-  // Makes `need` bytes available at buffer[off].
+  // Makes `need` bytes available at buffer[off]; false at the end of the file.
+  // May move the buffer and change `off`.
   const auto fill = [&](size_t need) {
     if (buffer.size() - off >= need) return true;
     buffer.erase(0, off);

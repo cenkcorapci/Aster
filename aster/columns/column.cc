@@ -1,3 +1,6 @@
+// Values are compared and added as text where they are decimal numbers, so no
+// digit is ever lost.
+
 #include "aster/columns/column.h"
 
 #include <algorithm>
@@ -43,6 +46,8 @@ Number Parse(std::string_view canonical) {
   return n;
 }
 
+// Without the sign. There are no leading zeros, so more digits before the point
+// mean a larger number.
 int CompareMagnitudes(const Number& a, const Number& b) {
   if (a.whole.size() != b.whole.size()) {
     return a.whole.size() < b.whole.size() ? -1 : 1;
@@ -62,6 +67,8 @@ void AppendVarint(uint64_t v, std::string* out) {
   out->push_back(static_cast<char>(v));
 }
 
+// 7 bits per byte, lowest first; the upper bit says that more follow. 10 bytes
+// are enough for 64 bits.
 bool ReadVarint(std::string_view* in, uint64_t* v) {
   *v = 0;
   for (size_t i = 0; i < in->size() && i < 10; ++i) {
@@ -102,6 +109,7 @@ Result<std::string> SparseValue(const SparseVector& vector) {
   if (n > kMaxSparseValues) {
     return Status::InvalidArgument("sparse vector: too many values");
   }
+  // Indices may come in any order; they are stored ascending, as differences.
   std::vector<uint32_t> order(n);
   std::iota(order.begin(), order.end(), 0u);
   if (!std::is_sorted(vector.indices.begin(), vector.indices.end())) {
@@ -231,6 +239,8 @@ int CompareNumbers(std::string_view a, std::string_view b) {
 std::string AddNumbers(std::string_view a, std::string_view b) {
   Number x = Parse(a), y = Parse(b);
   const bool subtract = x.negative != y.negative;
+  // With different signs the smaller magnitude is taken from the larger one,
+  // whose sign the result has. Then no borrow is left at the end.
   if (subtract && CompareMagnitudes(x, y) < 0) std::swap(x, y);
   const size_t places = std::max(x.fraction.size(), y.fraction.size());
   const size_t digits = places + std::max(x.whole.size(), y.whole.size()) + 1;
@@ -247,6 +257,7 @@ std::string AddNumbers(std::string_view a, std::string_view b) {
   int carry = 0;
   for (size_t i = 0; i < digits; ++i) {
     int d = digit(x, i) + (subtract ? -digit(y, i) : digit(y, i)) + carry;
+    // d is between -10 and 19.
     carry = d < 0 ? -1 : d / 10;
     d = (d + 10) % 10;
     if (i == places && places > 0) reversed.push_back('.');

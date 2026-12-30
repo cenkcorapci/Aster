@@ -1,3 +1,7 @@
+// Two layouts of layer 0 exist in memory: compact, with the records back to
+// back as in the file, and spread out, with room for the maximum degree.
+// Records of the upper layers always have that room.
+
 #include "aster/index/hnsw_graph.h"
 
 #if ASTER_ENABLE_HNSW
@@ -88,6 +92,8 @@ HnswGraph HnswGraph::FromRecords(HnswParams params, std::vector<uint8_t> levels,
                                  std::vector<uint32_t> base,
                                  std::vector<uint32_t> upper,
                                  std::vector<uint32_t> upper_at) {
+  // Squeezes the spare slots out of layer 0 in place: a second copy of it would
+  // double the memory at the end of a build.
   HnswGraph g(params);
   const size_t n = levels.size();
   const size_t stride = static_cast<size_t>(HnswLayer0MaxDegree(params)) + 1;
@@ -103,7 +109,7 @@ HnswGraph HnswGraph::FromRecords(HnswParams params, std::vector<uint8_t> levels,
     g.max_level_ = std::max<uint16_t>(g.max_level_, levels[i]);
   }
   base.resize(end);
-  for (uint32_t& at : upper_at) at *= params.m + 1;
+  for (uint32_t& at : upper_at) at *= params.m + 1;  // record -> offset
   g.compact_ = true;
   g.entry_point_ = n == 0 ? kNoEntry : entry_point;
   g.levels_ = std::move(levels);
@@ -244,6 +250,7 @@ std::string HnswGraph::Serialize() const {
 
 Status HnswGraph::Write(
     const std::function<Status(std::string_view)>& sink) const {
+  // The header has the size of the body, so that is computed first.
   uint64_t body_bytes = uint64_t{node_count()} * 8;
   for (uint32_t node = 0; node < node_count(); ++node) {
     for (uint16_t layer = 0; layer <= levels_[node]; ++layer) {
@@ -429,6 +436,7 @@ Result<HnswGraph> HnswGraph::Parse(std::string_view bytes,
   g.layer0_.resize(node_count);
   g.upper_.reserve(node_count);
 
+  // The node table, then the lists: all of layer 0, then layer 1 and so on.
   size_t bo = 0;
   for (uint32_t i = 0; i < node_count; ++i) {
     if (auto st = Need(body, bo, 8); !st.ok()) return st;
@@ -442,6 +450,8 @@ Result<HnswGraph> HnswGraph::Parse(std::string_view bytes,
     }
   }
 
+  // Records of the upper layers are laid out by node, not by layer as in the
+  // file.
   for (uint32_t node = 0; node < node_count; ++node) {
     g.BeginNode(g.levels_[node]);
   }

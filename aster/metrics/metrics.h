@@ -1,5 +1,9 @@
 #pragma once
 
+// Counters, gauges and histograms in the text format of Prometheus. The HTTP
+// server returns them at /metrics; MetricsRegistry::Instance() is the registry
+// of the process. Everything here can be used by several threads at once.
+
 #include <atomic>
 #include <cstdint>
 #include <map>
@@ -35,11 +39,15 @@ class Gauge {
 // Prometheus histogram with cumulative buckets + _sum / _count.
 class Histogram {
  public:
+  // Upper bounds of the buckets, ascending, without +Inf.
   explicit Histogram(std::vector<double> buckets);
 
+  // Negative values count as 0 in Sum(). The parts are updated one by one, so a
+  // reader may see an observation in some of them only.
   void Observe(double value);
 
   const std::vector<double>& Buckets() const { return buckets_; }
+  // Observations of at most Buckets()[i], those of lower buckets included.
   uint64_t BucketCount(size_t i) const;
   uint64_t InfCount() const;
   uint64_t Count() const;
@@ -64,20 +72,21 @@ class MetricsRegistry {
 
   static MetricsRegistry& Instance();
 
+  // The metric of that name, created on first use. The reference stays valid as
+  // long as the registry. New histograms get DefaultLatencyBucketsMs().
   ::aster::Counter& Counter(const std::string& name);
   ::aster::Gauge& Gauge(const std::string& name);
   ::aster::Histogram& Histogram(const std::string& name);
 
-  // Renders Prometheus text exposition format (HELP/TYPE + samples).
+  // Renders Prometheus text exposition format (HELP/TYPE + samples) under the
+  // internal names, with latencies in ms.
   std::string Render() const;
 
   // Prometheus-conformant exposition for `/metrics` (passes
   // `promtool check metrics`): every name gets the `aster_` prefix, counters
   // end in `_total`, latency histograms are converted from ms to seconds
-  // (`*_seconds`), and
-  // `*_count` gauges are renamed so they cannot collide with histogram
-  // `_count` series (segment_count -> aster_segments,
-  // collection_count -> aster_collections).
+  // (`*_seconds`), and segment_count and collection_count become aster_segments
+  // and aster_collections, as `_count` is the ending of histogram series.
   std::string RenderPrometheus() const;
 
   // Maps an internal metric name to its exposition name.

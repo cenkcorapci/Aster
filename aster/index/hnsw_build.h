@@ -1,5 +1,8 @@
 #pragma once
 
+// Builds HNSW graphs: from scratch for a new segment, or from the graph of an
+// old one in a merge. Called from aster/db/db_maintenance.cc and SegmentMerge.
+
 #include "aster/core/features.h"
 
 #if ASTER_ENABLE_HNSW
@@ -44,12 +47,13 @@ class HnswBuilder {
                           std::vector<uint32_t> row_ordinals,
                           std::span<const uint32_t> slots = {});
 
-  // Same result shape as Build(vectors, row_ordinals), but starts from `base`,
-  // a graph over some of these vectors: node b of `base` is node base_nodes[b]
-  // of the new graph, or kRemoved when its vector is gone. Removed nodes are
-  // unlinked and their neighbors reconnected; only nodes not covered by `base`
-  // are inserted. Much cheaper than Build when `base` covers most nodes. Falls
-  // back to Build when `base` was made with another M.
+  // Same kind of result as Build(vectors, row_ordinals), but starts from
+  // `base`, a graph over some of these vectors: node b of `base` is node
+  // base_nodes[b] of the new graph, or kRemoved when its vector is gone.
+  // Removed nodes are unlinked and their neighbors reconnected; only nodes not
+  // covered by `base` are inserted. Much cheaper than Build when `base` covers
+  // most nodes. Falls back to Build when `base` was made with another M or none
+  // of it is left.
   static constexpr uint32_t kRemoved = 0xFFFFFFFFu;
   Result<HnswGraph> Extend(const HnswGraph& base,
                            std::span<const uint32_t> base_nodes,

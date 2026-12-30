@@ -1,5 +1,10 @@
 #pragma once
 
+// Which vectors the rows of a collection have, and how several named ones are
+// joined into the single vector that the storage layers handle. Used by Db and
+// by the server to check requests. See docs/indexing.md §4.4 and
+// docs/vector-encoding.md.
+
 #include <map>
 #include <string>
 #include <string_view>
@@ -33,13 +38,18 @@ class VectorSchema {
   bool none() const { return none_; }
   const std::vector<VectorField>& fields() const { return fields_; }
   const std::vector<Metric>& metrics() const { return metrics_; }
+  // Position in fields(), or kNone.
   static constexpr size_t kNone = static_cast<size_t>(-1);
   size_t IndexOf(std::string_view name) const;
   // How rows are packed. `dimension` matters when that of the schema is 0.
   VectorLayout LayoutFor(uint32_t dimension) const;
-  // The vector of a field within a joined one; empty if the row has none.
+  // The vector of a field within a joined one; empty if the row has none. A
+  // view into `joined`. Without named vectors, `joined` itself.
   VectorView PartOf(VectorView joined, size_t field) const;
 
+  // Between named vectors and the joined form. Join() checks every vector
+  // with CheckField() and fails on unknown names; Split() leaves out what
+  // the row does not have, and is empty for a schema without names.
   Status Join(const NamedVectors& vectors, std::vector<float>* joined) const;
   NamedVectors Split(VectorView joined) const;
   // Whether a live row can be stored.

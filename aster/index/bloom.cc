@@ -1,3 +1,7 @@
+// The positions of a key are h + i * kGolden for i = 0 .. num_hashes - 1, all
+// from one hash. They are part of the file format: docs/sstable-format.md
+// section 7.1.
+
 #include "aster/index/bloom.h"
 
 #include <algorithm>

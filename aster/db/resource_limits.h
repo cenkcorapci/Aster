@@ -1,5 +1,9 @@
 #pragma once
 
+// Limits of one collection. Db enforces them: quotas and the memory budget in
+// db_write.cc, max_qps in db_read.cc. The server stores them with a collection
+// and lets clients change them.
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -7,13 +11,13 @@
 
 namespace aster {
 
-// Per-collection tenancy / noisy-neighbor isolation (docs/design.md).
+// Whether a collection shares its node with others.
 //
 //   SHARED    — default. Collection shares the node with other collections;
-//               configured numeric limits are enforced as soft quotas.
-//   DEDICATED — collection is marked for reserved capacity. Limits are still
-//               enforced as hard caps; the flag is persisted so control-plane
-//               / scheduling layers can place dedicated workloads.
+//               configured numeric limits are enforced.
+//   DEDICATED — collection is marked for reserved capacity. The mark is stored
+//               and reported, for whoever places collections on nodes; limits
+//               are enforced in the same way.
 enum class IsolationLevel : uint8_t {
   kShared = 0,
   kDedicated = 1,
@@ -36,19 +40,21 @@ inline std::optional<IsolationLevel> IsolationLevelFromString(
   return std::nullopt;
 }
 
-// Per-collection resource quotas (docs/design.md / Db::Options).
+// Per-collection resource quotas. A request that exceeds one fails with
+// ResourceExhausted.
 // Numeric fields use 0 to mean unlimited.
 struct ResourceLimits {
   // Reject Upsert of a new live id when live row count would exceed this.
   uint64_t max_vectors = 0;
-  // Hard cap on write-path memory (memtable + write arena). Synced with
-  // Db::Options::memory_budget_bytes when applied via SetResourceLimits /
-  // CollectionConfig.
+  // Hard cap on write-path memory: the active memtable and those being
+  // flushed. A write that would exceed it first waits for a flush.
   size_t memory_budget_bytes = 0;
-  // Reject Search when the rolling 1s window would exceed this many queries.
+  // Reject Search beyond this many queries within a window of one second. A
+  // window begins with the first query after the last one has ended.
   uint32_t max_qps = 0;
-  // Reject Upsert when estimated vector storage (live rows × dim × 4) would
-  // exceed this many bytes.
+  // Reject Upsert of a new live id when the estimated storage would exceed
+  // this many bytes: live rows × dimension × 4, whatever the encoding, plus
+  // the columns in segments.
   uint64_t storage_quota_bytes = 0;
   IsolationLevel isolation = IsolationLevel::kShared;
 
@@ -70,13 +76,10 @@ inline bool operator!=(const ResourceLimits& a, const ResourceLimits& b) {
   return !(a == b);
 }
 
-// True when Dedicated isolation implies hard local enforcement of any set
-// numeric limits (vs Shared, which uses the same enforcement today but is
-// the multi-tenant default).
+// Whether a Db refuses what exceeds the limits by itself. True for both
+// levels.
 inline constexpr bool UsesHardLocalEnforcement(IsolationLevel level) {
   (void)level;
-  // Both modes enforce configured caps locally on a single node; Dedicated
-  // is a scheduling hint for future multi-tenant placement.
   return true;
 }
 

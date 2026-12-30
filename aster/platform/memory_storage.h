@@ -7,7 +7,8 @@
 
 namespace aster {
 
-// In-memory StorageBackend for unit tests and ephemeral deployments.
+// In-memory StorageBackend for unit tests and ephemeral deployments. Not
+// thread-safe.
 class MemoryStorage final : public StorageBackend {
  public:
   Status Put(const std::string& path, const std::string& data) override;

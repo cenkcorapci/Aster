@@ -1,3 +1,6 @@
+// Values are relaxed atomics: each is right by itself, and nothing is promised
+// about the order in which two of them change.
+
 #include "aster/metrics/metrics.h"
 
 #include <limits>
@@ -68,6 +71,7 @@ void Histogram::Observe(double value) {
       static_cast<uint64_t>(value * 1000.0 < 0 ? 0 : value * 1000.0);
   sum_millis_x1000_.fetch_add(scaled, std::memory_order_relaxed);
 
+  // Buckets are kept cumulative, as they are rendered.
   for (size_t i = 0; i < buckets_.size(); ++i) {
     if (value <= buckets_[i]) {
       counts_[i].fetch_add(1, std::memory_order_relaxed);

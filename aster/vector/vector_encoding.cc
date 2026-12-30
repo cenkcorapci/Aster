@@ -1,3 +1,7 @@
+// Encoding and decoding one vector at a time, portable and with fixed byte
+// order: these functions define the stored bytes. Kernels that score whole
+// blocks are in code_kernels.cc.
+
 #include "aster/vector/vector_encoding.h"
 
 #include <algorithm>
@@ -12,6 +16,7 @@
 namespace aster {
 namespace {
 
+// Part of the format: stored binary codes depend on it and on RabitqSign().
 constexpr uint32_t kBinaryRabitqSeed = 0xA57E9u;
 
 // Reference int8 L2 in double precision.
@@ -112,7 +117,9 @@ Status EncodeOne(VectorEncoding enc, VectorView src, uint8_t* out) {
           n = std::clamp(static_cast<int32_t>(std::lround(src[i] / step)), -508,
                          508);
         }
-        const int32_t code = (n + 2 + 512) / 4 - 128;  // rounds down
+        // floor((n + 2) / 4): with 512 added nothing is negative, where / would
+        // round up.
+        const int32_t code = (n + 2 + 512) / 4 - 128;
         out[4 + i] = static_cast<uint8_t>(static_cast<int8_t>(code));
         extras[i / 4] |=
             static_cast<uint8_t>((n - 4 * code + 2) << (i % 4 * 2));
@@ -120,6 +127,7 @@ Status EncodeOne(VectorEncoding enc, VectorView src, uint8_t* out) {
       return Status::Ok();
     }
     case VectorEncoding::kBinaryRabitq: {
+      // With this scale the decoded vector is as long as the original.
       double energy = 0.0;
       for (uint32_t i = 0; i < dim; ++i) {
         const float rx = src[i] * RabitqSign(i);
@@ -319,6 +327,8 @@ uint16_t Float32ToFloat16Bits(float value) {
   }
   if (exp <= 0) {
     if (exp < -10) return static_cast<uint16_t>(sign);
+    // Subnormal in float16: the leading 1 is written out and shifted into
+    // place.
     mant |= 0x800000u;
     const uint32_t shift = static_cast<uint32_t>(1 - exp);
     uint32_t half = mant >> (shift + 13);
@@ -330,7 +340,7 @@ uint16_t Float32ToFloat16Bits(float value) {
   }
   uint16_t half = static_cast<uint16_t>(sign | (exp << 10) | (mant >> 13));
   if (mant & 0x1000u) {
-    // Round to nearest even-ish: bump mantissa.
+    // Round up from one half on. A carry goes into the exponent, as it should.
     half = static_cast<uint16_t>(half + 1);
   }
   return half;
@@ -345,6 +355,8 @@ float Float16BitsToFloat32(uint16_t bits) {
     if (mant == 0) {
       f = sign;
     } else {
+      // Subnormal: shift until the leading 1 is at its implicit place. `exp`
+      // may wrap below 0; adding the bias brings it back.
       exp = 1;
       while ((mant & 0x400u) == 0) {
         mant <<= 1;
@@ -503,8 +515,10 @@ std::shared_ptr<const CompactVectorStore> CompactVectorStore::PartOf(
   const VectorLayout::Part& p = whole->layout_.parts()[part];
   auto view = std::make_shared<CompactVectorStore>();
   view->SetLayout(VectorLayout(p.encoding, p.dimension), whole->count_);
+  // Codes of the part, with the distance between rows of the whole.
   view->stride_ = whole->stride_;
   view->payload_ptr_ = whole->payload_ptr_ + p.offset;
+  // Logical size: the codes of a part are not contiguous.
   view->payload_size_ = view->layout_.stride() * whole->count_;
   view->keep_alive_ = std::const_pointer_cast<CompactVectorStore>(whole);
   return view;
@@ -537,8 +551,8 @@ float ScorePacked(Metric metric, VectorEncoding enc, uint32_t dim,
         return static_cast<float>(
             -Int8L2Reference(query.data(), codes, scale, dim));
       }
-      // Dot / Cosine: reconstruct via scale * code (same as decode path for
-      // cosine energy); keep cosine via decode for norm fidelity.
+      // Dot: sum over scale * code. The other metrics are scored on the decoded
+      // vector below.
       if (metric == Metric::kDot) {
         double sum = 0.0;
         for (uint32_t i = 0; i < dim; ++i) {
@@ -560,7 +574,7 @@ float ScorePacked(Metric metric, VectorEncoding enc, uint32_t dim,
                static_cast<double>(s * scale * RabitqSign(i));
       }
       if (metric == Metric::kDot) return static_cast<float>(sum);
-      // Cosine ≈ dot / (|q| * scale*sqrt(D)); approximate with decode norms.
+      // Cosine is scored on the decoded vector below.
       break;
     }
     case VectorEncoding::kFloat32: {

@@ -1,3 +1,6 @@
+// Each method translates Thrift types to those of the engine, checks ranges
+// that Thrift's signed integers leave open, and calls the store.
+
 #include "aster/rpc/handler.h"
 
 #include <chrono>
@@ -53,6 +56,7 @@ Consistency ToConsistency(ConsistencyLevel::type level) {
   ThrowStatus(Status::InvalidArgument("unknown consistency level"));
 }
 
+// Vectors travel as raw float32 bytes, copied as they are.
 std::vector<float> DecodeVector(const std::string& bytes) {
   if (bytes.size() % sizeof(float) != 0) {
     ThrowStatus(

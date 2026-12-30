@@ -1,5 +1,9 @@
 #pragma once
 
+// The JSON of columns: their definition, their values, and the "match" and
+// "refine" parts of searches. api_json uses it for the bodies that contain
+// them.
+
 #include <memory>
 #include <optional>
 #include <string>
@@ -22,9 +26,12 @@ Result<std::vector<ColumnInfo>> ParseColumns(const json::Object& columns);
 // The same, with every setting in effect.
 void AppendColumns(const std::vector<ColumnInfo>& columns, std::string* out);
 
-// {"price": 9.99, "title": "Lamp"}: Row::fields.
+// {"price": 9.99, "title": "Lamp"}: Row::fields. Members that are null are
+// left out.
 Result<std::string> ParseFields(const json::Object& values,
                                 const ColumnSchema& schema);
+// The reverse of ParseFields(), and for a single value. `fields` and `value`
+// are encoded as rows store them.
 void AppendFields(std::string_view fields, const ColumnSchema& schema,
                   std::string* out);
 void AppendValue(ColumnType type, std::string_view value, std::string* out);

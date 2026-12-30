@@ -22,13 +22,15 @@ class Memtable {
   // newer one. Returns true if the row was applied.
   bool Apply(Row row);
 
-  // Live row lookup. Tombstoned rows report as not found via `tombstone`.
+  // Newest version of the row. A deleted one is returned too, with `tombstone`
+  // set; nothing means that the memtable does not know the id.
   std::optional<Row> Get(const RowId& id) const;
 
   // All rows including tombstones, in id order (copy). Prefer Take()/ForEach.
   std::vector<Row> Scan() const;
 
-  // Move rows out for flush — avoids an extra full copy of the working set.
+  // Moves all rows out, in id order, and leaves the memtable empty. For a
+  // flush, which needs no second copy of them this way.
   std::vector<Row> Take();
 
   // Zero-copy iteration for search / stats.
@@ -38,6 +40,7 @@ class Memtable {
   }
 
   size_t row_count() const { return rows_.size(); }
+  // Ids, vectors, metadata and tags, plus sizeof(Row) for each row.
   size_t approximate_bytes() const { return approximate_bytes_; }
   bool empty() const { return rows_.empty(); }
 

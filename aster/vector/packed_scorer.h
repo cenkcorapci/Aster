@@ -1,5 +1,12 @@
 #pragma once
 
+// Scores against encoded vectors without decoding them first
+// (docs/vector-encoding.md). PackedQuery compares a query with stored vectors,
+// for exact, HNSW and IVF search; PackedPairs compares stored vectors with each
+// other, to build HNSW graphs. Both hand a small scorer struct for the encoding
+// to a generic function, so that hot loops are compiled for each encoding and
+// branch on nothing. All scores are "higher is better". Slots are not checked.
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -17,6 +24,7 @@
 namespace aster {
 namespace packed_internal {
 
+// Each vector of int8, int10 and binary codes begins with its scale, a float32.
 inline float LoadF32(const uint8_t* p) {
   float v;
   std::memcpy(&v, p, sizeof(v));
@@ -88,6 +96,7 @@ struct Float32Scorer {
   }
 };
 
+// Query against float16 codes. `inverse` as above.
 struct Float16Scorer {
   static constexpr bool kApproximate = false;
   const float* query;
@@ -123,7 +132,8 @@ struct Float16Scorer {
 // int8 query codes against int8 codes. The stored vector is used exactly; only
 // the query is rounded, so with e = query - quantized(query) the error of
 // query·v is e·v, at most |e||v| (Cauchy-Schwarz). WithSlack() reports that
-// bound, which lets an exact scan skip a vector without rescoring it.
+// bound, which lets an exact scan skip a vector without rescoring it. A record
+// is the scale (4 bytes), then one code per dimension.
 struct Int8Scorer {
   static constexpr bool kApproximate = true;
   const int8_t* query;
@@ -148,6 +158,8 @@ struct Int8Scorer {
     return Combine(r, scale);
   }
 
+  // The fast score. The one of PackedQuery::Precise() differs from it by at
+  // most *slack.
   float WithSlack(uint32_t slot, float* slack) const {
     const uint8_t* p = base + slot * stride;
     const float scale = LoadF32(p);
@@ -187,6 +199,7 @@ struct Int8Scorer {
   }
 
  private:
+  // The score from sums over codes. L2 as 2 q·v - |q|^2 - |v|^2.
   float Combine(const Int8DotResult& r, float scale) const {
     const float dot = static_cast<float>(r.dot);
     const float norm2 = static_cast<float>(r.norm2);
@@ -275,6 +288,7 @@ struct BinaryScorer {
     const uint8_t* p = base + slot * stride;
     const float scale = LoadF32(p);
     const uint8_t* codes = p + 4;
+    // Four sums, so that additions do not wait for each other.
     float a = 0.0f, b = 0.0f, c = 0.0f, d = 0.0f;
     const float* t = table;
     size_t i = 0;
@@ -316,6 +330,7 @@ struct BitScorer {
   size_t bytes;
   bool jaccard;
 
+  // Jaccard: the bits set in either are the common and the differing ones.
   static float Compare(const uint8_t* a, const uint8_t* b, size_t bytes,
                        bool jaccard) {
     const auto differing = static_cast<float>(HammingDistance(a, b, bytes));
@@ -440,7 +455,8 @@ class PackedQuery {
 
 // Scores stored vectors against each other for HNSW construction, as if both
 // were decoded first. int8 and binary codes are compared directly, which is
-// exact and avoids a float32 copy of the segment.
+// exact and avoids a float32 copy of the segment. Of int10 codes only the first
+// 8 bits are used. The store must outlive the object; threads may share it.
 class PackedPairs {
  public:
   PackedPairs(Metric metric, const CompactVectorStore& store);
@@ -477,6 +493,8 @@ class PackedPairs {
     }
   };
 
+  // int8 or binary codes. The dot product of the codes, times a weight per
+  // vector: its scale, or for cosine 1 / |codes|.
   template <bool kBinary>
   struct CodePairs {
     const uint8_t* base;
@@ -490,6 +508,7 @@ class PackedPairs {
       const uint8_t* y = base + b * stride + 4;
       float dot;
       if constexpr (kBinary) {
+        // Of vectors of ±1: equal signs minus different ones.
         dot = static_cast<float>(dim) -
               2.0f * static_cast<float>(HammingDistance(x, y, bytes));
       } else {
@@ -557,6 +576,7 @@ class PackedPairs {
     void Prefetch(uint32_t) const {}
   };
 
+  // As PackedQuery::Visit(), with scorers that take two slots.
   template <typename Fn>
   decltype(auto) Visit(Fn&& fn) const {
     if (rows_ != nullptr) {

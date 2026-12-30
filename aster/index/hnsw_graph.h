@@ -1,5 +1,9 @@
 #pragma once
 
+// The links of an HNSW index, without vectors: in memory, in a mapped file, and
+// the conversion between the two. Also the parameters of building and
+// searching. Algorithm: docs/indexing.md section 2; file: docs/hnsw-format.md.
+
 #include "aster/core/features.h"
 
 #if ASTER_ENABLE_HNSW
@@ -114,15 +118,18 @@ class NeighborList {
 };
 
 // Immutable per-segment HNSW adjacency (topology only). Vectors live in the
-// sibling SSTable; `RowOrdinal(i)` maps graph node i to a live-row slot.
+// sibling SSTable; `RowOrdinal(i)` is the position of graph node i in the rows
+// of the segment (RowTable), tombstones counted.
 // On-disk layout: docs/hnsw-format.md. Insert/build: hnsw_build.h;
 // search: hnsw_search.h.
 //
 // All neighbor lists live in one array as [degree, id, id, ...] records, so
-// expanding a node touches one or two cache lines and never allocates. Graphs
+// expanding a node reads one short run of memory and never allocates. Graphs
 // from Load() and HnswBuilder store layer-0 records back to back; the first
 // AddNode/SetNeighbors spreads them out to their maximum degree. The layer-0
 // array, the bulk of the graph, may also live in a mapped file; see LoadView().
+//
+// Any number of threads may read a graph that nobody changes.
 class HnswGraph {
  public:
   static constexpr uint32_t kNoEntry = 0xFFFFFFFFu;
@@ -176,6 +183,7 @@ class HnswGraph {
   }
 
   // Append a node present on layers 0..level (inclusive). Returns node index.
+  // It becomes the entry point if it reaches higher than the present one.
   Result<uint32_t> AddNode(uint32_t row_ordinal, uint8_t level);
 
   // Replace the neighbor list at (node, layer). Neighbors must be valid node
@@ -191,8 +199,12 @@ class HnswGraph {
   std::string Serialize() const;
   // Same bytes in pieces, without assembling them in memory.
   Status Write(const std::function<Status(std::string_view)>& sink) const;
+  // Not atomic: a crash can leave half a file. The database writes through
+  // AtomicFile instead.
   Status WriteToFile(const std::string& path) const;
 
+  // Checks CRCs, sizes and every link, so that a search over the result cannot
+  // leave the graph. kCorruption when something does not fit.
   static Result<HnswGraph> Load(std::string_view bytes);
   // Like Load, but reads layer 0 from `bytes` in place where the format allows
   // it (version 2, 4-byte aligned, little-endian host). `keep_alive` owns the
@@ -211,6 +223,7 @@ class HnswGraph {
                                std::vector<uint32_t> upper_at);
 
  private:
+  // Load() without `keep_alive`, LoadView() with it.
   static Result<HnswGraph> Parse(std::string_view bytes,
                                  std::shared_ptr<const void> keep_alive);
   const uint32_t* links() const {

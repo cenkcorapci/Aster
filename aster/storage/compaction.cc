@@ -1,3 +1,5 @@
+// Tier of a size = floor(log_ratio(size)), found by repeated multiplication.
+
 #include "aster/storage/compaction.h"
 
 #include <algorithm>
@@ -7,12 +9,13 @@
 namespace aster {
 
 int SizeTieredBucket(size_t size, size_t bucket_ratio) {
-  if (bucket_ratio < 2) bucket_ratio = 2;
+  if (bucket_ratio < 2) bucket_ratio = 2;  // 1 would never end the loop
   if (size <= 1) return 0;
   int bucket = 0;
   // upper is the exclusive end of the current bucket: [prev, upper).
   size_t upper = bucket_ratio;
   while (size >= upper && bucket < 62) {
+    // The next bound does not fit into size_t: this is the last tier.
     if (upper > std::numeric_limits<size_t>::max() / bucket_ratio) {
       ++bucket;
       break;

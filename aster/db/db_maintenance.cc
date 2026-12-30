@@ -1,4 +1,10 @@
-// Background work of aster::Db: flush, compaction, HNSW builds.
+// Background work of aster::Db: flush, compaction, index builds, and the
+// threads that do them.
+//
+// All three make something new from immutable data without holding up readers
+// or writers, and then swap it into the view. On disk the order is: write the
+// files, change the view, publish the manifest, delete what it no longer
+// names. See docs/indexing.md §4.3 and §6, and tla/AsterLsmIndex.tla.
 
 #include <algorithm>
 #include <chrono>
@@ -68,12 +74,16 @@ Status Db::Impl::FlushFrozen() {
     NoteFreedMemory(freed);
     const std::shared_ptr<const View> view = CurrentView();
     if (view->frozen.empty()) {
+      // The last segments may be in the view but not in the manifest,
+      // because writing it failed.
       return manifest_stale_.load() ? PublishManifest() : Status::Ok();
     }
     const Status st = FlushStage(view->frozen.front());
     freed = view->frozen.front()->rows.approximate_bytes();
     {
       std::lock_guard lock(write_mu_);
+      // Writers that wait for room fail with this error instead of
+      // waiting on.
       flush_error_ = st;
     }
     room_cv_.notify_all();
@@ -85,6 +95,8 @@ Status Db::Impl::FlushStage(const std::shared_ptr<Stage>& stage) {
   const ConcurrentMemtable& memtable = stage->rows;
   const std::vector<uint32_t> entries = memtable.SortedEntries();
 
+  // A segment file needs vectors of one size. In memory they may differ, and
+  // then stay on their rows.
   std::optional<uint32_t> seen;
   bool uniform = true;
   for (uint32_t entry : entries) {
@@ -101,6 +113,8 @@ Status Db::Impl::FlushStage(const std::shared_ptr<Stage>& stage) {
   const Timestamp now = Now();
   for (uint32_t entry : entries) {
     const Row& row = memtable.row(entry);
+    // Expired: what remains is a tombstone, which still hides older
+    // versions.
     if (!row.tombstone && row.dead(now)) {
       builder.Add(row.id, StampOf(row), true, {});
       columns.Add({}, {}, 0);
@@ -194,6 +208,8 @@ Result<std::shared_ptr<const Segment>> Db::Impl::MakeSegment(
     // Nothing but tombstones and rows without a vector.
     return Segment::Build(id, options_.metric, std::move(rows));
   }
+  // In memory: pack the vectors of live rows one after the other. slots[row]
+  // is where that of a row went.
   std::vector<uint32_t> slots(rows->size(), RowTable::kNoSlot);
   std::vector<uint8_t> payload;
   payload.reserve(layout.stride() * rows->live_size());
@@ -225,6 +241,8 @@ void Db::Impl::HideReplaced(LiveSegment& older, LiveSegment& newer) {
   const LiveSegment& probe = probe_newer ? newer : older;
   const LiveSegment& target = probe_newer ? older : newer;
   const RowTable& rows = probe.segment->rows();
+  // Collected first and hidden at the end: the masks must not change while
+  // they are asked.
   std::vector<uint32_t> lost_older, lost_newer;
   for (uint32_t i = 0; i < rows.size(); ++i) {
     if (hidden(probe, i)) continue;
@@ -267,6 +285,8 @@ void Db::Impl::FlushLoop() {
   std::unique_lock lock(background_mu_);
   for (;;) {
     const auto wake = [&] { return stopping_ || flush_requested_; };
+    // Without a time limit, and with too few rows for an idle flush, there
+    // is nothing to wake up for but a request.
     const bool watch = idle_flush_pending();
     if (watch || max_age.count() > 0) {
       const auto nap = !watch                 ? max_age
@@ -289,6 +309,8 @@ void Db::Impl::FlushLoop() {
     bool flushed = false;
     {
       std::lock_guard flush_lock(flush_mu_);
+      // Again until nothing is due: writes may have filled the next
+      // memtable meanwhile.
       for (Status st = Status::Ok(); st.ok();) {
         if (!stopping) {
           std::lock_guard write_lock(write_mu_);
@@ -329,7 +351,8 @@ Status Db::Impl::Compact() {
   const auto lock = LockCompaction();
   const std::shared_ptr<const View> view = CurrentView();
   const std::vector<LiveSegment>& segments = view->segments;
-  // A single segment is only worth rewriting to purge tombstones.
+  // A single segment is only worth rewriting to purge tombstones and expired
+  // rows.
   if (segments.empty() || (segments.size() == 1 &&
                            segments[0].segment->live_row_count() ==
                                segments[0].segment->row_count() &&
@@ -431,6 +454,8 @@ std::vector<size_t> Db::Impl::PickIdleMerge(const View& view) const {
     if (bytes <= max_segment_bytes() / 2) by_size.emplace_back(bytes, i);
   }
   std::sort(by_size.begin(), by_size.end());
+  // From the smallest up, find the last segment that is not much larger than
+  // all smaller ones together, and take it with those.
   const uint64_t ratio = std::max<size_t>(options_.compaction_bucket_ratio, 2);
   uint64_t smaller = 0;
   size_t count = 0;
@@ -493,7 +518,8 @@ bool Db::Impl::MergeWhenIdle(uint64_t* seen) {
   }
   const Status st = CompactInputs(*view, inputs, cancel_idle_merge_,
                                   /*extend_graph=*/true);
-  // After a real failure, such as a full disk, wait for the next flush.
+  // Cancelled merges are tried again. After a real failure, such as a full
+  // disk, wait for the next flush.
   return !st.ok() && cancel_idle_merge_;
 }
 
@@ -504,6 +530,8 @@ Status Db::Impl::CompactInputs(const View& view,
   SegmentMerge::Inputs segments;
   std::vector<const RowMask*> hidden;
   std::vector<std::string> input_files;
+  // Keep the index thread from building graphs for the inputs, until
+  // `release` goes out of scope.
   {
     std::lock_guard lock(background_mu_);
     for (size_t i : inputs)
@@ -560,6 +588,8 @@ Status Db::Impl::CompactInputs(const View& view,
       },
       Now());
 
+  // Makes one output segment, with its indexes, from a range of the merged
+  // rows.
   const VectorLayout layout = schema_.LayoutFor(merge.dimension());
   std::vector<LiveSegment> outputs;
   const auto add_output = [&](SegmentMerge::Range range) -> Status {
@@ -603,6 +633,7 @@ Status Db::Impl::CompactInputs(const View& view,
     return Status::Ok();
   };
 
+  // Usually a single range; more when the output would be too large.
   std::vector<SegmentMerge::Range> ranges;
   if (merge.uniform_dimension()) {
     ranges = merge.Split(max_segment_bytes(), layout.stride());
@@ -613,6 +644,8 @@ Status Db::Impl::CompactInputs(const View& view,
     const Status st = cancel ? Status::Unavailable("compaction cancelled")
                              : add_output(range);
     if (!st.ok()) {
+      // Nothing has been published: remove the outputs and leave the
+      // inputs.
       if (durable()) {
         for (const LiveSegment& output : outputs) {
           std::remove(PathTo(SegmentName(output.segment->id())).c_str());
@@ -632,6 +665,8 @@ Status Db::Impl::CompactInputs(const View& view,
     std::vector<LiveSegment> next;
     size_t input = 0;
     for (size_t i = 0; i < current.size(); ++i) {
+      // The outputs take the place of the first input. `inputs` is
+      // ascending.
       if (input < inputs.size() && inputs[input] == i) {
         if (input++ == 0) {
           next.insert(next.end(), outputs.begin(), outputs.end());
@@ -659,6 +694,8 @@ Status Db::Impl::CompactInputs(const View& view,
 
 void Db::Impl::CompactLater() {
   RequestCompaction();
+  // Far behind: four times as many segments as trigger a merge, and at least
+  // 16.
   const size_t trigger = std::max(options_.compaction_tier_threshold,
                                   options_.max_segments_before_compact);
   if (trigger == 0 || segment_count() < 4 * std::max<size_t>(trigger, 4)) {
@@ -680,6 +717,9 @@ void Db::Impl::CompactionLoop() {
   std::unique_lock lock(background_mu_);
   for (;;) {
     const auto wake = [&] { return stopping_ || compaction_requested_; };
+    // Always wait for a request; with something to merge when idle also
+    // until `idle` has passed, else with rows that expire until the next
+    // check. `requested` is false only when `idle` has passed.
     bool requested = true;
     if (watch) {
       requested = compaction_cv_.wait_for(lock, idle, wake);
@@ -853,6 +893,8 @@ Status Db::Impl::InstallIndexes(const Segment& segment,
       st = index.status();
     }
   }
+  // All fields or none: a READY segment has every index, and one name in the
+  // manifest stands for all their files.
   if (st.ok()) {
     segment.CompleteIndexBuild(std::move(indexes));
   } else {
@@ -863,6 +905,8 @@ Status Db::Impl::InstallIndexes(const Segment& segment,
     }
     segment.AbortIndexBuild();
   }
+  // Sent without background_mu_, so a waiter can miss it;
+  // BuildPendingIndexes() waits with a time limit.
   index_done_cv_.notify_all();
   return st;
 }
@@ -886,6 +930,7 @@ Status Db::Impl::BuildIndex(const std::shared_ptr<const Segment>& segment) {
       if (identity) FreeStorage(node_slots);
       return builder.Build(*packed, std::move(ordinals), node_slots);
     }
+    // Vectors of several sizes are not packed: copy them from the rows.
     std::vector<std::vector<float>> vectors;
     for (uint32_t row = 0; row < segment->row_count(); ++row) {
       const VectorView v = segment->rows().vector(row);
@@ -943,6 +988,8 @@ void Db::Impl::IndexLoop() {
   }
 }
 
+// Builds what is PENDING, waits for what others are building, and starts over
+// until neither is left. The list of segments may change in between.
 Status Db::Impl::BuildPendingIndexes() {
   constexpr int kMaxAttempts = 3;
   std::unordered_map<uint64_t, int> attempts;
@@ -1000,6 +1047,8 @@ void Db::Impl::StartOnce(std::thread& thread, void (Impl::*loop)()) {
 }
 
 void Db::Impl::StartThreads() {
+  // The flush thread always runs; the others start when there is work for
+  // them.
   flush_thread_ = std::thread([this] { FlushLoop(); });
   if (segment_count() > 0) {
     RequestIndexBuild();
@@ -1012,6 +1061,8 @@ void Db::Impl::StartThreads() {
 }
 
 Db::Impl::~Impl() {
+  // Long work looks at these flags; what sleeps is woken up by the signals
+  // below. The thread that syncs the log ends last.
   cancel_builds_.store(true);
   cancel_idle_merge_.store(true);
   {

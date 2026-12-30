@@ -1,3 +1,6 @@
+// Every ParallelFor() puts a Job into the queue of its pool. The caller and the
+// helpers that join take chunks from a shared counter until none are left.
+
 #include "aster/core/thread_pool.h"
 
 #include "aster/core/resources.h"
@@ -59,8 +62,10 @@ struct Job {
   void* ctx = nullptr;
   size_t n = 0;
   size_t grain = 1;
+  // Begin of the next chunk nobody has taken. Goes past n at the end.
   std::atomic<size_t> next{0};
   // Guarded by the pool mutex.
+  // How many more helpers may join, and how many are inside.
   unsigned open_slots = 0;
   unsigned running = 0;
   std::exception_ptr error;
@@ -84,6 +89,8 @@ struct ThreadPool::Impl {
   bool stop = false;
   std::vector<std::thread> threads;
 
+  // Keeps the first error, and moves `next` to the end so that nobody starts
+  // another chunk. Under `mu`.
   void Leave(Job& job, std::exception_ptr error) {
     if (error) {
       if (!job.error) job.error = error;
@@ -108,6 +115,8 @@ struct ThreadPool::Impl {
       }
       lock.lock();
       Leave(job, error);
+      // Under the mutex: the caller cannot return and destroy the job before
+      // this thread has let go of it.
       if (--job.running == 0) job.done.notify_one();
     }
   }
@@ -194,6 +203,7 @@ void ThreadPool::Run(size_t n, size_t grain, unsigned max_helpers, ChunkFn fn,
                      void* ctx) {
   if (n == 0) return;
   const size_t chunks = (n - 1) / grain + 1;
+  // The caller takes a chunk itself, so one helper fewer than chunks.
   const unsigned want = static_cast<unsigned>(
       std::min<size_t>({chunks - 1, max_helpers, impl_->threads.size()}));
   if (want == 0) {

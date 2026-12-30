@@ -1,3 +1,6 @@
+// ComputeLayout() walks over the file once to find where each list begins,
+// since lists have different lengths and the file has no table of them.
+
 #include "aster/index/hnsw_pin.h"
 
 #if ASTER_ENABLE_HNSW

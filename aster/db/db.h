@@ -23,7 +23,8 @@
 // Get and Search work on an immutable snapshot: they run in parallel and never
 // wait for writes, Flush, Compact or index builds. A search sees every write
 // acknowledged before it began. Writes are applied one group at a time; they
-// wait for flushing only when two full memtables are already queued for it.
+// wait for flushing only when two full memtables are already queued for it, or
+// when a memory budget is used up.
 // Open() / construction must complete on one thread before other threads call
 // methods. Destroying a Db while other threads still use it is undefined.
 // Distinct Db instances do not share locks (do not open the same data_dir from
@@ -142,14 +143,14 @@ class Db {
     // Hard cap on write-path memory: the memtable plus those being flushed.
     // 0 = unlimited. A write that would exceed it first waits for a flush to
     // reclaim memory; one that can never fit returns ResourceExhausted.
-    // Also mirrored in resource_limits.memory_budget_bytes when set via
-    // SetResourceLimits / CollectionConfig.
+    // Used only when resource_limits.memory_budget_bytes is 0.
     size_t memory_budget_bytes = 0;
-    // Per-collection quotas + isolation (docs/design.md / Db::Options).
-    // Safe online via SetResourceLimits(). 0 numeric fields = unlimited.
+    // Per-collection quotas + isolation, see resource_limits.h. Can be
+    // changed online with SetResourceLimits(). 0 numeric fields =
+    // unlimited.
     ResourceLimits resource_limits{};
-    // HOT / WARM / COLD cache layout (docs/design.md). Safe to change
-    // online via SetStorageMode(). Default HOT keeps the historical local path.
+    // HOT / WARM / COLD cache layout, see storage_mode.h. Can be changed
+    // online with SetStorageMode(). HOT uses local files only.
     StorageMode storage_mode = StorageMode::kHot;
     // Optional S3-compatible object store used by WARM/COLD mirroring and
     // HNSW upper-layer pins. Required when storage_mode != HOT.
@@ -228,6 +229,8 @@ class Db {
     bool found = false;
     bool tombstone = false;
   };
+  // One state per id, in the order of `ids`. Rows that have expired count as
+  // tombstones.
   std::vector<RowState> States(std::span<const RowId> ids) const;
   // Calls `visit` once for the newest version of every row, tombstones
   // included, in no particular order.
@@ -288,15 +291,16 @@ class Db {
 
   // Current storage cache mode (HOT / WARM / COLD).
   StorageMode storage_mode() const;
-  // Online mode switch (docs/design.md: cache mode is safe online).
-  // WARM/COLD require Options::object_store. Switching into WARM/COLD mirrors
-  // live segment/index objects and (re)pins HNSW upper layers.
+  // Switches the mode while the Db is in use. WARM/COLD require
+  // Options::object_store. Switching into WARM/COLD mirrors live
+  // segment/index objects and (re)pins HNSW upper layers; if that fails, the
+  // error is returned but the new mode is in effect.
   Status SetStorageMode(StorageMode mode);
 
   // Current per-collection resource limits + isolation.
   ResourceLimits resource_limits() const;
-  // Online quota / isolation update (docs/design.md: limits are safe
-  // online). Also syncs Options::memory_budget_bytes from the limits struct.
+  // Replaces all limits while the Db is in use, the memory budget included.
+  // Rows that are stored already stay, even above a new quota.
   Status SetResourceLimits(ResourceLimits limits);
 
   // How hard searches of a field try when the request does not say: ef_search

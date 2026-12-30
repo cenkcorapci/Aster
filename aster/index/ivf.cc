@@ -1,3 +1,7 @@
+// Build: k-means on a sample, then every vector goes to its nearest centroid.
+// In memory the index is the body of its file (docs/ivf-format.md), so that a
+// mapped file and a fresh build are read the same way.
+
 #include "aster/index/ivf.h"
 
 #if ASTER_ENABLE_HNSW
@@ -25,9 +29,9 @@ constexpr uint32_t kFormatVersion = 1;
 constexpr size_t kHeaderWords = 16;
 constexpr uint32_t kNoSlot = 0xFFFFFFFFu;
 
-constexpr int kRounds = 10;
-constexpr size_t kSamplePerList = 64;
-constexpr size_t kMaxSampleBytes = size_t{32} << 20;
+constexpr int kRounds = 10;                           // of k-means
+constexpr size_t kSamplePerList = 64;                 // vectors to train on
+constexpr size_t kMaxSampleBytes = size_t{32} << 20;  // of them, as floats
 
 // What centroids are compared by. Rows are grouped with plain k-means, whose
 // centroids are means; cosine and Jaccard ignore a vector's length, so theirs
@@ -51,7 +55,8 @@ void ScaleToUnit(std::span<float> v) {
   }
 }
 
-// Position of the row in `centroids` nearest to v.
+// Position of the row in `centroids` nearest to v. `sign` is -1 for kernels
+// that return a distance.
 uint32_t Nearest(FloatKernel kernel, float sign, const float* centroids,
                  uint32_t count, std::span<const float> v) {
   uint32_t best = 0;
@@ -126,7 +131,8 @@ Result<IvfLists> IvfLists::Build(Metric metric, const IvfParams& params,
     if (unit) ScaleToUnit(out);
   };
 
-  // Train on a random sample.
+  // Train on a random sample. The limit in bytes gives way where it would leave
+  // fewer than four vectors per list.
   std::mt19937_64 rng(seed);
   size_t sample_size = std::min(n, size_t{lists} * kSamplePerList);
   sample_size = std::min(
@@ -157,6 +163,8 @@ Result<IvfLists> IvfLists::Build(Metric metric, const IvfParams& params,
     for (size_t i = begin; i < end; ++i) load(picks[i], sample_at(i));
   });
 
+  // The sample is in random order, so its first vectors are random centroids to
+  // begin with.
   const size_t centroid_words = size_t{lists} * dim;
   std::vector<float> centroids(centroid_words, 0.0f);
   std::copy_n(sample.begin(), std::min(centroid_words, sample.size()),
@@ -215,6 +223,8 @@ Result<IvfLists> IvfLists::Build(Metric metric, const IvfParams& params,
   if (centroid_words > 0) {
     std::memcpy(body->data(), centroids.data(), centroid_words * 4);
   }
+  // Counting sort by list. starts[c + 1] first counts the rows of list c, then
+  // the sum turns the counts into positions. Rows stay ascending in each list.
   uint32_t* starts = body->data() + centroid_words;
   for (uint32_t list : list_of) ++starts[list + 1];
   for (uint32_t c = 0; c < lists; ++c) starts[c + 1] += starts[c];
@@ -356,6 +366,7 @@ class IvfIndex final : public VectorIndex {
       // More than asked for only while hits are missing.
       const uint32_t until =
           read == 0 ? probes : std::min(count, std::max(read * 2, read + 1));
+      // Only as many centroids are put in order as are read next.
       std::partial_sort(order.begin() + read, order.begin() + until,
                         order.end(), better);
       prepared.Visit([&](const auto& scorer) {
@@ -389,6 +400,7 @@ class IvfIndex final : public VectorIndex {
   }
 
  private:
+  // Scores one list. `found` counts the rows that are not hidden.
   template <typename Scorer>
   void Scan(const Scorer& scorer, std::span<const uint32_t> members,
             const RowMask* hidden, TopKHeap& heap, size_t* found) const {

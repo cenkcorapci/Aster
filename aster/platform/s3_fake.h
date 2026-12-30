@@ -14,7 +14,8 @@ namespace aster {
 
 // Minimal in-process S3-compatible HTTP server for unit/integration tests.
 // Supports path-style PutObject / GetObject (incl. Range) / HeadObject /
-// DeleteObject / ListObjectsV2 and a subset of multipart upload.
+// DeleteObject / ListObjectsV2 and a subset of multipart upload. Objects are
+// kept in memory, credentials are not checked, and lists are never truncated.
 class FakeS3Server {
  public:
   struct Options {
@@ -30,6 +31,8 @@ class FakeS3Server {
   FakeS3Server(const FakeS3Server&) = delete;
   FakeS3Server& operator=(const FakeS3Server&) = delete;
 
+  // Start() returns when the port is bound; port() and endpoint() are valid
+  // from then on. Stop() waits for the request in progress.
   Status Start();
   void Stop();
 

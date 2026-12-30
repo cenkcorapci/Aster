@@ -1,3 +1,5 @@
+// mmap and madvise. Advice is only a hint, so its errors are ignored.
+
 #include "aster/platform/mapped_file.h"
 
 #include <cerrno>
@@ -28,6 +30,7 @@ void AdviseRange(void* base, size_t mapped_len, int advice) {
 #endif
 }
 
+// madvise() wants the start of a page, so the range is extended to the front.
 std::pair<void*, size_t> PageAligned(const uint8_t* data, size_t file_size,
                                      size_t offset, size_t len) {
   if (data == nullptr || len == 0 || offset > file_size) {

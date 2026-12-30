@@ -9,6 +9,9 @@ namespace aster {
 // Aster avoids exceptions in hot paths (see docs/code-structure.md).
 // All fallible operations return Status or Result<T>.
 
+// Why an operation failed. kCorruption: stored bytes do not pass a check.
+// kUnavailable: the operation cannot be done at the moment, for example because
+// too few nodes of a cluster answer. kCancelled: the caller asked to stop.
 enum class StatusCode {
   kOk = 0,
   kNotFound,
@@ -62,6 +65,8 @@ class Status {
   std::string message_;
 };
 
+// A value, or the reason why there is none. Look at ok() first: value() of a
+// failed result throws std::bad_variant_access.
 template <typename T>
 class Result {
  public:

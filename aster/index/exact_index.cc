@@ -1,3 +1,7 @@
+// The exact indexes of vector_index.h: scans over float rows or packed codes. A
+// large scan of codes is split into chunks for several threads. The result does
+// not depend on that, as TopKHeap orders hits totally.
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -25,6 +29,7 @@
 namespace aster {
 namespace {
 
+// In live_slots: the row has no vector.
 constexpr uint32_t kNoSlot = 0xFFFFFFFFu;
 
 float QueryNorm(Metric metric, VectorView query) {
@@ -53,6 +58,9 @@ void ScanRange(const PackedQuery& query, SlotOf slot_of, Skip skip,
       if (heap.full()) cut = std::max(cut, heap.threshold());
     };
     if constexpr (Scorer::kApproximate) {
+      // `slack` bounds the error of the fast score, so a row is skipped only if
+      // it cannot reach the cut: the scan stays exact. Written so that NaN is
+      // not skipped.
       for (size_t i = begin; i < end; ++i) {
         const uint32_t slot = slot_of(i);
         float slack;
@@ -72,6 +80,8 @@ constexpr size_t kChunkBytes = size_t{1} << 20;
 constexpr unsigned kMaxScanWorkers = 8;
 #endif
 
+// Best top_k of positions [0, n), best first. `stride` is the bytes read per
+// position, by which the scan decides on the number of threads.
 template <typename SlotOf, typename Skip>
 std::vector<TopKHeap::Entry> ScanPacked(const PackedQuery& query, size_t n,
                                         size_t stride, uint32_t top_k,
@@ -84,7 +94,10 @@ std::vector<TopKHeap::Entry> ScanPacked(const PackedQuery& query, size_t n,
         std::min<size_t>(kMaxScanWorkers, bytes / kBytesPerWorker));
     std::mutex mu;
     TopKHeap best(top_k);
+    // The worst score among the best top_k so far. It only rises, so a chunk
+    // that reads an old value scores more rows than needed but misses none.
     std::atomic<float> cut{kNone};
+    // Taken here: helper threads have no ScopedStop of their own.
     const std::atomic<bool>* const stop = ScopedStop::Current();
     ThreadPool::Shared().ParallelFor(
         n, std::max<size_t>(1, kChunkBytes / stride),

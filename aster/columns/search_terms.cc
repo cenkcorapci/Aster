@@ -1,3 +1,5 @@
+// Row::terms is a flat string that is read in place, without a copy.
+
 #include "aster/columns/search_terms.h"
 
 #include <algorithm>
@@ -9,7 +11,7 @@ namespace aster {
 namespace {
 
 // Row::terms, per column: [u8 column][u32 length][u32 n][u64 term x n]
-// [u8 count x n].
+// [u8 count x n]. Columns and terms are ascending.
 constexpr size_t kHeadBytes = 9;
 
 }  // namespace

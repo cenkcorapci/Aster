@@ -1,3 +1,5 @@
+// Everything here is a pure function of its arguments.
+
 #include "aster/server/http_message.h"
 
 #include <cctype>

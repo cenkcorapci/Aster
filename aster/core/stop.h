@@ -6,7 +6,8 @@ namespace aster {
 
 // Lets long scans end early without a parameter in everything above them: the
 // flag that this thread's search looks at. Whoever set it throws the partial
-// result away.
+// result away. The parallel exact scan (aster/index/exact_index.cc) looks at
+// it.
 class ScopedStop {
  public:
   explicit ScopedStop(const std::atomic<bool>* flag) : before_(current_) {

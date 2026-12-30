@@ -13,10 +13,10 @@ namespace aster {
 
 struct HttpRequest {
   std::string method;
-  std::string path;
-  std::string query;
+  std::string path;   // up to the '?', still encoded
+  std::string query;  // behind the '?', still encoded
   std::string body;
-  std::string api_key;
+  std::string api_key;          // X-API-Key, or Authorization: Bearer
   std::string client = {};      // X-Aster-Client
   std::string request_id = {};  // X-Request-Id
 };
@@ -32,13 +32,14 @@ namespace api {
 // {"error": message} with this HTTP status.
 HttpResponse JsonStatus(int code, const std::string& message);
 // The same for a failed operation: this is where codes of the engine become
-// those of HTTP.
+// those of HTTP. 499 is for a search that somebody stopped, 429 for a limit
+// that was reached.
 HttpResponse FromStatus(const Status& status);
 
 // Value of `key` in a query string, still encoded. Empty when missing.
 std::string QueryParam(const std::string& query, const char* key);
-// Decodes %XX escapes (invalid escapes are kept verbatim). '+' is left as-is
-// because this is applied to path segments, not form data.
+// Decodes %XX escapes (invalid escapes are kept verbatim). '+' is left as it
+// is, also in query strings: a space has to be sent as %20.
 std::string PercentDecode(const std::string& in);
 // Decoded segments of a path: "/v1//a%20b" has "v1" and "a b".
 std::vector<std::string> SplitPath(const std::string& path);

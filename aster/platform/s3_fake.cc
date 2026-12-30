@@ -1,3 +1,7 @@
+// One thread serves one connection after the other, with one request each.
+// HandleClient() reads the request, then tries the operations of S3 in turn,
+// the more specific ones first.
+
 #include "aster/platform/s3_fake.h"
 
 #include <arpa/inet.h>

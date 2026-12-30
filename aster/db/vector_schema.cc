@@ -1,3 +1,6 @@
+// Building a schema checks everything about its fields, so that the other
+// methods can rely on them.
+
 #include "aster/db/vector_schema.h"
 
 #include <algorithm>
@@ -11,6 +14,8 @@ namespace {
 // What an SSTable header can hold (kMaxDimension there).
 constexpr uint64_t kMaxJoinedDimension = 16384;
 
+// Bit metrics imply kBits, which no other metric can use. Sets it where the
+// caller left the default.
 Status SetEncoding(VectorField* field) {
   if (IsBitMetric(field->metric)) {
     if (field->encoding != VectorEncoding::kFloat32 &&
@@ -34,6 +39,8 @@ Result<VectorSchema> VectorSchema::Make(VectorField unnamed,
   VectorSchema out;
   out.optional_ = optional;
   out.none_ = optional && named.empty() && unnamed.dimension == 0;
+  // There is still one field, so that code for a single unnamed vector
+  // works. It must not ask for an index or codes.
   if (out.none_) {
     unnamed.index = IndexKind::kFlat;
     unnamed.encoding = VectorEncoding::kFloat32;
@@ -54,6 +61,7 @@ Result<VectorSchema> VectorSchema::Make(VectorField unnamed,
     if (out.named_ && (field.name.empty() || field.dimension == 0)) {
       return Status::InvalidArgument("vector fields need a name and dimension");
     }
+    // IndexOf() finds the first field of a name.
     if (out.IndexOf(field.name) != i) {
       return Status::InvalidArgument("duplicate vector field");
     }
@@ -103,6 +111,8 @@ Status VectorSchema::Join(const NamedVectors& vectors,
   if (vectors.empty() && !optional_) {
     return Status::InvalidArgument("vectors required");
   }
+  // NaN marks a missing vector. No real one contains it, as CheckField()
+  // requires finite values.
   joined->assign(layout_.dimension(), std::numeric_limits<float>::quiet_NaN());
   for (const auto& [name, vector] : vectors) {
     const size_t field = IndexOf(name);
@@ -150,6 +160,7 @@ Status VectorSchema::CheckField(size_t index, VectorView vector) const {
       squares += x * x;
     }
     // Scores are floats too, and must not become infinite or undefined.
+    // 65504 is the largest float16.
     if (!std::isfinite(squares) ||
         (field.encoding == VectorEncoding::kFloat16 && largest > 65504.0f)) {
       return Status::InvalidArgument(prefix + "vector values are too large");

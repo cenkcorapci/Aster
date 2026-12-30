@@ -1,3 +1,7 @@
+// Preparing a query or a segment for the scorers of the header: rounding,
+// tables and norms are computed once here. The scorers that decode a vector are
+// here as well.
+
 #include "aster/vector/packed_scorer.h"
 
 #include <algorithm>
@@ -24,8 +28,8 @@ float InverseNorm(float norm2) {
   return norm2 > 0.0f ? 1.0f / std::sqrt(norm2) : 0.0f;
 }
 
-// Decode() of the unit vector e_i gives the sign the encoder applied to
-// dimension i, so the preconditioner stays private to vector_encoding.cc.
+// A code of all ones with scale 1 decodes to the sign the encoder applied to
+// each dimension, so the preconditioner stays private to vector_encoding.cc.
 std::vector<float> BinarySigns(uint32_t dim) {
   std::vector<uint8_t> codes(BytesPerVector(VectorEncoding::kBinaryRabitq, dim),
                              0xFF);
@@ -88,7 +92,7 @@ PackedQuery::PackedQuery(Metric metric, const CompactVectorStore& store,
       }
       break;
     case VectorEncoding::kInt10:
-      // Half an int8 step in every dimension.
+      // Half an int8 step in every dimension: sqrt(dim) / 2 steps in length.
       beyond_codes_ = 0.5f * std::sqrt(static_cast<float>(dim)) * 1.001f;
       [[fallthrough]];
     case VectorEncoding::kInt8Sq: {
@@ -103,13 +107,18 @@ PackedQuery::PackedQuery(Metric metric, const CompactVectorStore& store,
                          static_cast<double>(query_scale_) * codes_[i];
         error2 += e * e;
       }
+      // Rounded up, as it is used as a bound.
       residual_ = static_cast<float>(std::sqrt(error2) * (1.0 + 1e-6));
-      // Typical embeddings round to within 1% of their length.
+      // Typical embeddings round to within 1% of their length. Beyond 3% the
+      // query is not rounded.
       constexpr double kMaxRelativeError = 0.03;
       round_query_ = error2 <= kMaxRelativeError * kMaxRelativeError * norm2;
       break;
     }
     case VectorEncoding::kBinaryRabitq: {
+      // For 4 dimensions each, the 16 possible sums of ±x. Entry v is entry v
+      // without its lowest set bit, plus twice the x of that bit, whose sign
+      // changes from - to +.
       const std::vector<float> signs = BinarySigns(dim);
       const size_t bytes = store.code_bytes() - 4;
       table_.assign(bytes * 32, 0.0f);
@@ -161,6 +170,8 @@ const float* PackedPairs::HalfPairs::Row(uint32_t a) const {
     uint32_t slot = 0;
     std::vector<float> values;
   };
+  // Valid for the last row of the last owner only, so memory stays small
+  // however many segments a thread builds.
   thread_local Decoded last;
   if (last.owner != owner || last.slot != a) {
     last.values.resize(dim);
@@ -182,6 +193,7 @@ PackedPairs::PackedPairs(Metric metric, const CompactVectorStore& store)
   const size_t count = store.size();
   const VectorEncoding enc = store.encoding();
   if (enc == VectorEncoding::kFloat16 && metric != Metric::kL1) {
+    // Starts at 1: 0 means that rows are not float16 read in place.
     static std::atomic<uint64_t> owners{0};
     half_owner_ = ++owners;
     base_ = store.data();

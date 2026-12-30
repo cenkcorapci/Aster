@@ -1,3 +1,6 @@
+// CBOR first: the encoder, then a recursive decoder that checks every length.
+// JSON after it: a recursive descent parser and a writer.
+
 #include "aster/core/cbor.h"
 
 #include <cctype>
@@ -12,6 +15,8 @@ namespace aster {
 namespace cbor {
 namespace {
 
+// An item begins with a byte that has the major type in its upper 3 bits and
+// the additional information in its lower 5.
 constexpr uint8_t kMajorUnsigned = 0;
 constexpr uint8_t kMajorNegative = 1;
 constexpr uint8_t kMajorBytes = 2;
@@ -37,6 +42,8 @@ void AppendBe(std::string* out, uint64_t v, int nbytes) {
   }
 }
 
+// The argument in the shortest form: below 24 inside the first byte, else in
+// the 1, 2, 4 or 8 bytes behind it, big-endian.
 void EncodeHead(std::string* out, uint8_t major, uint64_t arg) {
   const uint8_t mt = static_cast<uint8_t>(major << 5);
   if (arg < 24) {
@@ -71,6 +78,7 @@ Status EncodeValue(const Value& value, std::string* out) {
       if (v >= 0) {
         EncodeHead(out, kMajorUnsigned, static_cast<uint64_t>(v));
       } else {
+        // CBOR stores a negative number n as -1 - n.
         EncodeHead(out, kMajorNegative, static_cast<uint64_t>(-1 - v));
       }
       return Status::Ok();
@@ -119,6 +127,8 @@ Status EncodeValue(const Value& value, std::string* out) {
   return Status::InvalidArgument("unknown CBOR value type");
 }
 
+// Reads values from `in` at `pos`. A failed read leaves `pos` anywhere, so
+// decoding ends there.
 struct Decoder {
   std::string_view in;
   size_t pos = 0;
@@ -163,6 +173,8 @@ struct Decoder {
     return s;
   }
 
+  // Every level is a recursion. Without a limit, a few kilobytes of input could
+  // use up the stack.
   static constexpr int kMaxDepth = 100;
   Result<Value> DecodeOne() {
     if (depth_ >= kMaxDepth) return Status::InvalidArgument("CBOR too deep");
@@ -184,6 +196,8 @@ float DecodeFloat16(uint16_t half) {
     if (mant == 0) {
       fbits = sign << 31;
     } else {
+      // Subnormal: float32 has room for it as a normal number, so the leading 1
+      // moves to its implicit place.
       uint32_t m = mant;
       uint32_t e = 127 - 15 + 1;
       while ((m & 0x400) == 0) {
@@ -246,6 +260,7 @@ Result<Value> Decoder::DecodeValue() {
     case kMajorArray: {
       auto arg = ReadArg(ai);
       if (!arg.ok()) return arg.status();
+      // Nothing is reserved: the length is a claim of the input.
       Value::Array a;
       for (uint64_t i = 0; i < arg.value(); ++i) {
         auto el = DecodeOne();
@@ -368,6 +383,8 @@ Result<std::string> ParseJsonString(std::string_view s, size_t* i) {
               return Status::InvalidArgument("JSON \\u bad hex");
             }
           }
+          // To UTF-8. Each escape stands for itself: the two halves of a
+          // surrogate pair are not joined.
           if (code <= 0x7f) {
             out.push_back(static_cast<char>(code));
           } else if (code <= 0x7ff) {
@@ -419,6 +436,7 @@ Result<Value> ParseJsonNumber(std::string_view s, size_t* i) {
   const std::string token(s.substr(start, *i - start));
   if (!is_float) {
     char* end = nullptr;
+    // Out of range, strtoll() returns the nearest int64.
     const long long v = std::strtoll(token.c_str(), &end, 10);
     if (end == token.c_str() + token.size()) {
       return Value::Int(static_cast<int64_t>(v));
@@ -589,6 +607,7 @@ void AppendJson(const Value& value, std::string* out) {
       break;
     case Value::Type::kFloat: {
       std::ostringstream oss;
+      // Enough digits to get the same double back.
       oss.precision(std::numeric_limits<double>::max_digits10);
       oss << value.as_float();
       out->append(oss.str());

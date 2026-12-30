@@ -325,6 +325,8 @@ void HttpServer::HandleClient(int fd) {
       }
     }
   };
+  // Each round reads one request, answers it and leaves in `in` what came
+  // after it.
   while (!stop_.load()) {
     if (in.empty() && !WaitForRequest(fd)) return;
 
@@ -333,6 +335,7 @@ void HttpServer::HandleClient(int fd) {
     size_t scanned = 0;
     while ((head_end = in.find("\r\n\r\n", scanned)) == std::string::npos) {
       if (in.size() > kMaxHeaderBytes) return refuse(400, "headers too long");
+      // The blank line may be cut in two by the end of what has arrived.
       scanned = in.size() < 3 ? 0 : in.size() - 3;
       if (!Receive(fd, begin, 0, &in)) return;
     }

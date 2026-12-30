@@ -1,3 +1,7 @@
+// Commit() goes: write, fsync, close, rename, fsync of the directory. The data
+// has to be on disk before the rename is, or a power failure could leave the
+// new name on an incomplete file.
+
 #include "aster/storage/atomic_file.h"
 
 #include <errno.h>

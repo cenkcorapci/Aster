@@ -1,3 +1,6 @@
+// One mutex guards the map. Entries are on the heap, so that a running request
+// can look at its flag without the lock.
+
 #include "aster/server/queries.h"
 
 #include <utility>

@@ -1,5 +1,9 @@
 #pragma once
 
+// Cuts texts and queries into words for full-text search, with the settings
+// described in docs/columns.md, "Full-text search". The words of stored texts
+// and of queries go through the same steps, or they would not match.
+
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -32,7 +36,8 @@ class TextAnalyzer {
   // Distinct terms of a stored text, ascending. *length: how many there are in
   // all, not counting prefixes.
   std::vector<TermCount> Analyze(std::string_view text, uint32_t* length) const;
-  // Distinct terms that a query asks for.
+  // Distinct terms that a query asks for. Without prefixes: a stored word has
+  // its own in the index, so a query for the beginning finds it.
   std::vector<TermCount> AnalyzeQuery(std::string_view text) const;
 
   // "english", "turkish", ... ; false if there is no such list.
@@ -40,7 +45,7 @@ class TextAnalyzer {
   static std::vector<std::string> StopwordLists();
 
  private:
-  // Calls `sink` with every word.
+  // Calls `sink` with every word that is left after all steps.
   template <typename Sink>
   void ForEachWord(std::string_view text, const Sink& sink) const;
 

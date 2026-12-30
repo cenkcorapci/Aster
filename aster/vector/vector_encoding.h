@@ -1,5 +1,9 @@
 #pragma once
 
+// The forms in which vectors are stored: the encodings of a single vector, the
+// layout of a row with one or several vectors, and CompactVectorStore, the
+// packed vectors of a segment.
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -100,7 +104,8 @@ float ScorePackedInt8L2(std::span<const double> query,
 
 // Contiguous packed store for N vectors — RAM or file-backed counterpart of
 // the SSTable vector block. Sealed segments prefer a MappedFile view so the
-// payload is not duplicated into anonymous RSS.
+// payload is not duplicated into anonymous RSS. Does not change once made, so
+// threads may share it.
 class CompactVectorStore {
  public:
   CompactVectorStore() = default;
@@ -112,6 +117,8 @@ class CompactVectorStore {
 
   static Result<CompactVectorStore> Encode(VectorEncoding enc, uint32_t dim,
                                            const float* data, size_t count);
+  // Only the rows that are no tombstones, one after the other. Missing
+  // dimensions become 0.
   static Result<CompactVectorStore> Encode(VectorEncoding enc, uint32_t dim,
                                            const std::vector<Row>& rows);
 
@@ -120,14 +127,14 @@ class CompactVectorStore {
                                                 uint32_t dim, uint64_t count,
                                                 std::vector<uint8_t> payload);
 
-  // Zero-copy view into immutable storage. `keep_alive` must outlive all
-  // uses of this store (typically a MappedFile shared_ptr).
+  // Zero-copy view into immutable storage. The store holds `keep_alive`, the
+  // owner of that memory (typically a MappedFile shared_ptr).
   static Result<CompactVectorStore> FromMappedPayload(
       VectorEncoding enc, uint32_t dim, uint64_t count,
       std::span<const uint8_t> payload, std::shared_ptr<void> keep_alive);
 
-  // The same for rows packed by any layout. Without `keep_alive` the payload is
-  // copied.
+  // The same for rows packed by any layout. kCorruption when the size does not
+  // match, kInvalidArgument for a mapped payload without `keep_alive`.
   static Result<CompactVectorStore> FromPayload(const VectorLayout& layout,
                                                 uint64_t count,
                                                 std::vector<uint8_t> payload);
@@ -164,14 +171,16 @@ class CompactVectorStore {
   // Heap-owned payload only; empty when file-backed.
   const std::vector<uint8_t>& payload() const { return owned_; }
 
+  // A vector as float32; kInvalidArgument when there is no such index.
   Status Decode(size_t index, std::span<float> out) const;
   Result<std::vector<float>> Decode(size_t index) const;
 
   // Expand all vectors to a dense float32 matrix (row-major). Expensive;
-  // used for HNSW build and tests — avoid on the reopen hot path.
+  // used for HNSW builds over float codes that cannot be read in place, and by
+  // tests.
   Result<std::vector<float>> DecodeAll() const;
 
-  // Span covering codes for vector `index`.
+  // Span covering codes for vector `index`; empty when there is none.
   std::span<const uint8_t> PackedAt(size_t index) const;
 
   // Full payload view (owned or mapped).
@@ -208,7 +217,8 @@ class CompactVectorStore {
   std::shared_ptr<NormCache> norms_ = std::make_shared<NormCache>();
 };
 
-// IEEE-754 binary16 helpers (public for tests).
+// IEEE-754 binary16 helpers, also for the weights of sparse vectors. Rounds to
+// the nearest value, ties away from zero; what is too large becomes infinite.
 uint16_t Float32ToFloat16Bits(float value);
 float Float16BitsToFloat32(uint16_t bits);
 

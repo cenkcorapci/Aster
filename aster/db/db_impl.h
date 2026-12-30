@@ -14,8 +14,11 @@
 //               the files it made redundant                    (manifest_mu_)
 //
 // Locks are taken in this order: compaction_mu_, flush_mu_, install_mu_,
-// manifest_mu_, write_mu_, wal_sync_mu_, background_mu_, view_mu_. The others
-// are only ever held on their own.
+// manifest_mu_, write_mu_, wal_sync_mu_, background_mu_, view_mu_. No lock is
+// taken while one of the others is held, except for the one inside
+// MergeWhenIdle(), which comes before all of these. The work is split over
+// four files: db_write.cc, db_read.cc, db_maintenance.cc and db_files.cc. For
+// the reasoning see docs/consistency.md, "How it works: one server".
 
 #include <array>
 #include <atomic>
@@ -50,7 +53,8 @@ class Db::Impl {
   Status Recover();
   void StartThreads();
 
-  // `limited`: subject to the resource limits.
+  // Logs and applies the rows, which are moved from. `limited`: subject to
+  // the resource limits.
   Status Write(std::span<Row> rows, bool limited = true);
   Row GetRaw(const RowId& id) const;
   std::vector<RowState> States(std::span<const RowId> ids) const;
@@ -90,7 +94,9 @@ class Db::Impl {
   }
 
  private:
-  // A memtable and the rotated WAL files that can rebuild it.
+  // A memtable and the rotated WAL files that can rebuild it. wal_files is
+  // guarded by write_mu_ until the memtable is frozen, and constant from
+  // then on.
   struct Stage {
     explicit Stage(const VectorSchema& schema)
         : rows(schema.named() ? ConcurrentMemtable(schema.LayoutFor(0).parts(),
@@ -110,6 +116,9 @@ class Db::Impl {
     size_t live_rows = 0;                   // visible, not a tombstone
   };
 
+  // Everything that a read needs. Immutable but for the active memtable,
+  // which grows; a reader limits itself to a snapshot of it. Whoever holds a
+  // View keeps its memtables and segments alive.
   struct View {
     std::shared_ptr<Stage> active;
     std::vector<std::shared_ptr<Stage>> frozen;  // oldest first
@@ -130,19 +139,28 @@ class Db::Impl {
   void CommitGrouped(PendingWrite& write);
   // One row under a memory budget or quota.
   Status WriteWithLimits(PendingWrite& write);
+  // Whether max_vectors and storage_quota_bytes admit the row. *live_change
+  // becomes what it adds to the number of live rows: -1, 0 or 1.
+  // CheckCountLocked() compares with live_rows_ as it is; CheckQuotaLocked()
+  // counts the rows when needed.
   Status CheckQuotaLocked(const Row& row, int* live_change);
   Status CheckCountLocked(const Row& row, int* live_change) const;
+  // Writes the group to the log; all of it or, on failure, none.
   Status AppendLocked(std::span<PendingWrite* const> group);
   void ApplyLocked(PendingWrite& write);
   // Returns once the active memtable may grow; releases the lock to wait.
   Status WaitForRoomLocked(std::unique_lock<std::mutex>& write_lock);
   // Freezes the active memtable unless it is empty.
   Status RotateLocked();
+  // Renames the log to WAL.<n>, hands it to the active memtable and starts
+  // an empty one. On failure the old log stays in use.
   Status RotateWalLocked();
   // Freezes the active memtable when it reached its size limit.
   void RotateIfFullLocked();
   size_t memtable_limit() const;
+  // Goes through all memtables, and through segments whose rows expire.
   size_t CountLiveRowsLocked();
+  // Thread for SyncPolicy::kEveryMs.
   void SyncLoop();
 
   // --- Reading (db_read.cc) ---
@@ -168,11 +186,14 @@ class Db::Impl {
     std::vector<Memtable> memtables;  // oldest first
     Timestamp now = 0;
   };
+  // Takes the current state. Everything acknowledged before is in it.
   Reading Read() const;
   // Rows that have expired are located as tombstones.
   static Located FindInSegments(const View& view, std::string_view id,
                                 uint64_t hash, Timestamp now);
   static Located FindNewest(const Reading& reading, std::string_view id);
+  // Counts a search towards max_qps; ResourceExhausted when it is one too
+  // many.
   Status AdmitSearch() const;
   // What to search a searchable column for.
   struct Match {
@@ -206,6 +227,8 @@ class Db::Impl {
   // Fills SearchHit::fields.
   Status AddColumns(const Reading& reading, const SearchRequest& request,
                     std::vector<SearchHit>* hits) const;
+  // Per segment of the view, whether segment_prune_epsilon lets a search
+  // skip it.
   std::vector<bool> FarSegments(const View& view, VectorView query) const;
 
   // --- Flush, compaction, index builds (db_maintenance.cc) ---
@@ -213,6 +236,8 @@ class Db::Impl {
   // segment, oldest first; RotateAndFlush freezes the active one before.
   Status FlushFrozen();
   Status RotateAndFlush();
+  // Writes one memtable, which must be the oldest frozen one, and replaces
+  // it by its segment in the view.
   Status FlushStage(const std::shared_ptr<Stage>& stage);
   // The next three need compaction_mu_.
   // Merges segments until neither compaction trigger applies.
@@ -300,9 +325,16 @@ class Db::Impl {
   // `paths` are redundant given the current view; the next manifest that gets
   // written deletes them.
   void DeleteAfterPublish(const std::vector<std::string>& paths);
+  // Writes the list of current segments, then deletes files made redundant.
+  // After a failure the old manifest and all its files remain, and
+  // manifest_stale_ is set.
   Status PublishManifest();
+  // Copies a file to the object store, if the mode asks for that.
   Status MirrorObject(const std::string& name) const;
+  // Copies a graph file there and pins its upper layers in local memory, if
+  // the mode asks for that.
   Status PinHnswUpperLayers(const std::string& name) const;
+  // Both of the above for all files of the current segments.
   Status ApplyObjectStorePolicy() const;
 
   bool durable() const { return !options_.data_dir.empty(); }
@@ -316,6 +348,7 @@ class Db::Impl {
   std::vector<std::string> IndexNames(uint64_t id) const;
   std::string WalPath() const { return PathTo("WAL"); }
 
+  // See setup().
   Status setup_;
   VectorSchema schema_;
   ColumnSchema columns_;
@@ -332,6 +365,8 @@ class Db::Impl {
   std::atomic<int> compaction_waiters_{0};
   std::atomic<bool> cancel_idle_merge_{false};
   std::mutex flush_mu_;
+  // Held to replace View::segments, which a flush and a compaction may want
+  // to do at the same time.
   std::mutex install_mu_;
   std::atomic<uint64_t> next_segment_id_{1};
 
@@ -339,9 +374,10 @@ class Db::Impl {
   uint64_t manifest_generation_ = 0;
   std::atomic<bool> manifest_stale_{false};  // the last write of it failed
   std::mutex obsolete_mu_;
+  // Paths that the next manifest makes redundant. Guarded by obsolete_mu_.
   std::vector<std::string> obsolete_files_;
 
-  // Writers.
+  // Writers. Guarded by write_mu_, but for the atomics and as noted.
   mutable std::mutex write_mu_;
   std::condition_variable room_cv_;  // a frozen memtable was flushed
   std::atomic<uint64_t> writes_{0};  // applied so far
@@ -377,10 +413,13 @@ class Db::Impl {
   std::atomic<uint32_t> adopted_dimension_{0};
   // False if a stored vector cannot have this size.
   bool AdoptDimension(size_t size);
+  // Copy of limits_.max_qps, so that searches do not take write_mu_.
   std::atomic<uint32_t> max_qps_{0};
+  // Searches under way, which share the cores.
   mutable std::atomic<unsigned> active_searches_{0};
 
-  // Background threads.
+  // Background threads. The flags and compacting_ are guarded by
+  // background_mu_.
   std::mutex background_mu_;
   std::condition_variable flush_cv_;
   std::condition_variable compaction_cv_;

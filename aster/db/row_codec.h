@@ -1,5 +1,9 @@
 #pragma once
 
+// How a row is written to the write-ahead log. db_write.cc encodes, recovery
+// in db_files.cc decodes, and the nodes of a cluster send each other rows in
+// the same form.
+
 #include <string>
 #include <string_view>
 
@@ -19,7 +23,9 @@ namespace aster {
 // log of this release nor as a node of the same cluster.
 void EncodeRow(const Row& row, std::string* out);
 
-// kCorruption when the payload is not exactly one well-formed row prefix.
+// Reads the row that `payload` begins with; bytes behind it are ignored.
+// kCorruption when the payload ends too early. Checks the framing only, not
+// whether the row suits a collection.
 Result<Row> DecodeRow(std::string_view payload);
 
 }  // namespace aster

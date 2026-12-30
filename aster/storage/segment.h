@@ -1,5 +1,11 @@
 #pragma once
 
+// The immutable segment, which joins a table of rows with its vectors and their
+// index, and the merge of several into one. aster/db makes segments, searches
+// them and keeps the list of those that count. Life cycle and search:
+// docs/indexing.md section 4; the file behind a segment:
+// docs/sstable-format.md.
+
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -23,20 +29,22 @@ namespace aster {
 
 // Per-segment HNSW build lifecycle (tla/AsterLsmIndex.tla SegState,
 // docs/indexing.md §4.3). Rows are searchable via exact scan in every state;
-// search switches to the graph only after READY.
+// search may use the index only after READY.
 enum class SegState : uint8_t {
-  kPending = 0,
-  kBuilding = 1,
-  kReady = 2,
+  kPending = 0,   // no index, nobody works on one
+  kBuilding = 1,  // somebody builds or loads it
+  kReady = 2,     // final; also for segments that need no index
 };
 
 // An immutable segment: the unit of storage, indexing, compaction, and
 // replication repair. Produced by a memtable flush or by compacting other
 // segments; row data is never mutated afterwards (lock-free reads of rows).
 //
-// Searches may run while the HNSW graph is built and installed: whoever moves
-// the state PENDING→BUILDING owns the build, and the graph becomes visible
-// with the final step to READY, which is never left again.
+// Searches may run while the index is built and installed: whoever moves the
+// state PENDING→BUILDING owns the build, and the index becomes visible with the
+// final step to READY, which is never left again. The methods of the build are
+// const because they do not touch the rows. All methods may be called from
+// several threads.
 //
 // Rows are kept encoded in a RowTable and vectors in a CompactVectorStore
 // (docs/vector-encoding.md); both usually view the mapped SSTable, so neither
@@ -123,8 +131,8 @@ class Segment {
     return index_state_.load(std::memory_order_acquire);
   }
 
-  // Installed HNSW or IVF index of a field; null while not READY and when there
-  // is none.
+  // Installed HNSW or IVF index of a field, despite the name; null while not
+  // READY and when there is none.
   const VectorIndex* hnsw_index(size_t field = 0) const {
     // Segments of nothing but tombstones have a single, empty field.
     return index_state() == SegState::kReady && field < fields_.size()
@@ -132,12 +140,11 @@ class Segment {
                : nullptr;
   }
 
-  // True when Search uses the HNSW graph (READY with a installed graph).
+  // True when the first field has an installed index, HNSW or IVF. SearchRows()
+  // may still prefer a scan.
   bool search_uses_hnsw() const { return hnsw_index() != nullptr; }
 
-  // Number of vectors/nodes currently inside the installed HNSW index.
-  // Returns 0 when the segment has no installed HNSW graph (PENDING/BUILDING
-  // or Tiny / HNSW disabled builds).
+  // Number of vectors in the installed index of the first field; 0 without one.
   size_t hnsw_index_size() const {
     const VectorIndex* index = hnsw_index();
     return index != nullptr ? index->size() : 0u;
@@ -146,13 +153,13 @@ class Segment {
   // PENDING → BUILDING. Returns false if not PENDING; true makes the caller
   // the owner of the build, who must end it with Complete or Abort.
   bool TryBeginIndexBuild() const;
-  // BUILDING → READY after installing `hnsw` (may be null on Tiny / empty).
-  // No-op if not BUILDING.
+  // BUILDING → READY after installing `hnsw`, which may be null: the segment is
+  // then scanned for good. No-op if not BUILDING.
   void CompleteIndexBuild(std::unique_ptr<VectorIndex> hnsw) const;
   // The same with one index per field.
   void CompleteIndexBuild(
       std::vector<std::unique_ptr<VectorIndex>> indexes) const;
-  // BUILDING → PENDING (build interrupted / abandoned).
+  // BUILDING → PENDING (build interrupted / abandoned). Another one may follow.
   void AbortIndexBuild() const;
 
   // Rows a search has to skip at a point in time: `hidden`, which may be null,
@@ -164,10 +171,13 @@ class Segment {
   size_t expired_count(Timestamp now) const;
 
   // Mean of live vectors (lazily computed once, thread-safe). Empty when the
-  // segment has no live vectors. Used for SPANN-style query-aware pruning.
+  // segment has no live vectors. Used for SPANN-style query-aware pruning. The
+  // first call decodes every vector. Of no use for rows with named vectors,
+  // where a missing one makes its part NaN.
   const std::vector<float>& Centroid() const;
 
-  // Point lookup by binary search over the sorted id index.
+  // Point lookup by id. Returns tombstones and expired rows as well, and knows
+  // nothing of newer versions in other segments.
   std::optional<Row> Get(const RowId& row_id) const;
 
   // Position in rows() of the row with this id, or kNoRow. `hash` is
@@ -184,10 +194,10 @@ class Segment {
   Status AppendCodes(uint32_t ordinal, const VectorLayout& layout,
                      std::string* out) const;
 
-  // ANN search over non-tombstoned rows of this segment.
-  // When `tags` is non-empty, only ordinals matching the tag bitmap AND are
-  // scored (post-filter / bitmap-driven exact scan — docs/indexing.md §7).
-  // Unfiltered: exact while not READY; HNSW graph after READY (when present).
+  // Best top_k of the rows that are not tombstones, best first; higher scores
+  // are better. With `tags`, only rows that have all of them, found by an exact
+  // scan (docs/indexing.md §7). Without, through the index if there is one,
+  // unless a scan is as fast (docs/indexing.md §4.2).
   std::vector<SearchHit> Search(VectorView query, uint32_t top_k,
                                 uint32_t ef_search,
                                 const std::set<std::string>& tags = {}) const;
@@ -208,7 +218,7 @@ class Segment {
     Metric metric = Metric::kCosine;
     std::shared_ptr<const CompactVectorStore> vectors;
     std::shared_ptr<const std::vector<uint32_t>> slots;
-    std::unique_ptr<VectorIndex> exact;  // always present
+    std::unique_ptr<VectorIndex> exact;  // always present: scans the vectors
     // Written only by the owner of a BUILDING state and read only after
     // observing READY.
     mutable std::unique_ptr<VectorIndex> index;
@@ -233,7 +243,8 @@ class Segment {
 
   mutable std::atomic<SegState> index_state_{SegState::kPending};
 
-  // What HiddenAt() returned last.
+  // What HiddenAt() returned last. Kept because finding the expired rows means
+  // reading the expiry of every row.
   struct Expired {
     std::shared_ptr<const RowMask> hidden;  // the input
     std::shared_ptr<const RowMask> all;
@@ -241,6 +252,8 @@ class Segment {
     Timestamp made = 0;
     Timestamp next = 0;  // when the next row expires
   };
+  // The rows expired at `now` together with *hidden. A null `hidden` asks for
+  // the count only and accepts whatever mask was used last.
   Expired ExpiredAt(Timestamp now,
                     const std::shared_ptr<const RowMask>* hidden) const;
   mutable std::mutex expired_mu_;
@@ -262,6 +275,9 @@ class Segment {
 // `insert_largest_staleness_debt_threshold` of that graph's nodes are gone
 // (docs/indexing.md §6.2). Tiny / no-HNSW builds stay PENDING with exact
 // search only.
+//
+// Null on failure. Holds the whole output in memory; aster::Db uses
+// SegmentMerge (segment_merge.h) directly instead, to write it piece by piece.
 std::shared_ptr<const Segment> CompactSegments(
     uint64_t new_id, Metric metric,
     const std::vector<std::shared_ptr<const Segment>>& inputs,

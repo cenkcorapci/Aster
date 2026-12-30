@@ -1,3 +1,7 @@
+// HnswIndex joins a graph with the packed vectors of a segment. Three
+// numberings meet here: nodes of the graph, slots of the vector store, and
+// ordinals of rows.
+
 #include "aster/index/hnsw_search.h"
 
 #if ASTER_ENABLE_HNSW
@@ -26,6 +30,7 @@ using hnsw_internal::SearchLayers;
 using hnsw_internal::SearchScratch;
 using hnsw_internal::ThreadScratch;
 
+// In live_slots: the row has no vector.
 constexpr uint32_t kNoSlot = 0xFFFFFFFFu;
 
 // Beam width for a query. Never beyond the graph: buffers are sized by it.
@@ -137,6 +142,8 @@ class HnswIndex final : public VectorIndex {
     const uint32_t keep = Spare(prepared, top_k);
     enough = std::max(enough, top_k);
     const size_t collect = std::max(enough, keep);
+    // The walk itself ignores `admit`: leaving out nodes would cut the paths
+    // that lead through them.
     std::vector<ScoredNode> nodes = Walk(prepared, beam, beam);
     size_t accepted = 0;
     for (size_t i = 0; i < nodes.size() && accepted < collect; ++i) {
@@ -177,6 +184,7 @@ class HnswIndex final : public VectorIndex {
     return node_slots_.empty() ? node : node_slots_[node];
   }
 
+  // Best `keep` nodes with fast scores, from a beam of `ef`.
   std::vector<ScoredNode> Walk(const PackedQuery& prepared, uint32_t keep,
                                uint32_t ef) const {
     const uint32_t* slots = node_slots_.empty() ? nullptr : node_slots_.data();
@@ -196,6 +204,8 @@ class HnswIndex final : public VectorIndex {
     if (nodes.size() > top_k) nodes.resize(top_k);
   }
 
+  // Best top_k nodes that are not hidden, among those in a beam of `ef`. May be
+  // fewer when much of the beam is hidden.
   std::vector<ScoredNode> Nearest(const PackedQuery& prepared, uint32_t top_k,
                                   uint32_t ef, const RowMask* hidden) const {
     const uint32_t keep = Spare(prepared, top_k);
@@ -215,7 +225,7 @@ class HnswIndex final : public VectorIndex {
   HnswGraph graph_;
   std::shared_ptr<const RowTable> rows_;
   std::shared_ptr<const CompactVectorStore> vectors_;
-  std::vector<uint32_t> node_slots_;
+  std::vector<uint32_t> node_slots_;  // empty: node i is in slot i
 };
 
 // Copies one float vector per node into a dense store. Null when dimensions

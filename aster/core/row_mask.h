@@ -1,5 +1,8 @@
 #pragma once
 
+// What searches inside one segment work with: rows known by their ordinal,
+// their position in the segment.
+
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -13,7 +16,8 @@ struct RowHit {
 };
 
 // Set of row ordinals a search has to skip: rows of a segment replaced by a
-// newer version stored elsewhere.
+// newer version stored elsewhere, or expired. Some searches take a second set,
+// with the only rows they may return. Not for changes by several threads.
 class RowMask {
  public:
   explicit RowMask(size_t rows) : words_((rows + 63) / 64) {}

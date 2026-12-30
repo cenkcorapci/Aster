@@ -1,3 +1,8 @@
+// Writing: assemble the small blocks in memory, compute where everything goes,
+// then write front to back in one pass, streaming the vectors. Reading: check
+// header, footer and CRCs, then hand out views of the mapped blocks. Section
+// numbers (§) refer to docs/sstable-format.md.
+
 #include "aster/storage/sstable.h"
 
 #include <algorithm>
@@ -33,13 +38,17 @@ constexpr uint16_t kNamedVectorsVersion = 3;
 // Rows have columns or expire: block 6 (§7.7). Vectors may be named or not, and
 // tag blocks may have lists.
 constexpr uint16_t kColumnsVersion = 4;
+// Header value in place of an encoding when each named vector has its own.
 constexpr uint8_t kNamedVectorsEncoding = 255;
 constexpr size_t kHeaderBytes = 128;
 constexpr size_t kDirectoryBytes = 112;                           // 7 * 16
 constexpr size_t kPreludeBytes = kHeaderBytes + kDirectoryBytes;  // 240
 constexpr size_t kFooterBytes = 40;
+// In the order of the directory (§6): bloom filter, sparse index, ids, vectors,
+// metadata, tags, columns. Code below uses these positions, 0 to 6.
 constexpr size_t kNumBlocks = 7;
 constexpr uint32_t kFlagHasTags = 1u << 1;
+// Bounds on what a header may claim, checked before memory is reserved for it.
 constexpr uint64_t kMaxRowsPerSstable = 50'000'000ull;
 constexpr uint32_t kMaxDimension = 16384u;
 
@@ -144,12 +153,9 @@ Result<std::string> DecompressBlockImage(const char* on_disk,
       "compressed block requires ASTER_ENABLE_COMPRESSION");
 #else
   if (codec == CompressionCodec::kLz4) {
-    // Uncompressed image starts with u32 payload_len; total size = 4 + that.
-    // LZ4_decompress_safe needs the exact dest capacity — peek after a
-    // conservative upper bound: on_disk_len * 255 is LZ4's worst expansion,
-    // but we know the image begins with a length prefix once decompressed.
-    // Use LZ4_decompress_safe with a growing buffer seeded from a max of
-    // 16x or at least 64 KiB, capped reasonably.
+    // LZ4 does not store the size of the image, and too small a buffer looks
+    // the same as damaged data. So try 8 times the input, at least 64 KiB, and
+    // double that up to three times.
     size_t cap = std::max(on_disk_len * 8, size_t{65536});
     constexpr size_t kMaxUncompressed = 256ull << 20;  // 256 MiB
     if (cap > kMaxUncompressed) cap = kMaxUncompressed;
@@ -195,6 +201,7 @@ std::string BuildBloomPayload(const BloomFilter& bloom) {
                      bloom.bits().size());
 }
 
+// Every stride-th id with its position, plus the last one (§7.2).
 std::string BuildSparsePayload(const RowTable& rows, uint32_t stride) {
   std::string payload;
   if (rows.size() == 0) return payload;
@@ -370,6 +377,7 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
       AppendU32(vector_pad, static_cast<uint32_t>(part.encoding));
     }
   }
+  // 4 bytes of length and 4 of pad size precede the padding: 4 + 4 + 24 = 32.
   while (vector_pad.size() % 32 != 24) vector_pad.push_back('\0');
   const bool has_vectors = live > 0 && dimension > 0;
   const uint64_t codes_bytes =
@@ -409,6 +417,8 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
 
   uint64_t vector_on_disk =
       has_vectors ? vector_prefix.size() + codes_bytes : 0;
+  // A compressed block is built in memory as a whole, vectors included, since
+  // its size has to be known for the directory.
   if (codec != CompressionCodec::kNone) {
     for (size_t i = 0; i < kNumBlocks; ++i) {
       if (i == 6) continue;  // compressed already, and read in place
@@ -435,6 +445,7 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
     vector_on_disk = blocks[3].size();
   }
 
+  // Lay out the blocks. Only sizes are needed for that, not the vectors.
   BlockDesc descs[kNumBlocks];
   uint64_t cursor = kPreludeBytes;
   for (size_t i = 0; i < kNumBlocks; ++i) {
@@ -454,6 +465,7 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
     return Status::InvalidArgument("rows exceed the sstable size limit");
   }
 
+  // Header and directory (§5, §6).
   std::string prelude;
   AppendU32(prelude, kMagic);
   AppendU16(prelude, version);
@@ -482,6 +494,7 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
     AppendU16(prelude, 0);
   }
 
+  // Blocks with their padding, then the footer with the CRCs (§8, §9).
   auto created = AtomicFile::Create(path);
   if (!created.ok()) return created.status();
   AtomicFile file = std::move(created).value();
@@ -570,6 +583,8 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
   const uint64_t bloom_seed = ReadU64(data, off);
   (void)sparse_stride;
 
+  // The header is not verified yet; none of these values is used for more than
+  // these checks until its CRC below has matched.
   if (dimension > kMaxDimension) {
     return Status::Corruption("sstable dimension too large");
   }
@@ -581,6 +596,7 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
     return Status::Corruption("sstable vector block would overflow");
   }
 
+  // Footer first: it holds the CRCs of everything else.
   const size_t footer_off = data.size() - kFooterBytes;
   size_t foff = footer_off;
   uint32_t block_crc[kNumBlocks];
@@ -755,6 +771,8 @@ Result<std::unique_ptr<SstableReader>> SstableReader::Open(
   std::string_view records = id_payload.value();
   std::string_view metadata = meta_payload.value();
   std::string_view columns = column_payload.value();
+  // Pinned: copy what is still viewed, and let go of the file. The columns are
+  // read at random and only as needed, so otherwise they stay in the file.
   if (policy.vectors == Residency::kPinned && blocks->owned[2].empty() &&
       blocks->owned[4].empty()) {
     blocks->owned[2] = records;

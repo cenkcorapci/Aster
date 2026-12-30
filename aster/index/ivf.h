@@ -1,5 +1,9 @@
 #pragma once
 
+// The IVF index: k-means over the vectors of a segment, its file, and the
+// search. The alternative to an HNSW graph; docs/indexing.md section 1.2
+// compares them.
+
 #include "aster/core/features.h"
 
 #if ASTER_ENABLE_HNSW
@@ -44,11 +48,14 @@ class IvfLists {
   static Result<IvfLists> Load(std::string_view bytes,
                                std::shared_ptr<const void> keep_alive);
 
+  // Hands the file image to `sink` in pieces and stops at its first error.
   Status Write(const std::function<Status(std::string_view)>& sink) const;
 
   uint32_t list_count() const { return lists_; }
   uint32_t dimension() const { return dimension_; }
   uint32_t row_count() const { return static_cast<uint32_t>(rows_.size()); }
+  // Lists to read when the search does not say: as configured, or a tenth of
+  // them and at least 8.
   uint32_t default_probes() const;
   uint64_t segment_id() const { return segment_id_; }
   void set_segment_id(uint64_t id) { segment_id_ = id; }
@@ -63,6 +70,8 @@ class IvfLists {
   size_t HeapBytesUsed() const { return owned_ ? owned_->size() * 4 : 0; }
 
  private:
+  // Sets the three spans to their places in `body` and checks the starts. The
+  // rows are checked by MakeIvfIndex(), which knows how many there are.
   Status Point(std::span<const uint32_t> body);
 
   Metric metric_ = Metric::kL2;

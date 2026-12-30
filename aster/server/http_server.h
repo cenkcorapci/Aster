@@ -40,21 +40,29 @@ class HttpServer {
   HttpServer(const HttpServer&) = delete;
   HttpServer& operator=(const HttpServer&) = delete;
 
+  // Binds and listens. Port 0 takes a free one; port() tells which.
   Status Listen();
   // Accepts connections until Stop(), then lets requests in progress finish
-  // and joins the workers.
+  // and joins the workers. Needs a successful Listen().
   void Serve();
+  // May be called from any thread. Does not wait for requests in progress;
+  // Serve() does.
   void Stop();
 
   uint16_t port() const { return bound_port_; }
 
  private:
+  // Queues a new connection for the workers, and starts one more if too few
+  // are idle.
   void Dispatch(int fd);
+  // A worker thread: serves connections one after the other.
   void Work();
+  // Serves the requests of one connection. The caller closes it.
   void HandleClient(int fd);
   bool WaitForRequest(int fd) const;
   bool Receive(int fd, std::chrono::steady_clock::time_point begin,
                size_t bytes, std::string* in) const;
+  // Whether connections wait and no more workers may be started.
   bool Crowded() const;
 
   Options options_;
@@ -63,6 +71,7 @@ class HttpServer {
   uint16_t bound_port_ = 0;
   std::atomic<bool> stop_{false};
 
+  // Guards everything below.
   mutable std::mutex mu_;
   std::condition_variable work_ready_;
   std::deque<int> waiting_;  // accepted, no worker yet

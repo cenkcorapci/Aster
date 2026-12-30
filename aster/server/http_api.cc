@@ -89,6 +89,10 @@ Result<RefinedHits> FindAndRefine(const CollectionStore& store,
     out.hits = std::move(hits).value();
     return out;
   }
+  // Conditions and groups are applied to the hits of a search. If too few
+  // remain, search again for four times as many, up to kMaxCandidates. A
+  // request that says how many candidates to look at gets exactly one
+  // search.
   const uint32_t limit = search.top_k;
   const uint32_t offset = search.offset;
   constexpr uint64_t kMinCandidates = 100;
@@ -104,6 +108,7 @@ Result<RefinedHits> FindAndRefine(const CollectionStore& store,
     search.top_k = static_cast<uint32_t>(candidates);
     auto hits = store.Find(collection, search, consistency);
     if (!hits.ok()) return hits.status();
+    // Fewer than asked for: there are no others.
     const bool more = hits.value().size() >= candidates;
     out = Refine(refinement, shape->columns, std::move(hits).value(), offset,
                  limit, search.cancel);
@@ -370,6 +375,8 @@ HttpResponse ApiHandler::CreateCollection(const HttpRequest& req,
   auto st = catalog_->CreateCollection(info);
   if (!st.ok()) {
     const std::string& msg = st.message();
+    // Creating a collection twice is not an error, so that clients can do
+    // it at every start.
     if (msg.find("already exists") != std::string::npos ||
         msg.find("already configured") != std::string::npos) {
       return {200, "application/json",
@@ -562,6 +569,8 @@ HttpResponse ApiHandler::Search(const HttpRequest& req, const std::string& name,
     if (auto st = api::ParseReturned(body, schema, &returned); !st.ok()) {
       return FromStatus(st);
     }
+    // The search has to fetch what is refined by as well; AppendHits()
+    // leaves out what was not asked for.
     std::vector<size_t> needed = refinement.Columns();
     needed.insert(needed.end(), returned.begin(), returned.end());
     for (const size_t column : needed) {

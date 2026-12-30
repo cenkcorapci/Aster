@@ -1,5 +1,9 @@
 #pragma once
 
+// Virtual nodes: the layer between the APIs and a Catalog or ClusterCatalog
+// that splits large collections. Collections with one part go straight
+// through. See docs/cluster.md, "Virtual nodes".
+
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -87,14 +91,18 @@ class PartitionedStore : public CollectionStore {
       const std::string& name, const CollectionShape& shape, size_t part,
       const std::function<Status(const std::string& name)>& work) const;
   Status MakeParts(const std::string& name) const;
-  // Drops parts of collections that are gone.
+  // Drops parts of collections that are gone. Runs after a split collection
+  // is created, and once when collections are first listed.
   void Sweep() const;
   // One description out of those of all parts.
   static std::vector<CollectionInfo> Combine(std::vector<CollectionInfo> parts);
   ThreadPool& Pool() const;
 
   const std::unique_ptr<CollectionStore> store_;
+  // Searches that the store below counted beyond the first part's, to report
+  // each search of a client once.
   mutable std::atomic<uint64_t> extra_searches_{0};
+  // Whether the first listing has called Sweep().
   mutable std::atomic<bool> swept_{false};
   mutable std::once_flag pool_made_;
   mutable std::unique_ptr<ThreadPool> pool_;  // may wait for other nodes

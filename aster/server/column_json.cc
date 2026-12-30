@@ -1,3 +1,7 @@
+// Settings and conditions are read member by member, so that an unknown key is
+// an error and not silently ignored. Errors name the column that they are
+// about.
+
 #include "aster/server/column_json.h"
 
 #include <algorithm>
@@ -10,6 +14,7 @@
 namespace aster {
 namespace {
 
+// Limits of what one request may ask for.
 constexpr size_t kMaxMatches = 16;
 constexpr size_t kMaxQueryBytes = 8192;
 constexpr size_t kMaxQuerySparse = 4096;
@@ -188,7 +193,7 @@ std::optional<int64_t> ParseWhole(std::string_view text) {
   const char* const end = text.data() + text.size();
   const auto [stop, error] = std::from_chars(text.data(), end, value);
   if (error == std::errc() && stop == end) return value;
-  // 1e3 and 100.0, as long as doubles count exactly.
+  // 1e3 and 100.0, as long as doubles count exactly: up to 2^53.
   const auto number = json::ParseNumber(text);
   if (!number || *number != std::trunc(*number) ||
       std::abs(*number) > 9007199254740992.0) {
@@ -405,6 +410,7 @@ Result<std::string> ParseFields(const json::Object& values,
     if (!value.ok()) return value.status();
     parsed.emplace_back(column.value(), std::move(value).value());
   }
+  // Row::fields has the columns in ascending order.
   std::sort(parsed.begin(), parsed.end());
   std::string fields;
   for (size_t i = 0; i < parsed.size(); ++i) {

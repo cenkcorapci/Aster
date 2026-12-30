@@ -1,5 +1,8 @@
 #pragma once
 
+// Distances and scores of float32 vectors, and the definition of a score for
+// each metric. Encoded vectors are scored in packed_scorer.h.
+
 #include <cstddef>
 
 #include "aster/core/types.h"
@@ -50,13 +53,14 @@ using FloatKernel4 = void (*)(const float* query, const float* const* vectors,
                               size_t n, float* out);
 FloatKernel4 KernelFor4(Metric metric);
 
-// Dispatched public API.
+// Dispatched public API. Both vectors must have the same size. The cosine of a
+// zero vector is 0.
 float L2Squared(VectorView a, VectorView b);
 float Dot(VectorView a, VectorView b);
 float L1(VectorView a, VectorView b);
 float CosineSimilarity(VectorView a, VectorView b);
-// Fast path when both L2 norms are already known (exact index build caches
-// database-side norms; callers pass the query norm once per Search).
+// Fast path when both L2 norms are already known: those of stored vectors are
+// kept by the indexes, that of the query is computed once per search.
 float CosineSimilarityPreNorm(VectorView a, float norm_a, VectorView b,
                               float norm_b);
 

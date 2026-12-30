@@ -1,5 +1,9 @@
 #pragma once
 
+// Inverted indexes of searchable columns: full-text search with BM25 and sparse
+// vectors (docs/indexing.md, section 4.5). Built when a segment is written,
+// merged with it, and stored as a stream of its column block.
+
 #include <cstdint>
 #include <functional>
 #include <span>
@@ -29,6 +33,7 @@ struct Bm25 {
   double rows = 0;            // that have the column
   double average_length = 1;  // of their texts, in words
 
+  // How much a term counts: the rarer it is, the more. Never negative.
   static float Idf(double rows, double rows_with_term);
   // What a text of this length adds to a count in the denominator.
   float Norm(float length) const {
@@ -61,6 +66,7 @@ class PostingIndex {
   uint32_t rows_with_value() const { return rows_with_value_; }
   uint64_t total_length() const { return total_length_; }  // texts only
 
+  // Terms are numbered from 0, in ascending order of their keys.
   uint64_t KeyAt(uint32_t term) const;
   // Rows that have the term; 0 if none.
   uint32_t RowsWith(uint64_t key) const;
@@ -88,6 +94,7 @@ class PostingIndex {
   void ForEach(
       uint32_t term,
       const std::function<void(uint32_t row, uint16_t weight)>& visit) const;
+  // Texts only.
   uint8_t length_code(uint32_t row) const {
     return static_cast<uint8_t>(lengths_[row]);
   }
@@ -95,6 +102,7 @@ class PostingIndex {
  private:
   class Cursor;
   static constexpr uint32_t kNone = 0xFFFFFFFFu;
+  // Number of the term with this key, or kNone.
   uint32_t Locate(uint64_t key) const;
   std::string_view ListOf(uint32_t term) const;
 
@@ -115,7 +123,8 @@ class PostingWriter {
   PostingWriter(bool text, uint32_t rows) : text_(text), rows_(rows) {
     if (text) lengths_.assign(rows, '\0');
   }
-  // For a row that has a value; `length_code` for texts.
+  // For a row that has a value; `length_code` for texts. Before the terms of
+  // that row, as the lists contain the smallest length of each block.
   void AddRow(uint32_t row, uint8_t length_code);
   // Keys, and rows within one, ascending.
   void BeginTerm(uint64_t key);
@@ -156,8 +165,9 @@ class PostingBuilder {
   std::vector<Posting> postings_;
 };
 
-// Index of a segment merged from others. rows[i][r]: what row r of input i is
-// now, or kGone.
+// Index of a segment merged from others, without reading any text again.
+// (*input.rows)[r]: what row r of that input is now, or kGone. `rows`: of the
+// new segment.
 struct PostingMergeInput {
   const PostingIndex* index;
   const std::vector<uint32_t>* rows;
@@ -166,7 +176,8 @@ struct PostingMergeInput {
 std::string MergePostings(bool text, uint32_t rows,
                           const std::vector<PostingMergeInput>& inputs);
 
-// Score of a single row that is not in an index.
+// Score of a single row that is not in an index. `terms` ascending by key,
+// `value` as in SparseValue(). *matched: how many of the terms the row has.
 float SparseScore(const std::vector<QueryTerm>& terms, std::string_view value,
                   uint32_t* matched);
 

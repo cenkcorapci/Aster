@@ -1,3 +1,7 @@
+// The layouts of the streams come first, then reading, then writing. Numbers
+// are read at random without unpacking a block; strings go through a dictionary
+// or a chunk (docs/sstable-format.md, section 7.7).
+
 #include "aster/columns/column_store.h"
 
 #include <algorithm>
@@ -40,6 +44,8 @@ enum Mode : uint8_t {
   kRaw32 = 4,       // presence bits, float32
 };
 
+// Decimals: a double is stored as whole number / 10^exponent when that division
+// gives back exactly the same double.
 constexpr double kPowers[] = {1e0, 1e1, 1e2,  1e3,  1e4,  1e5,  1e6, 1e7,
                               1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14};
 constexpr size_t kMaxExponent = 14;
@@ -55,6 +61,7 @@ constexpr int kZstdLevel = 3;
 
 // Dictionary: [u32 values][u32 bytes][u32 offsets, values + 1][bytes][0..7
 // zeros][codes as numbers].
+// A builder that finds more, or longer, distinct values writes chunks.
 constexpr size_t kMaxDictionary = 65535;
 constexpr size_t kMaxDictionaryBytes = size_t{1} << 20;
 
@@ -64,7 +71,7 @@ const uint8_t* Bytes(std::string_view s) {
   return reinterpret_cast<const uint8_t*>(s.data());
 }
 
-// v = i / 10^exponent, exactly.
+// v = i / 10^exponent, exactly. Up to 2^53 every whole number is a double.
 bool AsDecimal(double v, size_t exponent, int64_t* i) {
   const double scaled = v * kPowers[exponent];
   if (!(std::fabs(scaled) < 9007199254740992.0)) return false;
@@ -80,7 +87,8 @@ uint32_t BlocksOf(uint32_t rows) {
   return (rows + kBlockRows - 1) / kBlockRows;
 }
 
-// The bits of a number, or nullopt.
+// The bits of a number, or nullopt. CheckNumbers() has made sure that all
+// blocks are inside the stream.
 std::optional<int64_t> NumberAt(std::string_view stream, uint32_t row,
                                 bool doubles) {
   const uint8_t* head =
@@ -128,6 +136,7 @@ bool CheckNumbers(std::string_view stream, uint32_t rows) {
       case kPacked:
       case kPackedGaps:
         if (head[13] > 64 || head[14] > kMaxExponent) return false;
+        // The last block is padded to full size as well.
         size = PackedBytes(kBlockRows, head[13]) + kPackPadding;
         break;
       case kRaw64:
@@ -144,6 +153,7 @@ bool CheckNumbers(std::string_view stream, uint32_t rows) {
   return true;
 }
 
+// The first byte of a chunk is the codec: 0 as it is, 1 zstd.
 bool Unpack(std::string_view chunk, std::string* image) {
   if (chunk.empty()) return false;
   const std::string_view body = chunk.substr(1);
@@ -364,6 +374,7 @@ bool ColumnStore::GetFrom(const Stream& stream, uint32_t row,
         value->assign(kept->image, begin, end - begin);
         return true;
       }
+      // A single value: skip the values before it by adding up their lengths.
       thread_local std::string image;
       if (!Unpack(chunk, &image)) return false;
       std::string_view rest = image;
@@ -414,6 +425,8 @@ bool ColumnStore::Unfold(std::string_view chunk, uint32_t rows,
   }
   if (begin > rest.size()) return false;
   out->begins.push_back(static_cast<uint32_t>(begin));
+  // So far the positions count from the first value. The lengths are in front
+  // of it.
   const auto head = static_cast<uint32_t>(out->image.size() - rest.size());
   for (uint32_t& b : out->begins) b += head;
   out->of = chunk.data();
@@ -444,6 +457,7 @@ std::string ColumnStore::Reader::Fields(uint32_t row) {
 // Writing
 // ---------------------------------------------------------------------------
 
+// Writes ints and doubles, a block at a time. Doubles are passed as their bits.
 class ColumnStoreBuilder::NumberWriter {
  public:
   explicit NumberWriter(bool doubles) : doubles_(doubles) {}
@@ -496,6 +510,9 @@ class ColumnStoreBuilder::NumberWriter {
     heads_.push_back(head);
   }
 
+  // The smallest exponent that makes all values of the block whole numbers. The
+  // second loop is needed because the exponent may have grown after the first
+  // values were tried.
   bool ToDecimals(uint32_t n, std::array<int64_t, kBlockRows>* numbers,
                   uint8_t* exponent) const {
     size_t e = 0;
@@ -517,6 +534,8 @@ class ColumnStoreBuilder::NumberWriter {
     return true;
   }
 
+  // `full`: no row is without a value. Otherwise 0 means none, and numbers are
+  // one larger.
   void Pack(uint32_t n, bool full,
             const std::array<int64_t, kBlockRows>& numbers, Head* head) {
     int64_t low = std::numeric_limits<int64_t>::max();
@@ -545,6 +564,7 @@ class ColumnStoreBuilder::NumberWriter {
     data_.append(kPackPadding, '\0');
   }
 
+  // As they are; doubles as float32 if none loses anything by it.
   void Raw(uint32_t n, Head* head) {
     bool narrow = doubles_;
     for (uint32_t i = 0; i < n && narrow; ++i) {
@@ -583,6 +603,8 @@ class ColumnStoreBuilder::NumberWriter {
   std::string data_;
 };
 
+// Writes strings. Begins with a dictionary and goes over to chunks when it gets
+// too large, or in the end when values did not repeat enough.
 class ColumnStoreBuilder::BytesWriter {
  public:
   void Add(std::optional<std::string_view> value) {
@@ -616,6 +638,7 @@ class ColumnStoreBuilder::BytesWriter {
  private:
   using Map = std::unordered_map<std::string, uint32_t>;
 
+  // False if the dictionary has no room for the value; it is not added then.
   bool Remember(std::optional<std::string_view> value) {
     if (!value) {
       codes_.push_back(0);
@@ -636,6 +659,7 @@ class ColumnStoreBuilder::BytesWriter {
     return true;
   }
 
+  // Writes the values seen so far as chunks, in the order of the rows.
   void GiveUpDictionary() {
     dictionary_ = false;
     for (uint32_t code : codes_) {
@@ -666,6 +690,7 @@ class ColumnStoreBuilder::BytesWriter {
     std::string packed(ZSTD_compressBound(image.size()), '\0');
     const size_t size = ZSTD_compress(packed.data(), packed.size(),
                                       image.data(), image.size(), kZstdLevel);
+    // Compression that saves less than an eighth is not worth unpacking.
     if (!ZSTD_isError(size) && size < image.size() / 8 * 7) {
       AddData(1, std::string_view(packed).substr(0, size));
       return;
@@ -701,6 +726,8 @@ class ColumnStoreBuilder::BytesWriter {
   }
 
   std::string FinishDictionary() {
+    // Codes were given in the order of first appearance. Sorted values make
+    // them follow the order of the strings.
     std::vector<uint32_t> order(entries_.size());
     for (uint32_t i = 0; i < order.size(); ++i) order[i] = i;
     std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
@@ -729,6 +756,7 @@ class ColumnStoreBuilder::BytesWriter {
   bool any_ = false;
   bool dictionary_ = true;
   Map codes_of_;
+  // By code - 1. Elements of an unordered_map keep their address.
   std::vector<const Map::value_type*> entries_;
   size_t dictionary_bytes_ = 0;
   std::vector<uint32_t> codes_;  // 0: no value
@@ -770,6 +798,8 @@ void ColumnStoreBuilder::Add(std::string_view fields, uint64_t expires_at) {
   FieldReader reader(fields);
   size_t column = 0;
   std::string_view value;
+  // Both the fields and the writers are in the order of the columns, so one
+  // pass over the fields is enough. kExpiry comes last.
   bool more = reader.Next(&column, &value);
   for (Writer& writer : writers_) {
     std::optional<std::string_view> mine;
@@ -807,6 +837,8 @@ std::string ColumnStoreBuilder::Finish() && {
     size_t size = 0;
   };
   std::vector<Out> streams;
+  // Every writer is freed as soon as its stream is done, and every part once it
+  // is copied, to keep the peak of memory low.
   for (Writer& writer : writers_) {
     if (writer.numbers != nullptr) {
       if (!writer.numbers->any()) continue;

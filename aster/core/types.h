@@ -1,5 +1,9 @@
 #pragma once
 
+// The data model that all layers share: rows and their stamps, metrics, and the
+// request and hits of a search (docs/design.md, "Data model"). Plain values
+// without locks.
+
 #include <atomic>
 #include <cstdint>
 #include <map>
@@ -60,6 +64,7 @@ struct Row {
   // Of searchable columns, made by the Db; see aster/columns/search_terms.h.
   std::string terms = {};
 
+  // Whether the row counts as deleted at `now`.
   bool dead(Timestamp now) const {
     return tombstone || (expires_at != 0 && expires_at <= now);
   }
@@ -91,6 +96,7 @@ inline bool NewerThan(const Row& a, const Row& b) {
   return NewerThan(StampOf(a), StampOf(b));
 }
 
+// Score of a row in one of its vector fields.
 struct FieldScore {
   std::string field;
   float score = 0.0f;
@@ -137,6 +143,8 @@ struct MatchQuery {
   bool all = false;  // only rows with all words, or all indices
 };
 
+// One search in a collection. At least one of `vector`, `fields`, `like` and
+// `match` says what to look for; the rest narrows down and shapes the answer.
 struct SearchRequest {
   // What to search near: `vector`, for rows with a single unnamed vector;
   // `fields`, for rows with named vectors; or `like`, a stored row, which is

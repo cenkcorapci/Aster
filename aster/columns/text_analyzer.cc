@@ -1,3 +1,8 @@
+// Steps of a word: cut out of the text, lower case, accents removed, stopwords
+// and lengths checked, stem. Characters are classified by ranges written down
+// here, as the C++ library has no tables of Unicode. Changing any of this makes
+// stored terms differ from those of queries.
+
 #include "aster/columns/text_analyzer.h"
 
 #include <algorithm>
@@ -14,6 +19,8 @@ struct StopwordList {
   const char* words;
 };
 
+// As they are written. The constructor changes their characters like those of a
+// text.
 constexpr StopwordList kStopwords[] = {
     {"english",
      "a an and are as at be but by for from had has have he her his i if in "
@@ -139,8 +146,10 @@ bool IsIdeograph(char32_t c) {
          (c >= 0x0E00 && c <= 0x0E7F);  // Thai
 }
 
+// Accents as characters of their own, behind the letter.
 bool IsMark(char32_t c) { return c >= 0x300 && c <= 0x36F; }
 
+// Everything beyond ASCII is a letter unless it is known to be something else.
 bool IsWordCharacter(char32_t c) {
   if (c < 0x80) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -167,6 +176,8 @@ bool IsWordCharacter(char32_t c) {
   return c < 0x1F000 || c > 0x1FAFF;  // emoji and other pictures
 }
 
+// Latin, Greek, Cyrillic, Armenian and full-width letters. Others have no
+// capitals here.
 char32_t Lower(char32_t c, bool turkish) {
   if (turkish && c == 'I') return 0x131;
   if (c == 0x130) return 'i';
@@ -174,6 +185,8 @@ char32_t Lower(char32_t c, bool turkish) {
   if (c < 0x100) return c >= 0xC0 && c <= 0xDE && c != 0xD7 ? c + 32 : c;
   if (c < 0x180) {
     if (c == 0x178) return 0xFF;
+    // Capital and small letter take turns, in two ranges with the capital first
+    // at an odd number.
     const bool odd_is_upper =
         (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E);
     if (c == 0x131 || c == 0x138 || c == 0x149 || c == 0x17F) return c;
@@ -220,12 +233,14 @@ constexpr const char* kPlainLetters[] = {
     "Y", "Z", "z", "Z", "z", "Z", "z", "s"};
 static_assert(std::size(kPlainLetters) == 0x180 - 0xC0);
 
+// Appends a letter without its accent.
 void AppendPlain(char32_t c, std::string* out) {
   if (c >= 0xC0 && c < 0x180 && kPlainLetters[c - 0xC0][0] != '.') {
     out->append(kPlainLetters[c - 0xC0]);
     return;
   }
   if (c >= 0x1EA0 && c <= 0x1EF9) {  // Vietnamese
+    // The block is ordered by vowel, and capitals have even numbers.
     const char plain = c < 0x1EB8   ? 'a'
                        : c < 0x1EC8 ? 'e'
                        : c < 0x1ECC ? 'i'
@@ -365,6 +380,7 @@ std::vector<std::string> TextAnalyzer::StopwordLists() {
 template <typename Sink>
 void TextAnalyzer::ForEachWord(std::string_view text, const Sink& sink) const {
   std::string word;
+  // Lower case and accents are done by now, character by character.
   const auto end_word = [&] {
     if (word.empty()) return;
     std::string whole = std::exchange(word, {});
@@ -465,6 +481,9 @@ std::vector<TermCount> TextAnalyzer::AnalyzeQuery(std::string_view text) const {
 
 namespace {
 
+// A "measure" is the number of vowel-consonant sequences in what is left of a
+// word without the suffix. Most rules ask for a minimum, so that short words
+// stay whole.
 class Porter {
  public:
   explicit Porter(std::string word) : w_(std::move(word)) {}
@@ -544,6 +563,7 @@ class Porter {
     }
   }
 
+  // Plurals, -ed, -ing, and a final y if there is a vowel before it.
   void Step1() {
     if (Ends("sses") || Ends("ies")) {
       w_.resize(w_.size() - 2);
@@ -571,6 +591,7 @@ class Porter {
     if (Ends("y") && HasVowel(w_.size() - 1)) w_.back() = 'i';
   }
 
+  // Steps 2 and 3 shorten or remove suffixes, step 4 removes what is left.
   void Step2() {
     ReplaceFirst({{"ational", "ate"}, {"tional", "tion"}, {"enci", "ence"},
                   {"anci", "ance"},   {"izer", "ize"},    {"bli", "ble"},
@@ -604,6 +625,7 @@ class Porter {
       return;
     }
   }
+  // A final e, and one l of a double one.
   void Step5() {
     if (Ends("e")) {
       const size_t n = w_.size() - 1;

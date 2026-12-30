@@ -1,3 +1,8 @@
+// A parser for the subset of TOML that the configuration needs: tables,
+// strings, whole numbers and arrays of strings. It goes line by line and
+// refuses keys that it does not know, so that a typing error does not go
+// unnoticed.
+
 #include "aster/cli/toml_config_loader.h"
 
 #include <cctype>
@@ -206,7 +211,8 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
       no_comment.push_back(c);
     }
 
-    // An array may go on over several lines.
+    // An array may go on over several lines. They are joined until the
+    // bracket is closed; errors then have the number of the last line.
     if (!array.empty()) {
       no_comment = array + ' ' + no_comment;
       array.clear();
@@ -322,8 +328,8 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
       if (key == "wal_sync") {
         if (wal_sync_set)
           return set_err(line_no, "duplicate key: catalog.wal_sync");
-        // TOML requires quoted strings in standard usage; we allow bare tokens
-        // too for nicer configs, but still validate.
+        // TOML wants quotes around strings. Here a bare word is
+        // accepted too.
         if (!val.empty() && val.front() != '"') {
           if (!IsBareToken(val)) {
             return set_err(line_no,
@@ -481,8 +487,6 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
 
 Result<TomlConfig> LoadTomlConfigText(std::string_view source_name,
                                       std::string_view toml_text) {
-  // current parser is intentionally strict: it only supports the knobs we
-  // actually wire into server start paths.
   return ParseToml(source_name, toml_text);
 }
 

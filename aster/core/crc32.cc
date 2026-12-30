@@ -1,3 +1,7 @@
+// The same checksum in three ways: with the CRC32 instructions of ARM where the
+// build has them, else through 8 tables, 8 bytes at a time, and on bare metal
+// through a single table.
+
 #include "aster/core/crc32.h"
 
 #include <array>
@@ -20,6 +24,8 @@ constexpr size_t kSlices = 8;
 
 using Tables = std::array<std::array<uint32_t, 256>, kSlices>;
 
+// t[0][i] is the CRC step for byte i, t[s][i] that for byte i with s zero bytes
+// behind it.
 constexpr Tables MakeTables() {
   Tables t{};
   for (uint32_t i = 0; i < 256; ++i) {
@@ -53,6 +59,8 @@ uint32_t Crc32Extend(uint32_t crc, const void* data, size_t size) {
 #else
   if constexpr (kSlices == 8) {
     for (; size >= 8; p += 8, size -= 8) {
+      // The checksum so far goes into the first 4 bytes. Then every byte is
+      // looked up in the table for the number of bytes behind it.
       const uint32_t lo =
           c ^ (static_cast<uint32_t>(p[0]) | static_cast<uint32_t>(p[1]) << 8 |
                static_cast<uint32_t>(p[2]) << 16 |

@@ -1,5 +1,9 @@
 #pragma once
 
+// Reading and writing JSON for the HTTP API, without a dependency. Reading
+// does not build a tree: an Object finds the text of its members, and each is
+// parsed when it is asked for. That keeps large arrays of numbers cheap.
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -10,19 +14,22 @@
 namespace aster {
 namespace json {
 
-// Minimal JSON helpers for the HTTP API (no external dependency).
+// Texts are string_views into the request. Reading numbers looks one character
+// past the value, so what they point into must end with a NUL.
 
-// Bytes that are not UTF-8 become U+FFFD.
+// The content of a JSON string, without the quotes around it. Bytes that are
+// not UTF-8 become U+FFFD.
 std::string Escape(const std::string& s);
 
 bool IsUtf8(std::string_view s);
 
 // Appends the shortest text that reads back as the same float. JSON has no
-// infinities: those become the largest float.
+// infinities or NaN: those become the largest float and null.
 void AppendFloat(std::string* out, float value);
 
-// The members of one JSON object, without those of objects inside it. Text that
-// is not one complete object has none.
+// The members of one JSON object, without those of objects inside it. Text
+// that is not one complete object has none. When a key comes twice, the first
+// one counts.
 class Object {
  public:
   // Points into `text`, which must be followed by a NUL as strings are.

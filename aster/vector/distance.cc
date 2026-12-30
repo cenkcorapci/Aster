@@ -1,3 +1,8 @@
+// One block of kernels per instruction set, compiled with target attributes, so
+// a single binary runs on every CPU. Loops keep four sums going at a time,
+// because a fused multiply-add takes several cycles and each one would
+// otherwise wait for the one before.
+
 #include "aster/vector/distance.h"
 
 #include <algorithm>
@@ -264,6 +269,7 @@ float L1Portable(const float* a, const float* b, size_t n) {
 #if defined(ASTER_HAVE_X86)
 __attribute__((target("avx2,fma"))) float L1Avx2(const float* pa,
                                                  const float* pb, size_t n) {
+  // Clearing the sign bit gives the absolute value.
   const __m256 sign = _mm256_set1_ps(-0.0f);
   __m256 acc[4] = {_mm256_setzero_ps(), _mm256_setzero_ps(),
                    _mm256_setzero_ps(), _mm256_setzero_ps()};

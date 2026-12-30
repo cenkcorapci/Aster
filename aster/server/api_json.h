@@ -19,9 +19,11 @@
 
 namespace aster::api {
 
+// 1 to 512 bytes, without slashes, backslashes and NUL, and not "." or "..".
 bool ValidDocId(const std::string& id);
 
-// Finds out what a collection's documents look like, once.
+// Finds out what a collection's documents look like, once, when the first
+// document asks. `collection` must outlive it.
 class ShapeOf {
  public:
   ShapeOf(const CollectionStore* catalog, const std::string& collection)

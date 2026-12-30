@@ -1,3 +1,7 @@
+// Put() writes a temporary file and renames it, so nobody reads half an object.
+// It does not sync: after a power failure the last objects can be missing or
+// damaged.
+
 #include "aster/platform/posix_storage.h"
 
 #include <dirent.h>
@@ -28,6 +32,7 @@ Status MkdirParents(const std::string& file_path) {
   return Status::Ok();
 }
 
+// Whether the path stays below the root. Symbolic links are not looked at.
 bool IsSafeRelativePath(const std::string& path) {
   if (path.empty()) return true;
   if (path[0] == '/' || path.find('\0') != std::string::npos) return false;
@@ -51,7 +56,7 @@ PosixStorage::PosixStorage(std::string root) : root_(std::move(root)) {
 }
 
 std::string PosixStorage::Resolve(const std::string& path) const {
-  // Public helper used by tests; unsafe inputs yield empty string.
+  // Unsafe paths yield an empty string.
   if (!IsSafeRelativePath(path)) return {};
   if (path.empty()) return root_;
   return root_ + "/" + path;

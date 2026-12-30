@@ -1,5 +1,9 @@
 #pragma once
 
+// From the values of rows to what is searched: the words of a new row
+// (Row::terms), and the column block of a segment written from a memtable.
+// Merges use MergePostings() instead.
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -22,7 +26,7 @@ class RowTerms {
   uint32_t length() const { return length_; }  // of the text, in words
   uint32_t size() const { return size_; }      // distinct terms
   uint64_t term(uint32_t i) const;             // ascending
-  uint32_t count(uint32_t i) const;
+  uint32_t count(uint32_t i) const;            // up to kMaxTermCount
   // How often a term is there; 0 if it is not.
   uint32_t CountOf(uint64_t term) const;
 
@@ -32,7 +36,7 @@ class RowTerms {
   uint32_t size_ = 0;
 };
 
-// The analyzers of a collection's searchable text columns.
+// The analyzers of a collection's searchable text columns. Thread-safe.
 class SearchTerms {
  public:
   explicit SearchTerms(const ColumnSchema& schema);
@@ -52,6 +56,7 @@ class SearchTerms {
 };
 
 // Builds the columns of a segment, with their inverted indexes, from rows.
+// Add() is called once for each of the `rows`, in their order in the segment.
 class SegmentColumns {
  public:
   SegmentColumns(const ColumnSchema& schema, uint32_t rows);

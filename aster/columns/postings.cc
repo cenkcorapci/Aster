@@ -1,3 +1,7 @@
+// The layout of the payload, a cursor over one list, the search over several
+// lists, and the writers. A search knows the largest weight of each block
+// without unpacking it, and passes over rows that cannot get into the results.
+
 #include "aster/columns/postings.h"
 
 #include <algorithm>
@@ -21,8 +25,8 @@ namespace {
 // zeros], [keys: u64 for texts, u32 otherwise][0..7 zeros][u32 offset / 4 x
 // (terms + 1)][0..7 zeros][lists].
 constexpr size_t kHeadBytes = 32;
-// List: [u32 rows]. One row: [u32 row][u16 weight][u16 0]. Else, if there are
-// several blocks, per block [u32 last row][u32 offset][u16 most][u16 least
+// List: [u32 rows]. One row: [u32 row][u16 weight][u16 length]. Else, if there
+// are several blocks, per block [u32 last row][u32 offset][u16 most][u16 least
 // length], then the blocks: [u8 bits][u8 weights][u16 most, only if there is
 // one block][u16 least length, likewise][gaps][weights].
 constexpr uint32_t kBlock = 128;
@@ -37,7 +41,9 @@ void Align(size_t to, std::string* out) {
 }
 
 // The same as Float16BitsToFloat32() for finite numbers, but simple enough for
-// the compiler to do several at once.
+// the compiler to do several at once: the bits of exponent and mantissa move to
+// their place in a float32, and the multiplication corrects the exponent, whose
+// bias is 112 larger there.
 inline float FromHalf(uint32_t half) {
   const float magnitude =
       std::bit_cast<float>((half & 0x7fffu) << 13) * 0x1p112f;
@@ -132,6 +138,8 @@ uint32_t PostingIndex::Locate(uint64_t key) const {
   if (text_ && terms_ > 256) {
     const auto guess = static_cast<uint32_t>(static_cast<double>(key) /
                                              18446744073709551616.0 * terms_);
+    // From the guess in steps that double, until the key is between two places.
+    // The binary search below does the rest.
     uint32_t step = 32;
     if (guess < terms_ && KeyAt(guess) <= key) {
       low = guess;
@@ -177,7 +185,8 @@ uint32_t PostingIndex::RowsWith(uint64_t key) const {
   return list.size() < 4 ? 0 : LoadLe<uint32_t>(Bytes(list));
 }
 
-// Walks over a list, a block at a time.
+// Walks over a list, a block at a time. Only goes forward. Headers of blocks
+// can be read without unpacking the blocks.
 class PostingIndex::Cursor {
  public:
   explicit Cursor(std::string_view list) : list_(list) {
@@ -193,6 +202,8 @@ class PostingIndex::Cursor {
   uint32_t blocks() const { return blocks_; }
   uint32_t block() const { return block_; }
   bool done() const { return block_ >= blocks_; }
+  // The only block of a list has no entry with its last row. It then counts as
+  // reaching to the end.
   uint32_t LastRow(uint32_t block) const {
     if (blocks_ > 1) return LoadLe<uint32_t>(Skip(block));
     return count_ == 1 ? LoadLe<uint32_t>(Bytes(list_) + 4) : kNone - 1;
@@ -331,7 +342,8 @@ void PostingIndex::ForEach(
 // most they can add there. The weakest ones that together cannot lift a row
 // into the best `top_k` are only looked up for rows that the others found
 // (MaxScore: Turtle and Flood, 1995; with bounds per block: Ding and Suel,
-// 2011).
+// 2011). A window is a small array of sums by row, so lists are added up one
+// after the other and not merged row by row.
 std::vector<RowHit> PostingIndex::Search(const Request& request) const {
   std::vector<RowHit> out;
   if (empty() || request.top_k == 0 || request.terms.empty()) return out;
@@ -378,7 +390,7 @@ std::vector<RowHit> PostingIndex::Search(const Request& request) const {
   constexpr uint32_t kWindow = 4096;
   std::array<float, kWindow> sums{};
   std::array<uint64_t, kWindow / 64> touched{};
-  std::array<uint16_t, kWindow> matched{};  // up to 4096 terms
+  std::array<uint16_t, kWindow> matched{};  // terms per row, for `all`
   const bool all = request.all && terms.size() > 1;
   const auto needed = static_cast<uint32_t>(terms.size());
   TopKHeap heap(request.top_k);
@@ -392,13 +404,15 @@ std::vector<RowHit> PostingIndex::Search(const Request& request) const {
     const auto end =
         static_cast<uint32_t>(std::min<uint64_t>(begin + kWindow, rows_));
     begin = end;
-    uint32_t next = kNone;  // where the lists go on, if not here
+    uint32_t next = kNone;  // stays kNone if all lists are done
     bool missing = false;
     for (uint32_t i = 0; i < terms.size(); ++i) {
       Term& term = terms[i];
       Cursor& cursor = *term.cursor;
       order[i] = i;
       term.most = 0;
+      // 1. The most this term can add in the window: the largest bound of the
+      // blocks that reach into it.
       cursor.SkipTo(first);
       if (cursor.done()) {
         missing = true;
@@ -417,6 +431,9 @@ std::vector<RowHit> PostingIndex::Search(const Request& request) const {
     }
     if (request.all && missing) break;
     if (next == kNone) break;  // all lists are done
+    // 2. Weakest terms first. `essential`: the first one that is needed to get
+    // into the results. An equal score is not enough, as rows come in ascending
+    // order and the lower one wins.
     std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
       return terms[a].most < terms[b].most;
     });
@@ -431,8 +448,10 @@ std::vector<RowHit> PostingIndex::Search(const Request& request) const {
       if (heap.full() && sum <= least) essential = i + 1;
     }
     if (essential == order.size()) continue;
+    // Here every list has to be counted, so none is left for looking up.
     if (all) essential = 0;
 
+    // 3. Add up the lists of the essential terms.
     touched.fill(0);
     sums.fill(0);
     if (all) matched.fill(0);
@@ -457,11 +476,14 @@ std::vector<RowHit> PostingIndex::Search(const Request& request) const {
           sums[slot] += score(term, at);
           ++matched[slot];
         }
+        // The rest of the block belongs to the next window.
         cursor.set_position(at);
         if (at < cursor.size()) break;
         cursor.NextBlock();
       }
     }
+    // 4. For each row found, look up the other terms, strongest first, for as
+    // long as it can still get into the results.
     for (uint32_t w = 0; w < touched.size(); ++w) {
       for (uint64_t bits = touched[w]; bits != 0; bits &= bits - 1) {
         const uint32_t slot =
@@ -554,6 +576,8 @@ void PostingWriter::Add(uint32_t row, uint16_t weight) {
   list_.push_back({row, weight});
 }
 
+// Writes the list of the current term. Gaps are counted from the row after the
+// previous one, so adjacent rows have gap 0.
 void PostingWriter::EndTerm() {
   if (list_.empty()) return;
   ++terms_;
@@ -708,6 +732,8 @@ std::string MergePostings(bool text, uint32_t rows,
     uint32_t term = 0;
   };
   std::vector<Source> sources;
+  // First which rows have a value, and the lengths of their texts: EndTerm()
+  // needs those of all rows in a list.
   std::vector<bool> has_value(rows);
   for (const PostingMergeInput& input : inputs) {
     if (input.index->empty()) continue;
@@ -721,6 +747,7 @@ std::string MergePostings(bool text, uint32_t rows,
       });
     }
   }
+  // Then the terms of all inputs in ascending order of their keys.
   std::vector<std::pair<uint32_t, uint16_t>> list;
   for (;;) {
     uint64_t key = 0;

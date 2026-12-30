@@ -1,5 +1,9 @@
 #pragma once
 
+// Filter, sort, group and aggregate the hits of a search by their columns: the
+// `refine` part of a request, described in docs/columns.md, "Refining".
+// aster/server/http_api.cc calls it, with more candidates if too few remain.
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +21,7 @@ namespace aster {
 // columns: keeps some, sorts them, and puts them into groups. Looks at nothing
 // but the hits, whose `fields` must have the columns used here.
 struct Refinement {
+  // All but kMissing are false for a row without a value.
   enum class Op : uint8_t {
     kEq,
     kNe,
@@ -26,8 +31,8 @@ struct Refinement {
     kGe,
     kIn,
     kNotIn,
-    kPrefix,
-    kContains,
+    kPrefix,    // by bytes, for strings and text
+    kContains,  // likewise
     kMissing,
     kPresent,
   };
@@ -42,6 +47,8 @@ struct Refinement {
     size_t column = kScore;
     bool descending = false;
   };
+  // Over rows with a value. The average is a float; so is a sum of ints that
+  // does not fit into 64 bits.
   enum class Function : uint8_t { kCount, kSum, kAvg, kMin, kMax };
   struct Aggregate {
     std::string name;
@@ -82,13 +89,15 @@ struct RefinedHits {
   std::vector<SearchHit> hits;  // of the first group, then of the next, ...
   // One for each group; without group_by, one for all if there are aggregates.
   std::vector<HitGroup> groups;
-  // Whether there were enough rows for `limit`.
+  // Whether there were enough rows, or groups, for `offset` and `limit`. If
+  // not, more candidates might give more.
   bool full = false;
 };
 
 // Skips `offset` and returns `limit` hits; of groups with group_by. Groups come
-// in the order of their first row. Once `cancel` is true, the result is of no
-// use.
+// in the order of their first row. `candidates` come best first. Columns are
+// positions in `schema`, which are not checked. Once `cancel` is true, the
+// result is of no use.
 RefinedHits Refine(const Refinement& refinement, const ColumnSchema& schema,
                    std::vector<SearchHit> candidates, size_t offset,
                    size_t limit, const std::atomic<bool>* cancel = nullptr);

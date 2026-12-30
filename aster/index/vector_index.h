@@ -1,5 +1,10 @@
 #pragma once
 
+// The interface that all indexes over the vectors of a segment share, and the
+// functions that make them: exact (exact_index.cc), HNSW (hnsw_search.cc) and
+// IVF (ivf.h). Segment::SearchRows chooses between them. Kinds and their costs:
+// docs/indexing.md section 1.2.
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -28,8 +33,10 @@ class VectorIndex {
 
   virtual size_t size() const = 0;
 
-  // Returns up to top_k hits with scores where higher is better.
-  // ef_search trades recall for latency; exact implementations ignore it.
+  // Returns up to top_k hits, best first, with scores where higher is better.
+  // ef_search trades recall for latency: the beam width of a graph, the number
+  // of lists to read of an IVF index, 0 for the default of the index. Exact
+  // implementations ignore it.
   virtual std::vector<SearchHit> Search(VectorView query, uint32_t top_k,
                                         uint32_t ef_search) const = 0;
 
@@ -65,7 +72,8 @@ struct IndexEntry {
 
 // Exact (brute-force) index. The correctness baseline: HNSW recall is
 // always measured against this. Also the search path for the Tiny profile
-// (Arduino/ESP32) and for small unmerged segments.
+// (Arduino/ESP32), for segments whose index is not ready, and wherever a scan
+// is faster than the index. Copies the vectors. Null when ids are too long.
 std::unique_ptr<VectorIndex> BuildExactIndex(Metric metric,
                                              std::vector<IndexEntry> entries);
 
@@ -82,7 +90,8 @@ std::unique_ptr<VectorIndex> BuildExactIndex(
     std::shared_ptr<const std::vector<uint32_t>> live_slots);
 
 // Exact top_k over the given rows only (sorted ordinals, e.g. a tag filter's
-// matches). Rows without a vector and rows in `hidden` are skipped.
+// matches). Rows without a vector and rows in `hidden` are skipped. With
+// `packed` and `live_slots`, scores the codes; else the vectors in `rows`.
 std::vector<RowHit> ExactSearchOrdinals(Metric metric, const RowTable& rows,
                                         const CompactVectorStore* packed,
                                         const std::vector<uint32_t>* live_slots,
@@ -91,8 +100,10 @@ std::vector<RowHit> ExactSearchOrdinals(Metric metric, const RowTable& rows,
                                         const RowMask* hidden = nullptr);
 
 #if ASTER_ENABLE_HNSW
-// Segmented HNSW: build via HnswBuilder (hnsw_build.h); query via HnswSearch /
-// BuildHnswIndex (hnsw_search.h). Graph: HnswGraph (docs/hnsw-format.md).
+// Builds a graph over the entries and an index that holds a copy of them. For
+// tests and benchmarks: segments build with HnswBuilder (hnsw_build.h) and get
+// their index from LoadHnswIndexFromGraph(). Null when it cannot be built, for
+// example with vectors of different dimensions.
 std::unique_ptr<VectorIndex> BuildHnswIndex(Metric metric, HnswParams params,
                                             std::vector<IndexEntry> entries,
                                             uint64_t rng_seed = 1);
@@ -108,8 +119,9 @@ std::unique_ptr<VectorIndex> LoadHnswIndexFromGraph(
 std::unique_ptr<VectorIndex> LoadHnswIndexFromGraph(
     Metric metric, HnswGraph graph, const std::vector<Row>& rows);
 
-// Compaction rebuild strategy (docs/indexing.md §6.2): fresh graph over
-// live (non-tombstone, non-empty) rows only — never merge input graphs.
+// Like BuildHnswIndex, over the rows that are not tombstones and have a vector;
+// hits name positions in `rows`. For tests: compactions use
+// SegmentMerge::BuildGraph (docs/indexing.md §6.2).
 std::unique_ptr<VectorIndex> RebuildHnswFromLiveRows(
     Metric metric, HnswParams params, const std::vector<Row>& rows,
     uint64_t rng_seed = 1);

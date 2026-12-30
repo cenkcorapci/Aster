@@ -1,5 +1,9 @@
 #pragma once
 
+// The requests that a server is working on, for GET and DELETE /v1/queries.
+// Every CollectionStore has one registry; docs/tutorials/http-api.md, "See and
+// stop searches", describes the API.
+
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -35,7 +39,7 @@ class QueryRegistry {
   };
 
  public:
-  // Registered as long as it lives.
+  // Registered as long as it lives. Must not outlive the registry.
   class Running {
    public:
     Running(QueryRegistry* registry, uint64_t key, Entry* entry)
@@ -43,7 +47,7 @@ class QueryRegistry {
     ~Running();
     Running(const Running&) = delete;
     Running& operator=(const Running&) = delete;
-    // Becomes true when it should end.
+    // Becomes true when it should end. Valid as long as this object.
     const std::atomic<bool>* cancel() const { return &entry_->stop; }
 
    private:
@@ -52,12 +56,14 @@ class QueryRegistry {
     Entry* entry_;
   };
 
-  // `part`: work for a search that another node of the cluster answers. It is
-  // stopped with it, but not listed.
+  // `can_stop`: whether the work looks at cancel(). `part`: work for a
+  // search that another node of the cluster answers. It is stopped with it,
+  // but neither listed nor counted.
   Running Begin(QueryInfo info, bool can_stop, bool part = false);
   // Of one client, or of all if empty. The longest running first.
   std::vector<QueryInfo> List(const std::string& client) const;
-  // Those with this id, or if it is empty, of this client. Returns how many.
+  // Those with this id, or if it is empty, of this client; none if both are
+  // empty. Returns how many were asked to stop by this call.
   size_t Stop(const std::string& id, const std::string& client);
 
  private:

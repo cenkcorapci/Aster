@@ -1,4 +1,10 @@
 // Write path of aster::Db: WAL, active memtable, rotation, quotas.
+//
+// A write is checked and encoded without a lock, appended to the log and then
+// applied to the active memtable under write_mu_. That order means that
+// whatever a reader can see is in the log. Under SyncPolicy::kAlways, writes
+// that wait at the same time are committed together with one fsync. See
+// docs/consistency.md, "Why a crash loses nothing".
 
 #include <algorithm>
 #include <chrono>
@@ -56,6 +62,8 @@ bool Db::Impl::AdoptDimension(size_t size) {
   if (!durable()) return true;
   uint32_t expected =
       schema_.LayoutFor(schema_.fields()[0].dimension).dimension();
+  // No dimension was configured: the first vector decides, and of several at
+  // once exactly one. A failed exchange loads the winner into `expected`.
   if (expected == 0 && adopted_dimension_.compare_exchange_strong(
                            expected, static_cast<uint32_t>(size))) {
     return size > 0;
@@ -81,12 +89,15 @@ Status Db::Impl::Write(std::span<Row> rows, bool limited) {
     }
   }
   if (rows.empty()) return Status::Ok();
+  // Texts are cut into words here, before any lock is taken.
   if (columns_.has_searchable()) {
     for (Row& row : rows) {
       row.terms = row.tombstone ? std::string() : search_terms_->Of(row.fields);
     }
   }
 
+  // With limits each row is admitted on its own, as the one before may have
+  // used up what was left.
   if (limited && limits_writes_.load(std::memory_order_acquire)) {
     for (Row& row : rows) {
       PendingWrite write({&row, 1});
@@ -119,6 +130,9 @@ Status Db::Impl::Write(std::span<Row> rows, bool limited) {
   return Status::Ok();
 }
 
+// The first writer to arrive leads: it commits what is queued, its own write
+// included, wakes the others, and passes the lead to whoever is first in the
+// queue by then. While it waits for the fsync, the next group gathers.
 void Db::Impl::CommitGrouped(PendingWrite& write) {
   std::vector<PendingWrite*> group;
   {
@@ -162,15 +176,19 @@ void Db::Impl::Commit(std::span<PendingWrite* const> group) {
     write->status = st;
     if (st.ok()) ApplyLocked(*write);
   }
-  // Quotas were switched on after these writes were let through.
+  // These rows were not counted: quotas did not apply to them, or were
+  // switched on after they were let through.
   live_rows_.reset();
   RotateIfFullLocked();
 }
 
 Status Db::Impl::AppendLocked(std::span<PendingWrite* const> group) {
+  // In memory only.
   if (!wal_.has_value()) return Status::Ok();
   if (wal_sync_failed_.load(std::memory_order_acquire)) {
     // Go on with a new log, and flush the rows that the old one may lack.
+    // When no more memtables may be frozen, writes fail until one is
+    // flushed.
     Status st = Status::IoError("wal fsync failed");
     if (active_->rows.empty()) {
       st = RotateWalLocked();
@@ -189,6 +207,9 @@ Status Db::Impl::AppendLocked(std::span<PendingWrite* const> group) {
     // idle, or the thread sees the unsynced data.
     std::atomic_thread_fence(std::memory_order_seq_cst);
     if (wal_sync_idle_.load(std::memory_order_relaxed)) {
+      // Taking the lock once makes sure that the thread is waiting, and
+      // not between its check and its wait, where it would miss the
+      // signal.
       {
         std::lock_guard sync_lock(wal_sync_mu_);
       }
@@ -256,9 +277,13 @@ Status Db::Impl::RotateLocked() {
 }
 
 Status Db::Impl::RotateWalLocked() {
+  // Nobody syncs the old log once it is replaced, and the writes in it were
+  // promised an fsync.
   if (options_.wal_sync == SyncPolicy::kEveryMs) {
     if (auto st = wal_->Sync(); !st.ok()) return st;
   }
+  // Recovery replays WAL.<n> by ascending number and WAL last, which is the
+  // order of the writes.
   const std::string sealed =
       WalPath() + "." + std::to_string(wal_sequence_ + 1);
   if (std::rename(WalPath().c_str(), sealed.c_str()) != 0) {
@@ -277,6 +302,7 @@ Status Db::Impl::RotateWalLocked() {
   if (options_.wal_sync == SyncPolicy::kEveryMs) {
     next.value().DeferPeriodicSync();
   }
+  // SyncLoop() uses wal_ under this lock alone.
   {
     std::lock_guard sync_lock(wal_sync_mu_);
     wal_ = std::move(next).value();
@@ -287,6 +313,9 @@ Status Db::Impl::RotateWalLocked() {
   return Status::Ok();
 }
 
+// Sleeps while nothing is unsynced, so that an idle Db causes no wake-ups.
+// Writers signal it only when it says that it is idle, which saves them the
+// lock under load.
 void Db::Impl::SyncLoop() {
   std::unique_lock lock(wal_sync_mu_);
   while (!stop_sync_) {
@@ -305,6 +334,9 @@ void Db::Impl::SyncLoop() {
   }
 }
 
+// Admits the row, or flushes to free memory and tries again. The flush happens
+// without write_mu_, as flush_mu_ comes before it in the lock order, so
+// everything has to be checked anew afterwards.
 Status Db::Impl::WriteWithLimits(PendingWrite& write) {
   const Row& row = write.rows[0];
   const size_t bytes = EstimateRowBytes(row);
@@ -366,6 +398,8 @@ Status Db::Impl::CheckCountLocked(const Row& row, int* live_change) const {
     return Status::ResourceExhausted("max vectors exceeded");
   }
   if (limits_.storage_quota_bytes > 0) {
+    // An estimate: all rows are taken to have vectors of this size, as
+    // float32.
     const uint64_t vector_bytes = uint64_t{row.vector.size()} * sizeof(float);
     const uint64_t used = uint64_t{*live_rows_} * vector_bytes + column_bytes();
     if (used + vector_bytes + row.fields.size() > limits_.storage_quota_bytes) {

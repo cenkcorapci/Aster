@@ -1,3 +1,6 @@
+// NoteFreedMemory() asks glibc or the allocator of macOS to return memory. The
+// rest are the simple allocators of the header.
+
 #include "aster/core/memory.h"
 
 #include <algorithm>
@@ -89,6 +92,8 @@ Arena& Arena::operator=(Arena&& other) noexcept {
 }
 
 void Arena::EnsureBlock(size_t need) {
+  // After Reset() the old blocks are used again, in order. One that is too
+  // small is passed over until the next Reset().
   while (block_index_ < blocks_.size()) {
     Block& b = blocks_[block_index_++];
     if (b.size >= need) {
@@ -139,6 +144,7 @@ void Slab::Grow() {
       static_cast<char*>(arena_->Allocate(slot_size_ * slots_per_chunk_));
   for (size_t i = 0; i < slots_per_chunk_; ++i) {
     void* slot = chunk + i * slot_size_;
+    // A free slot holds the pointer to the next one.
     *static_cast<void**>(slot) = free_list_;
     free_list_ = slot;
   }

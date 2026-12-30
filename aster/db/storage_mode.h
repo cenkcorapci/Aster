@@ -1,5 +1,9 @@
 #pragma once
 
+// The storage modes of a collection and what each of them implies. Db reads
+// the policy functions at the end; the mode itself is chosen through
+// Db::Options, Db::SetStorageMode() or "storage_mode" in the HTTP API.
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -7,14 +11,15 @@
 
 namespace aster {
 
-// Collection storage cache modes (docs/design.md).
+// Collection storage cache modes.
 //
 // Semantics (the mode can be switched while the collection is in use):
 //
 //   HOT  — default. Local durable path only (RAM + SSD). No object-store I/O.
 //   WARM — keep the searchable index local; also mirror segment/index objects
 //          to the configured object store so a peer can recover without a
-//          full resync. Block cache is retained across searches.
+//          full resync. HNSW upper layers are pinned as for COLD. The block
+//          cache is retained across searches.
 //   COLD — prefer object-store-backed durability. Segment/index objects are
 //          mirrored to S3; HNSW upper layers are pinned locally
 //          (non-evictable). Each Search clears the S3 block cache to model a
@@ -37,6 +42,7 @@ inline constexpr const char* ToString(StorageMode mode) {
   return "HOT";
 }
 
+// Accepts the names above in upper or lower case, but not mixed.
 inline std::optional<StorageMode> StorageModeFromString(std::string_view s) {
   if (s == "HOT" || s == "hot") return StorageMode::kHot;
   if (s == "WARM" || s == "warm") return StorageMode::kWarm;
@@ -59,8 +65,7 @@ inline constexpr bool ClearsBlockCacheOnSearch(StorageMode mode) {
 }
 
 inline constexpr bool KeepsLocalIndex(StorageMode mode) {
-  // All current modes keep a local searchable index; COLD additionally
-  // relies on object-store pins for cold-worker recovery.
+  // Every mode searches local files; the object store holds copies.
   (void)mode;
   return true;
 }

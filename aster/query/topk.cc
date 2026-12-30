@@ -1,3 +1,5 @@
+// Best score by id first, then a partial sort of what is left.
+
 #include "aster/query/topk.h"
 
 #include <algorithm>

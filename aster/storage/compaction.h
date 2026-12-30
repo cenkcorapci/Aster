@@ -7,7 +7,8 @@
 
 namespace aster {
 
-// Size-tiered (Cassandra-style) compaction picker.
+// Size-tiered (Cassandra-style) compaction picker (docs/indexing.md §6.1). Only
+// arithmetic on sizes: aster/db/db_maintenance.cc calls it and does the merge.
 //
 // Segments are bucketed by size into exponential tiers with ratio R
 // (default 4): tier 0 holds sizes in [1, R), tier 1 in [R, R^2), …

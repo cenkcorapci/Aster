@@ -1,5 +1,8 @@
 #pragma once
 
+// The file behind --config. docs/server-config.md lists the keys; main.cc
+// merges the values with arguments and environment.
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -13,15 +16,15 @@
 namespace aster {
 namespace cli {
 
-// Parsed TOML knobs (only for server CLI / catalog startup).
-// Missing optional fields mean: "use command/env defaults".
+// What the file says. An empty optional means that it does not mention the
+// setting, so that arguments, environment or defaults decide.
 struct TomlServerConfig {
   std::optional<std::string> host;
   std::optional<uint16_t> port;
 };
 
 struct TomlCatalogConfig {
-  // Required for durable mode: when empty, the CLI must provide it or fail.
+  // The servers need one, from here, --data-dir or ASTER_DATA_DIR.
   std::optional<std::string> data_dir;
 
   std::optional<SyncPolicy> wal_sync;
@@ -50,11 +53,12 @@ struct TomlConfig {
   TomlClusterConfig cluster;
 };
 
-// Parse TOML from an in-memory string (tests use this to avoid file IO).
+// Parses TOML from a string. Errors are InvalidArgument and begin with
+// "source_name:line: ".
 Result<TomlConfig> LoadTomlConfigText(std::string_view source_name,
                                       std::string_view toml_text);
 
-// Parse TOML from a file path.
+// The same for a file. IoError when it cannot be opened.
 Result<TomlConfig> LoadTomlConfigFile(const std::string& path);
 
 }  // namespace cli

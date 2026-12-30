@@ -1,3 +1,7 @@
+// A tolerant scanner finds where values begin and end; the parsers of each
+// type are strict about numbers. Arrays of floats have a fast path, as vectors
+// are most of what clients send.
+
 #include "aster/server/json.h"
 
 #include <algorithm>
@@ -49,6 +53,8 @@ size_t SkipValue(std::string_view s, size_t i) {
     }
   }
   if (s[i] == '[' || s[i] == '{') {
+    // Brackets are counted without telling the two kinds apart; whoever
+    // reads the value finds out.
     size_t depth = 0;
     while (i < s.size()) {
       switch (s[i]) {
@@ -225,10 +231,13 @@ const char* ParseFloat(const char* p, float* out) {
     return p;
   }
 
+  // Powers of ten up to 1e22 are exact as doubles, so one operation gives
+  // the value, unless the mantissa was rounded as well.
   double value = 0.0;
   if (mantissa != 0) {
     if (exponent < -22 || exponent > 22) return slow();
-    // Two roundings, so within two units in the last place of the exact value.
+    // Two roundings, so within two units in the last place of the exact
+    // value. Outside the range of normal floats, leave it to strtof.
     value = static_cast<double>(mantissa);
     value = exponent < 0 ? value / kPow10[-exponent] : value * kPow10[exponent];
     if (value < 1.2e-38 || value > 3.4e38) return slow();
@@ -237,6 +246,8 @@ const char* ParseFloat(const char* p, float* out) {
     constexpr uint64_t kHalf = uint64_t{1} << 28;
     const uint64_t dropped =
         std::bit_cast<uint64_t>(value) & ((uint64_t{1} << 29) - 1);
+    // kHalf - 4 to kHalf + 4 in one comparison: below that the unsigned
+    // difference wraps around and is huge.
     if (dropped - (kHalf - 4) <= 8) return slow();
   }
   *out = static_cast<float>(negative ? -value : value);
@@ -547,6 +558,9 @@ std::optional<std::vector<std::string_view>> ParseArray(std::string_view s) {
 
 namespace {
 
+// Strict check of a whole value by recursive descent; what is stored in a JSON
+// column is returned to clients as it is. The depth is limited, as each level
+// takes stack.
 class Validator {
  public:
   explicit Validator(std::string_view s) : s_(s) {}

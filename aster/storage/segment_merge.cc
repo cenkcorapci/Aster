@@ -1,3 +1,6 @@
+// A k-way merge by id over the inputs, which are sorted. It runs once, in the
+// constructor, and records only where each surviving row lies.
+
 #include "aster/storage/segment_merge.h"
 
 #include <algorithm>
@@ -84,6 +87,7 @@ SegmentMerge::SegmentMerge(Inputs inputs, std::vector<const RowMask*> hidden,
     }
   };
 
+  // Take the smallest id, then every other version of it, and keep the newest.
   bool seen = false;  // a row with a vector
   while (!heap.empty()) {
     Source newest{heap.front(), cursors[heap.front()].ordinal()};
@@ -152,6 +156,8 @@ Result<std::shared_ptr<const RowTable>> SegmentMerge::Rows(
   for (size_t i = range.begin; i < range.end; ++i) {
     const RowTable& table = TableOf(i);
     const uint32_t row = rows_[i].ordinal;
+    // A row that expired becomes a bare tombstone: its metadata and tags go.
+    // One that was a tombstone already is copied as it is.
     if (IsTombstone(i)) {
       out.Add(table.id(row), table.stamp(row), true,
               table.tombstone(row) ? table.metadata(row) : std::string_view());
@@ -185,7 +191,8 @@ std::string SegmentMerge::ColumnsOf(Range range,
     const uint32_t row = rows_[i].ordinal;
     out.Add(readers[rows_[i].input].Fields(row), TableOf(i).expires_at(row));
   }
-  // Inverted indexes are merged as they are: no text is read again.
+  // Inverted indexes are merged as they are: no text is read again. now[i][r]
+  // is the position in the output of row r of input i.
   std::vector<std::vector<uint32_t>> now(inputs_.size());
   for (size_t column = 0; column < columns.columns().size(); ++column) {
     const ColumnInfo& info = columns.columns()[column];
@@ -282,6 +289,7 @@ Result<HnswGraph> SegmentMerge::BuildGraph(Range range, const Segment& output,
     for (uint32_t row : ordinals) node_slots.push_back(slots[row]);
   }
 
+  // Continue from the graph with the most survivors, if enough of it is left.
   const HnswGraph* base = nullptr;
   uint32_t base_input = 0;
   for (uint32_t i = 0; i < inputs_.size() && max_removed >= 0.0; ++i) {
@@ -300,6 +308,7 @@ Result<HnswGraph> SegmentMerge::BuildGraph(Range range, const Segment& output,
     return builder.Build(*vectors, std::move(ordinals), node_slots);
   }
 
+  // Translate: node of the base graph -> its row -> node of the output.
   std::vector<uint32_t> node_of_row(inputs_[base_input]->row_count(),
                                     HnswBuilder::kRemoved);
   for (uint32_t node = 0; node < ordinals.size(); ++node) {

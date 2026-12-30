@@ -1,3 +1,5 @@
+// A sorted map, so that a flush gets the rows in the order segments need.
+
 #include "aster/storage/memtable.h"
 
 #include <utility>

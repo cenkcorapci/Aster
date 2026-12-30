@@ -1,3 +1,6 @@
+// The public class hands every call to Db::Impl. The constructor of Impl,
+// which turns the options into schemas and defaults, is here too.
+
 #include "aster/db/db.h"
 
 #include <utility>
@@ -8,6 +11,8 @@ namespace aster {
 
 Db::Impl::Impl(Options options)
     : options_(std::move(options)), storage_mode_(options_.storage_mode) {
+  // The options for a single vector become a field like any other; Make()
+  // ignores it when there are named ones.
   VectorField unnamed;
   unnamed.dimension = options_.dimension;
   unnamed.metric = options_.metric;
@@ -32,6 +37,8 @@ Db::Impl::Impl(Options options)
     schema_ = std::move(schema).value();
   } else {
     setup_ = schema.status();
+    // Something valid, so that the members below can be built. Writes and
+    // searches return setup_.
     schema_ = VectorSchema::Make({}, {}).value();
   }
   if (columns.ok()) {
@@ -52,8 +59,8 @@ Db::Impl::Impl(Options options)
   view->active = active_;
   view_ = std::move(view);
 
-  // Options::memory_budget_bytes predates ResourceLimits; the nested value
-  // wins when both are set.
+  // The budget can be given in two places; resource_limits wins when both
+  // are set.
   ResourceLimits limits = options_.resource_limits;
   if (limits.memory_budget_bytes == 0) {
     limits.memory_budget_bytes = options_.memory_budget_bytes;

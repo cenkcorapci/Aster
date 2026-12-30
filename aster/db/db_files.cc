@@ -8,6 +8,11 @@
 //   WAL                    log of the active memtable
 //   WAL.<n>                log of a frozen memtable, deleted once its segment
 //                          is in the manifest
+//
+// The manifest decides what exists. New files are written before the manifest
+// that names them, and files are deleted after the one that no longer does, so
+// a crash at any point leaves every segment that the manifest names and at
+// most some orphans. See docs/sstable-format.md §10 and tla/AsterLsmIndex.tla.
 
 #include <dirent.h>
 #include <errno.h>
@@ -134,12 +139,17 @@ Status Db::Impl::Recover() {
   }
   if (auto st = EnsureDir(options_.data_dir); !st.ok()) return st;
   if (auto st = EnsureDir(PathTo("index")); !st.ok()) return st;
+  // Segments first: they settle the size of vectors, which logged rows are
+  // checked against. Orphans go last, so that an open that fails has deleted
+  // no segment.
   if (auto st = RecoverSegments(); !st.ok()) return st;
   if (auto st = RecoverWal(); !st.ok()) return st;
   RemoveOrphans();
   return ApplyObjectStorePolicy();
 }
 
+// Opens a segment file and checks that its vectors are those of the schema: a
+// data_dir may be opened with other options than it was written with.
 Result<std::shared_ptr<const Segment>> Db::Impl::LoadSegment(
     uint64_t id, const std::string& path) const {
   auto reader = SstableReader::Open(path, options_.storage_policy);
@@ -222,6 +232,7 @@ Status Db::Impl::RecoverSegments() {
   manifest_generation_ = manifest.value().generation;
   const std::vector<ManifestEntry>& entries = manifest.value().segments;
 
+  // Load the files side by side.
   std::vector<std::shared_ptr<const Segment>> loaded(entries.size());
   std::mutex mu;
   Status error;
@@ -234,8 +245,9 @@ Status Db::Impl::RecoverSegments() {
     if (!segment.ok()) return segment.status();
     *out = std::move(segment).value();
 #if ASTER_ENABLE_HNSW
-    // A graph that is missing or damaged is rebuilt: the segment stays PENDING
-    // (tla CrashRecover).
+    // A graph that is missing or damaged is rebuilt: the segment stays
+    // PENDING (tla CrashRecover). Without any index to load, LoadIndexes()
+    // just makes the segment READY.
     if ((!entry.hnsw_path.empty() || IndexNames(entry.segment_id).empty()) &&
         (*out)->TryBeginIndexBuild()) {
       (void)LoadIndexes(**out);
@@ -254,6 +266,8 @@ Status Db::Impl::RecoverSegments() {
       });
   if (!error.ok()) return error;
 
+  // Then add them one by one, oldest first. The masks of hidden rows are not
+  // stored; comparing each segment with the older ones restores them.
   std::vector<LiveSegment> segments;
   for (size_t i = 0; i < entries.size(); ++i) {
     LiveSegment added;
@@ -290,6 +304,8 @@ Status Db::Impl::RecoverWal() {
     return Status::Ok();
   };
 
+  // Oldest log first, as on equal versions the earlier write wins. Rows that
+  // a segment has already do no harm: replaying them changes nothing.
   std::vector<uint64_t> rotated;
   for (const std::string& name : ListDir(options_.data_dir)) {
     if (const uint64_t n = WalSequence(name); n > 0) rotated.push_back(n);
@@ -389,6 +405,7 @@ Status Db::Impl::PublishManifest() {
   }
   if (auto st = WriteManifest(PathTo("MANIFEST"), manifest, sync_files());
       !st.ok()) {
+    // The old manifest may still name these files.
     DeleteAfterPublish(obsolete);
     manifest_stale_.store(true);
     return st;
@@ -396,6 +413,8 @@ Status Db::Impl::PublishManifest() {
   manifest_stale_.store(false);
   std::vector<std::string> kept;
   for (const std::string& path : obsolete) {
+    // A file that cannot be deleted is tried again after the next
+    // manifest.
     if (std::remove(path.c_str()) != 0 && errno != ENOENT) kept.push_back(path);
     const std::string name = path.substr(PathTo("").size());
     if (options_.object_store && MirrorsToObjectStore(storage_mode()) &&

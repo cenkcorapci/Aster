@@ -1,3 +1,7 @@
+// The many ways to build a segment all end in one of two forms: vectors in the
+// RowTable, or packed in a CompactVectorStore. SearchRows() is the part to read
+// for how a search chooses between index and scan.
+
 #include "aster/storage/segment.h"
 
 #include <algorithm>
@@ -15,6 +19,7 @@
 namespace aster {
 namespace {
 
+// In live_slots: the row has no vector.
 constexpr uint32_t kNoSlot = 0xFFFFFFFFu;
 
 }  // namespace
@@ -70,6 +75,8 @@ Result<std::shared_ptr<const Segment>> Segment::Build(
 
   std::shared_ptr<const CompactVectorStore> packed;
   std::shared_ptr<const std::vector<uint32_t>> live_slots;
+  // Encode first, then free the float vectors one by one, so that the RowTable
+  // made below does not keep them.
   if (encoding != VectorEncoding::kFloat32) {
     uint32_t dim = 0;
     for (const Row& row : *rows) {
@@ -122,6 +129,8 @@ Result<std::shared_ptr<const Segment>> Segment::BuildFromPacked(
   if (live_slots->size() != rows->size()) {
     return Status::InvalidArgument("live_slots size mismatch");
   }
+  // Checked once here, so that searches can follow the slots without a check.
+  // They come from a file.
   for (const uint32_t slot : *live_slots) {
     if (slot != kNoSlot && slot >= packed->size()) {
       return Status::Corruption("row without its vector");
@@ -132,6 +141,8 @@ Result<std::shared_ptr<const Segment>> Segment::BuildFromPacked(
   if (parts != metrics.size()) {
     return Status::Corruption("segment has other vectors than expected");
   }
+  // All fields share the store and the slots. A field gets slots of its own
+  // only if some row lacks its vector.
   std::vector<Field> fields(parts);
   for (size_t i = 0; i < parts; ++i) {
     Field& field = fields[i];
@@ -172,6 +183,8 @@ void Segment::CompleteIndexBuild(
   for (size_t i = 0; i < fields_.size() && i < indexes.size(); ++i) {
     fields_[i].index = std::move(indexes[i]);
   }
+  // Pairs with the acquire in index_state(): READY implies the indexes are
+  // seen.
   index_state_.store(SegState::kReady, std::memory_order_release);
 }
 
@@ -254,6 +267,9 @@ Status Segment::AppendCodes(uint32_t ordinal, const VectorLayout& layout,
 
 Segment::Expired Segment::ExpiredAt(
     Timestamp now, const std::shared_ptr<const RowMask>* hidden) const {
+  // Renew the mask at most once a second (in microseconds), or a steady trickle
+  // of expiring rows would cost every search a pass over the segment. Searches
+  // check the expiry of their hits themselves.
   constexpr Timestamp kPause = 1'000'000;
   std::lock_guard lock(expired_mu_);
   const bool same = hidden == nullptr || expired_.hidden == *hidden;
@@ -277,6 +293,7 @@ Segment::Expired Segment::ExpiredAt(
       fresh.next = std::min(fresh.next, at);
     }
   }
+  // Without expired rows, no copy of the mask is kept.
   fresh.all = fresh.count > 0 ? std::move(all) : fresh.hidden;
   expired_ = fresh;
   return fresh;
@@ -322,6 +339,7 @@ uint32_t Segment::Find(std::string_view id) const {
 }
 
 uint32_t Segment::Find(std::string_view id, uint64_t hash) const {
+  // Most lookups ask a segment that lacks the id; the filter ends those.
   if (!id_filter_.MayContain(hash)) return kNoRow;
   return rows_->Find(id);
 }

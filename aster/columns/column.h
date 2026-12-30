@@ -1,5 +1,10 @@
 #pragma once
 
+// The columns of a collection (docs/columns.md): their types and settings, the
+// bytes that hold a row's values in memtables, the WAL and requests between
+// nodes, and arithmetic on exact decimal numbers. Segments keep the values in
+// another form, see column_store.h.
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -55,6 +60,7 @@ struct TextOptions {
   bool operator==(const TextOptions&) const = default;
 };
 
+// One column as the user configured it.
 struct ColumnInfo {
   std::string name;
   ColumnType type = ColumnType::kString;
@@ -87,7 +93,8 @@ void AppendVarint(uint64_t v, std::string* out);
 // False when `*in` does not begin with one; removes it from `*in` otherwise.
 bool ReadVarint(std::string_view* in, uint64_t* v);
 
-// Appends one value. Call in the order of the columns.
+// Appends one value. Call in the order of the columns. The functions below turn
+// values into bytes and back.
 void AppendField(size_t column, std::string_view value, std::string* fields);
 std::string IntValue(int64_t v);
 std::string FloatValue(double v);
@@ -96,9 +103,10 @@ double FloatOf(std::string_view value);
 // Sorts by index. Fails on duplicates, too many values, or weights that are not
 // finite or too large.
 Result<std::string> SparseValue(const SparseVector& vector);
+// kCorruption if the bytes are not what SparseValue() writes.
 Result<SparseVector> SparseOf(std::string_view value);
 
-// Walks over Row::fields.
+// Walks over Row::fields. Values point into `fields`.
 class FieldReader {
  public:
   explicit FieldReader(std::string_view fields) : rest_(fields) {}
@@ -110,6 +118,7 @@ class FieldReader {
   std::string_view rest_;
   bool damaged_ = false;
 };
+// The value of one column, or nullopt if the row has none.
 std::optional<std::string_view> FindField(std::string_view fields,
                                           size_t column);
 
@@ -118,9 +127,11 @@ std::optional<std::string_view> FindField(std::string_view fields,
 std::optional<std::string> CanonicalNumber(std::string_view text);
 // Both canonical. <0, 0, >0.
 int CompareNumbers(std::string_view a, std::string_view b);
+// Exact. The sum may have more than kMaxNumberDigits digits.
 std::string AddNumbers(std::string_view a, std::string_view b);
 
-// Order of two values of a column; json and sparse by their bytes.
+// Order of two values of a column: <0, 0, >0. Strings, json and sparse by their
+// bytes.
 int CompareValues(ColumnType type, std::string_view a, std::string_view b);
 
 // Characters of UTF-8 text, or nullopt if it is not valid.
@@ -130,15 +141,18 @@ std::optional<size_t> CountCharacters(std::string_view utf8);
 class ColumnSchema {
  public:
   ColumnSchema() = default;
+  // Checks names, types and settings; kInvalidArgument says what is wrong.
   static Result<ColumnSchema> Make(std::vector<ColumnInfo> columns);
 
   const std::vector<ColumnInfo>& columns() const { return columns_; }
   bool empty() const { return columns_.empty(); }
   static constexpr size_t kNone = static_cast<size_t>(-1);
+  // kNone if there is no such column.
   size_t IndexOf(std::string_view name) const;
   bool has_searchable() const { return has_searchable_; }
 
-  // Whether `fields` can be stored.
+  // Whether `fields` can be stored: known columns in order, with values of the
+  // right form and size.
   Status Check(std::string_view fields) const;
 
  private:

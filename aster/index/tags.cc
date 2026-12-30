@@ -1,3 +1,6 @@
+// TagIndex keeps the relation both ways: rows by tag, which are what is stored,
+// and tags by row, derived from them by IndexRows().
+
 #include "aster/index/tags.h"
 
 #include <algorithm>
@@ -90,6 +93,7 @@ TagBitmap TagBitmap::DeserializeDense(std::string_view blob,
   for (uint32_t i = 0; i < bytes; ++i) count += std::popcount(byte(i));
   bm.ordinals_.reserve(count);
   for (uint32_t i = 0; i < bytes; ++i) {
+    // Each round takes the lowest set bit and clears it.
     for (unsigned bits = byte(i); bits != 0; bits &= bits - 1) {
       const uint32_t ordinal =
           i * 8 + static_cast<uint32_t>(std::countr_zero(bits));
@@ -186,6 +190,8 @@ TagIndex::Filter::Filter(const TagIndex& index,
   }
   estimate_ = static_cast<uint32_t>(rarest->size());
   if (tags_.size() == 1) return;
+  // Rows with all tags are among those with the rarest one. Test about 512 of
+  // those, evenly spaced, and scale up.
   constexpr size_t kSample = 512;
   const size_t step = std::max<size_t>(1, rarest->size() / kSample);
   uint64_t seen = 0, match = 0;

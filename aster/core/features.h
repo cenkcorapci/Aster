@@ -19,10 +19,9 @@
 #define ASTER_PROFILE_SERVER 1
 #endif
 
-// Feature defaults per profile. Callers may still -DASTER_ENABLE_*=0/1 to
-// override individually after including this header only if they #undef first —
-// prefer setting overrides on the compiler command line before the include via
-// -D.
+// Feature defaults per profile. -DASTER_ENABLE_*=0 or =1 on the command line of
+// the compiler overrides a single one. All files of a program need the same
+// values.
 
 #ifndef ASTER_ENABLE_HNSW
 #if defined(ASTER_PROFILE_TINY)
@@ -40,13 +39,14 @@
 #endif
 #endif
 
+// LZ4 and ZSTD for the blocks of SSTables, and ZSTD for columns.
 #ifndef ASTER_ENABLE_COMPRESSION
 #if defined(ASTER_PROFILE_TINY)
 #define ASTER_ENABLE_COMPRESSION 0
 #elif defined(ASTER_PROFILE_EDGE)
-#define ASTER_ENABLE_COMPRESSION 1  // LZ4
+#define ASTER_ENABLE_COMPRESSION 1
 #else
-#define ASTER_ENABLE_COMPRESSION 1  // ZSTD on server
+#define ASTER_ENABLE_COMPRESSION 1
 #endif
 #endif
 

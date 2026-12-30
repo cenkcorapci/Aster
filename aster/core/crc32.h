@@ -6,7 +6,7 @@
 namespace aster {
 
 // CRC-32 (IEEE 802.3, reflected 0xEDB88320), the checksum of WAL records,
-// SSTables and `.hnsw` files.
+// SSTables and index files.
 uint32_t Crc32(const void* data, size_t size);
 
 // Checksum of a buffer that arrives in pieces: start from 0 and feed the

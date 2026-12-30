@@ -1,5 +1,9 @@
 #pragma once
 
+// Files that appear complete or not at all. Used for SSTables, manifests, index
+// files and the catalogs of the server and the cluster. The order of steps that
+// crash safety needs is in docs/sstable-format.md section 10.
+
 #include <string>
 #include <string_view>
 
@@ -8,8 +12,10 @@
 namespace aster {
 
 // Writes `<path>.tmp` and renames it to `path` on Commit(), so a reader or a
-// crash sees either the previous file or the complete new one. Destroying an
-// uncommitted file removes the temporary.
+// crash of the process sees either the previous file or the complete new one.
+// For a power failure to do the same, commit with `sync`. Destroying an
+// uncommitted file removes the temporary. One writer per path at a time, as
+// they would share the temporary.
 class AtomicFile {
  public:
   static Result<AtomicFile> Create(const std::string& path);
@@ -24,7 +30,8 @@ class AtomicFile {
   Status Append(std::string_view data);
 
   // With `sync`, the contents and the new directory entry are on stable
-  // storage when this returns.
+  // storage when this returns. After an error the previous file is still in
+  // place, unless only the last step failed, syncing the directory. Call once.
   Status Commit(bool sync);
 
  private:

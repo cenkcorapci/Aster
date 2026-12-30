@@ -1,3 +1,6 @@
+// Fields are added up one after the other. The formulas are at enum Fusion in
+// aster/core/types.h.
+
 #include "aster/query/fusion.h"
 
 #include <algorithm>
@@ -48,6 +51,7 @@ std::vector<double> FuseScores(Fusion how,
       const auto better =
           std::lower_bound(sorted.begin(), sorted.end(), s, std::greater<>()) -
           sorted.begin();
+      // 1 / (60 + rank), with ranks from 1.
       fused[i] += weight / (61.0 + static_cast<double>(better));
     }
   }

@@ -1,5 +1,10 @@
 #pragma once
 
+// The interface between the APIs (HTTP and Thrift) and whatever stores the
+// collections: Catalog on a single server, ClusterCatalog on a node of a
+// cluster, and PartitionedStore on top of either. Also the settings,
+// statistics and options that all of them share.
+
 #include <algorithm>
 #include <cstdint>
 #include <memory>
@@ -88,7 +93,9 @@ struct CollectionShape {
   std::string epoch;
 };
 
-// Replaces `like` in a request by the vector of that row.
+// Replaces `like` in a request by `vector`, that of the row it names, and sets
+// `exclude` to the row, which is not returned itself. For stores where the row
+// and the rows to search may be in different places.
 Status ResolveLike(const CollectionShape& shape, std::vector<float> vector,
                    SearchRequest* request);
 
@@ -120,9 +127,13 @@ struct CollectionChanges {
   std::optional<Consistency> write_consistency;
   std::optional<Consistency> read_consistency;
 
+  // A search setting also replaces the ones that named vectors have for
+  // themselves.
   void ApplyTo(CollectionInfo* info) const;
 };
 
+// Totals of a server (GET /v1/usage and /metrics). The requests are counted
+// from the start of the process.
 struct UsageStats {
   uint64_t upserts = 0;
   uint64_t deletes = 0;
@@ -199,6 +210,8 @@ class CollectionStore {
   virtual std::vector<CollectionInfo> ListCollections() const = 0;
   virtual Result<CollectionInfo> Describe(const std::string& name) const = 0;
 
+  // Applies all rows, deletes (tombstones) included; see Db::UpsertBatch()
+  // for what a failure can leave.
   virtual Status Write(const std::string& collection, std::vector<Row> rows,
                        const WriteOptions& options) = 0;
   virtual Status Remove(const std::string& collection, const RowId& id,
@@ -213,6 +226,7 @@ class CollectionStore {
 
   virtual Status Flush(const std::string& collection,
                        CatalogFlushStats* stats = nullptr) = 0;
+  // Merges all segments; see Db::Compact().
   virtual Status Compact(const std::string& collection) = 0;
   // Writes out everything that this server has in memory. Counts collections.
   virtual Status FlushAll(size_t* flushed) = 0;

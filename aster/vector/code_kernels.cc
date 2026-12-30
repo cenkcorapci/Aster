@@ -1,3 +1,7 @@
+// First the portable versions, then those for NEON, then AVX2, AVX-512 and
+// F16C. SelectKernels() at the end picks one of each kind. Functions with a
+// target attribute may only run after the CPU was asked for that feature.
+
 #include "aster/vector/code_kernels.h"
 
 #include <algorithm>
@@ -404,6 +408,9 @@ __attribute__((target("avx2"))) int32_t DotAvx2(const int8_t* a,
   return sum;
 }
 
+// The same trick for VPDPBUSD, which adds four products per 32-bit lane without
+// a 16-bit step in between. A mask takes the last n % 64 codes, so there is no
+// scalar rest.
 #define ASTER_VNNI_FN \
   __attribute__((target("avx512f,avx512bw,avx512vl,avx512vnni")))
 
@@ -538,6 +545,7 @@ ASTER_F16C_FN float I8FloatDotAvx2(const float* q, const int8_t* c, size_t n) {
   return sum + I8FloatDotScalar(q + i, c + i, n - i);
 }
 
+// The portable loops again, compiled with the POPCNT instruction.
 __attribute__((target("popcnt"))) uint32_t HammingPopcnt(const uint8_t* a,
                                                          const uint8_t* b,
                                                          size_t bytes) {
@@ -576,6 +584,7 @@ __attribute__((target("popcnt"))) uint32_t CommonBitsPopcnt(const uint8_t* a,
 
 #endif  // ASTER_CODES_X86
 
+// One function of each kind. The defaults run on any CPU.
 struct Kernels {
   Dot32 (*dot_norm)(const int8_t*, const int8_t*, size_t) = &DotNormScalar32;
   int32_t (*dot)(const int8_t*, const int8_t*, size_t) = &DotScalar32;

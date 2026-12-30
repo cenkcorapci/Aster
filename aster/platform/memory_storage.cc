@@ -1,3 +1,5 @@
+// Objects are in a sorted map, so those with a common prefix are neighbors.
+
 #include "aster/platform/memory_storage.h"
 
 namespace aster {

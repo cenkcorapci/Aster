@@ -1,3 +1,7 @@
+// Apply() writes an entry where no reader looks yet and publishes it by raising
+// size_ with release order. Readers load size_ with acquire order, so whatever
+// lies below their snapshot is complete and can be read without further care.
+
 #include "aster/storage/concurrent_memtable.h"
 
 #include <algorithm>
@@ -48,6 +52,7 @@ ConcurrentMemtable::ConcurrentMemtable(
 }
 
 ConcurrentMemtable::~ConcurrentMemtable() {
+  // Chunks are raw memory: only the entries in use have Rows to destroy.
   uint32_t left = size_.load(std::memory_order_acquire);
   for (auto& slot : chunks_) {
     Chunk* chunk = slot.load(std::memory_order_acquire);
@@ -64,6 +69,8 @@ ConcurrentMemtable::~ConcurrentMemtable() {
 }
 
 int ConcurrentMemtable::ChunkOf(uint32_t entry, uint32_t* offset) {
+  // The chunks before c hold kFirstChunk * (2^c - 1) entries together, so the
+  // chunk is the position of the highest bit of entry / kFirstChunk + 1.
   const int chunk = std::bit_width(entry / kFirstChunk + 1) - 1;
   *offset = entry - kFirstChunk * ((1u << chunk) - 1);
   return chunk;
@@ -143,6 +150,8 @@ bool ConcurrentMemtable::Apply(Row row) {
     chunks_[chunk_index].store(chunk, std::memory_order_release);
   }
 
+  // Construct the entry. No reader looks at it before it is in the table or
+  // below size_.
   const size_t bytes = EstimateRowBytes(row);
   const auto dimension = static_cast<uint32_t>(row.vector.size());
   Hot& h = *new (&chunk->hot[offset])
@@ -163,6 +172,8 @@ bool ConcurrentMemtable::Apply(Row row) {
         chunk->norms[others * offset + i] = NormFor(p.metric, part_of(p));
       }
     }
+    // Vectors of the usual dimension lie side by side, which is what makes a
+    // scan fast. The first vector decides what is usual.
     if (dimension_ == 0) dimension_ = dimension;
     if (dimension == dimension_) {
       if (chunk->vectors == nullptr) {
@@ -179,6 +190,8 @@ bool ConcurrentMemtable::Apply(Row row) {
     FreeStorage(stored.vector);
   }
 
+  // Make it findable: a new id takes a free slot, a known one its old slot.
+  // Readers with an older snapshot follow `replaces` back from there.
   bytes_.fetch_add(bytes, std::memory_order_relaxed);
   if (previous == kNone) {
     const size_t rows = rows_.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -210,6 +223,7 @@ uint32_t ConcurrentMemtable::Find(std::string_view id, uint64_t hash,
     if (SlotTag(slot) != SlotTag(hash)) continue;
     uint32_t entry = static_cast<uint32_t>(slot) - 1;
     if (row(entry).id != id) continue;
+    // The slot names the newest version; go back to the one in the snapshot.
     while (entry != kNone && entry >= snapshot) entry = hot(entry).replaces;
     return entry;
   }
@@ -230,6 +244,7 @@ void ConcurrentMemtable::Scan(const ScoreFn& score, uint32_t dimension,
       if (h.vector == nullptr || h.dimension != dimension) continue;
       const std::optional<float> scored = score(chunk, offset + i);
       if (!scored.has_value()) continue;
+      // The cheapest test first: few rows score high enough for the others.
       const float s = *scored;
       if (heap.full() && s < heap.threshold()) continue;
       // A replacement outside the snapshot does not count.
@@ -253,6 +268,7 @@ std::vector<RowHit> ConcurrentMemtable::Search(
                                  ? parts_.back().first + parts_.back().dimension
                                  : static_cast<uint32_t>(length);
 
+  // With the query scaled to length 1, cosine is a dot product times 1/|v|.
   std::vector<float> normalized;
   if (metric == Metric::kCosine) {
     const float norm = std::sqrt(Dot(query, query));
@@ -266,6 +282,7 @@ std::vector<RowHit> ConcurrentMemtable::Search(
                          uint32_t offset) -> std::optional<float> {
     const Hot& h = chunk.hot[offset];
     const float* vector = h.vector + searched.first;
+    // NaN stands for a vector that the row does not have (VectorLayout).
     if (named_ && std::isnan(vector[0])) return std::nullopt;
     const float raw = kernel(query.data(), vector, length);
     const float norm =
@@ -288,6 +305,7 @@ std::vector<RowHit> ConcurrentMemtable::Search(
 
   TopKHeap best(top_k);
 #if defined(ASTER_PROFILE_SERVER) && !defined(ASTER_BAREMETAL)
+  // A worker must have this much to read before waking it pays off.
   constexpr size_t kBytesPerWorker = size_t{4} << 20;
   constexpr size_t kChunkBytes = size_t{1} << 20;
   constexpr size_t kMaxWorkers = 8;

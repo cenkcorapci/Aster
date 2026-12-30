@@ -1,3 +1,7 @@
+// Limits come from the control group of the container (version 2, then version
+// 1) and from the system. Builds queue at a Gate with numbered tickets. On bare
+// metal there are no limits to read and every build may run at once.
+
 #include "aster/core/resources.h"
 
 #include <algorithm>
@@ -68,6 +72,7 @@ namespace {
   return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
+// The queue for the build budget. `mu` guards everything in it.
 struct Gate {
   std::mutex mu;
   std::condition_variable changed;
@@ -98,6 +103,8 @@ Gate& ProcessGate() {
   static const int registered =
       ::pthread_atfork(nullptr, nullptr, [] { process_gate.store(nullptr); });
   (void)registered;
+  // Several threads may get here at once. One gate wins, the others are
+  // deleted.
   auto* fresh = new Gate;
   Gate* current = nullptr;
   if (process_gate.compare_exchange_strong(current, fresh,
@@ -153,6 +160,7 @@ uint64_t UsableMemory() {
 BuildPermit::BuildPermit(uint64_t bytes, const std::atomic<bool>& cancel)
     : bytes_(bytes) {
   const uint64_t budget = Budget();
+  // Too small to matter: neither counted nor queued.
   if (bytes_ <= budget / 16) {
     bytes_ = 0;
     granted_ = true;
@@ -167,6 +175,7 @@ BuildPermit::BuildPermit(uint64_t bytes, const std::atomic<bool>& cancel)
       break;
     }
     if (gate.serving == ticket) {
+      // Alone, a build may exceed the budget; otherwise it would never run.
       if (gate.in_use == 0 ||
           (gate.in_use < budget && bytes_ <= budget - gate.in_use)) {
         gate.left.insert(ticket);
@@ -179,6 +188,8 @@ BuildPermit::BuildPermit(uint64_t bytes, const std::atomic<bool>& cancel)
     // `cancel` is not announced.
     gate.changed.wait_for(lock, std::chrono::milliseconds(20));
   }
+  // Tickets can be given up out of order. The line moves on to the first one
+  // that is still waiting.
   while (gate.left.erase(gate.serving) > 0) ++gate.serving;
   gate.changed.notify_all();
 }

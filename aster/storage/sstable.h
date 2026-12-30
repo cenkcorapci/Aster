@@ -1,5 +1,10 @@
 #pragma once
 
+// Segment files (.ast): writes them, and opens them for reading through a
+// memory map. The layout is specified in docs/sstable-format.md, and how a file
+// becomes visible in its section 10. Every segment of a durable aster::Db has
+// one.
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -17,9 +22,7 @@
 
 namespace aster {
 
-// On-disk SSTable (.ast) per docs/sstable-format.md.
-// Directory compression field: 0=None, 1=LZ4, 2=ZSTD.
-
+// How a block is compressed; the values are those of the block directory.
 enum class CompressionCodec : uint8_t {
   kNone = 0,
   kLz4 = 1,
@@ -27,7 +30,7 @@ enum class CompressionCodec : uint8_t {
 };
 
 struct SstableWriteOptions {
-  uint32_t sparse_stride = 16;
+  uint32_t sparse_stride = 16;  // rows per sparse index entry; at least 1
   // Default None keeps Tiny / uncompressed layouts as the common path.
   // Non-None requires ASTER_ENABLE_COMPRESSION (Edge/Server profiles).
   CompressionCodec compression = CompressionCodec::kNone;
@@ -44,7 +47,8 @@ inline constexpr uint64_t kMaxSstableFileBytes = 4ull << 30;  // 4 GiB
 struct SstableVectors {
   uint32_t dimension = 0;
   // Appends the packed codes (SstableWriteOptions::vector_encoding) of
-  // rows[row] to `out`. Called once per live row, in row order.
+  // rows[row] to `out`. Called once per live row, in row order. All must have
+  // the same size.
   std::function<Status(size_t row, std::string* out)> append_codes;
   // For rows with named vectors: how they are packed. Replaces `dimension` and
   // SstableWriteOptions::vector_encoding.
@@ -52,12 +56,14 @@ struct SstableVectors {
 };
 
 // Writes an immutable segment file. Rows must already be sorted by id with
-// at most one version per id (including tombstones).
+// at most one version per id (including tombstones), which is checked. The file
+// appears under `path` only when it is complete (AtomicFile). Row::fields and
+// Row::expires_at are not written by this overload.
 Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
                     const std::vector<Row>& rows,
                     const SstableWriteOptions& options = {});
 
-// Same file, but reads vectors through `vectors`.
+// Same file, but reads vectors through `vectors`, and includes the columns.
 // Uncompressed vector blocks are streamed, so no copy of them is held.
 Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
                     const RowTable& rows, const SstableVectors& vectors,
@@ -66,9 +72,12 @@ Status WriteSstable(const std::string& path, uint64_t segment_id, Metric metric,
 // Memory-mapped SSTable for point lookups and segment reopen.
 // Uncompressed id, metadata and vector blocks are viewed in place, without a
 // heap copy, unless the policy pins them. Compressed blocks keep a decompressed
-// heap image for that block only.
+// heap image for that block only. Immutable, so any thread may read, until
+// TakeAll() or ReleaseForSegment() empties it.
 class SstableReader {
  public:
+  // Checks every CRC, so this reads the whole file once. kCorruption when
+  // anything in it does not fit.
   static Result<std::unique_ptr<SstableReader>> Open(
       const std::string& path, const StoragePolicy& policy = {});
 
@@ -81,7 +90,7 @@ class SstableReader {
   const BloomFilter& bloom() const { return bloom_; }
   const StoragePolicy& storage_policy() const { return policy_; }
 
-  // Packed live vectors as stored on disk. Empty when no live vectors.
+  // Packed live vectors as stored on disk. Null when no live vectors.
   const CompactVectorStore* packed_vectors() const {
     return packed_vectors_ ? packed_vectors_.get() : nullptr;
   }
@@ -95,6 +104,7 @@ class SstableReader {
   // False when the bloom filter confidently excludes the id (negative lookup).
   bool MayContain(const RowId& id) const { return bloom_.MayContain(id); }
 
+  // The row, tombstones included, with its vector decoded.
   std::optional<Row> Get(const RowId& id) const;
 
   // Materialize all rows (including tombstones) in id order. Decodes vectors.

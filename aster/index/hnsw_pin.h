@@ -1,5 +1,10 @@
 #pragma once
 
+// For graphs in an object store: which bytes of an .hnsw file to keep local,
+// and a search that fetches only lists of layer 0. aster/db/db_files.cc pins
+// the ranges of segments in the storage modes that ask for it. docs/indexing.md
+// section 10.3.1.
+
 #include "aster/core/features.h"
 
 #if ASTER_ENABLE_HNSW
@@ -51,7 +56,9 @@ class HnswUpperLayerPin {
  public:
   HnswUpperLayerPin() = default;
 
+  // From a whole file, which is not needed afterwards. Checks all of it.
   static Result<HnswUpperLayerPin> FromSerialized(std::string_view bytes);
+  // Where the parts of a file are. Checks sizes, but neither CRCs nor links.
   static Result<HnswGraphLayout> ComputeLayout(std::string_view bytes);
 
   const HnswParams& params() const { return upper_.params(); }

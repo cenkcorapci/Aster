@@ -1,5 +1,9 @@
 #pragma once
 
+// Everything a segment knows of its rows besides their vectors. Segment holds
+// one; the SSTable writer and reader exchange its blocks with files as they
+// are.
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -20,19 +24,22 @@ namespace aster {
 // Ids, versions and metadata stay in the encoding of the SSTable id and
 // metadata blocks (docs/sstable-format.md §7.3, §7.5) and are read in place,
 // for a segment on disk straight from the mapped file. On the heap a row costs
-// 4 bytes, plus 8 per tag. Views returned here live as long as the table.
+// 4 bytes, plus 8 per tag and 4 more in a segment with tags. Views returned
+// here live as long as the table, which never changes: any thread may read it.
+// Methods with a `row` do not check that it is below size().
 class RowTable {
  public:
   static constexpr uint32_t kNoRow = 0xFFFFFFFFu;
   static constexpr uint32_t kNoSlot = 0xFFFFFFFFu;
 
-  // Takes the rows' vectors along; see vector(). Fails when the rows exceed
-  // what the encoding can hold.
+  // Takes the rows' vectors along; see vector(). Leaves out Row::fields and
+  // Row::expires_at, for which RowTableBuilder::SetColumns() is there. Fails
+  // when the rows exceed what the encoding can hold.
   static Result<std::shared_ptr<const RowTable>> FromRows(
       std::vector<Row> rows);
 
   // Views of encoded rows. `keep_alive` owns the bytes. Fails when they do not
-  // hold exactly `row_count` rows.
+  // hold exactly `row_count` rows. The order of the ids is not checked.
   static Result<std::shared_ptr<const RowTable>> FromEncoded(
       std::string_view records, std::string_view metadata, uint32_t row_count,
       TagIndex tags, std::shared_ptr<const void> keep_alive,
@@ -93,7 +100,8 @@ class RowTable {
   // Offset in records() of a row's record.
   uint32_t record_offset(uint32_t row) const { return offsets_[row]; }
 
-  // Heap bytes held for rows; excludes bytes viewed in a mapped file.
+  // Heap bytes held for rows. Leaves out whatever was given to FromEncoded(),
+  // mapped or not, and the directories of columns.
   size_t HeapBytesUsed() const;
 
  private:
@@ -135,7 +143,9 @@ class RowTable {
   Status SetColumns(std::string_view payload);
 };
 
-// Encodes rows one by one, so that no second copy of them is needed.
+// Encodes rows one by one, so that no second copy of them is needed. Add them
+// in the order of their ids. Errors show in Finish(): once a row does not fit,
+// the rest is ignored.
 class RowTableBuilder {
  public:
   void Reserve(size_t rows) { offsets_.reserve(rows); }

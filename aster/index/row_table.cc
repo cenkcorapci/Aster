@@ -1,3 +1,6 @@
+// The builder appends records in the format of docs/sstable-format.md
+// section 7.3. The table finds them again with one offset per row.
+
 #include "aster/index/row_table.h"
 
 #include <limits>
@@ -42,6 +45,8 @@ Result<std::shared_ptr<const RowTable>> RowTable::FromEncoded(
   table->records_ = records;
   table->metadata_ = metadata;
   table->offsets_.reserve(row_count);
+  // Lengths come from a file. Check here that every record and its metadata lie
+  // inside the blocks, so that the accessors need not.
   size_t offset = 0;
   for (uint32_t i = 0; i < row_count; ++i) {
     if (records.size() - offset < 2 + kFieldBytes) return bad;
@@ -120,6 +125,7 @@ size_t RowTable::HeapBytesUsed() const {
 
 void RowTableBuilder::Add(std::string_view id, RowStamp stamp, bool tombstone,
                           std::string_view metadata) {
+  // 64 is more than a record takes besides the id.
   if (id.size() > std::numeric_limits<uint16_t>::max() ||
       records_.size() + id.size() + 64 > kMaxBlockBytes ||
       metadata_.size() + metadata.size() > kMaxBlockBytes ||

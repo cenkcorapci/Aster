@@ -1,3 +1,5 @@
+// A text file of one line per segment, replaced as a whole with AtomicFile.
+
 #include "aster/storage/manifest.h"
 
 #include <charconv>

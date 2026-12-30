@@ -1,5 +1,9 @@
 #pragma once
 
+// Thrift sockets that take TLS and plaintext clients on one port. Used by
+// ThriftServer when TLS is on; not compiled where Thrift has no TLS
+// (ASTER_NO_THRIFT_TLS).
+
 #include <memory>
 #include <utility>
 
@@ -50,7 +54,8 @@ class MaybeTLSSocket : public ::apache::thrift::transport::TSocket {
   }
 
  private:
-  // False if the client has gone.
+  // Looks at the first byte, without consuming it, and hands the connection
+  // to a TLS socket if it begins a handshake. False if the client has gone.
   bool Decide() {
     if (decided_) return true;
     if (!TSocket::peek()) return false;

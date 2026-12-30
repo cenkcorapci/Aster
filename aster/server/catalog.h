@@ -1,5 +1,9 @@
 #pragma once
 
+// The collections of a single server, and of each node of a cluster, which
+// keeps its copies in one. The layers above use it through CollectionStore
+// (collection_store.h).
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -20,8 +24,8 @@ namespace aster {
 
 class S3Storage;
 
-// Multi-collection facade over aster::Db for the single-node SaaS kernel.
-// Layout under data_dir:
+// The collections in one data directory, each with a Db of its own.
+// Thread-safe. Layout under data_dir:
 //   CATALOG          — one line per collection:
 //                      name\tdimension\tmetric[\tstorage_mode
 //                      [\tmax_vectors\tmemory_budget\tmax_qps
@@ -34,10 +38,13 @@ class S3Storage;
 //                      The last two groups are only written for collections
 //                      that need them. Named vectors have the metric "named",
 //                      so that releases without them refuse the catalog; "ext:"
-//                      before the metric does the same for the other new
-//                      settings. Last come settings by name: \t+name=value
-//                      (since 1.9; releases before that refuse them).
-//   <name>/          — Db durable directory (MANIFEST, WAL, seg_*.ast)
+//                      before the metric does the same for every other
+//                      setting from "encoding" on. Last come settings by name:
+//                      \t+name=value (since 1.9; releases before that refuse
+//                      them).
+//   CATALOG.lock     — locked by the process that has the directory open
+//   <name>/          — Db durable directory (MANIFEST, WAL, seg_*.ast). A file
+//                      DROPPED in it marks a drop that is under way.
 //
 // Db instances are shared_ptr so search/get can run without holding mu_
 // for the whole call (DropCollection cannot free a Db still in use).
@@ -64,9 +71,10 @@ class Catalog : public CollectionStore {
   static Result<std::unique_ptr<Catalog>> Open(Options options);
   ~Catalog() override;
 
+  // "l2", "dot", "cosine", "l1", "hamming" or "jaccard".
   static std::string MetricToString(Metric m);
   static Result<Metric> MetricFromString(const std::string& s);
-  // "float32", "float16", "int8", "binary" or "bits".
+  // "float32", "float16", "int8", "int10", "binary" or "bits".
   static std::string EncodingToString(VectorEncoding e);
   static Result<VectorEncoding> EncodingFromString(const std::string& s);
   // "hnsw", "ivf" or "flat".
@@ -78,8 +86,10 @@ class Catalog : public CollectionStore {
   // Checks the vectors and columns. Fills in the total dimension and the
   // encodings that follow from metrics.
   static Status Check(CollectionInfo* info);
+  // Letters, digits, '_' and '-', at most 128. Also accepts the longer
+  // names, with '~', of parts of split collections.
   static Status ValidateName(const std::string& name);
-  // Of a collection that was checked.
+  // The schemas of a collection whose settings Check() accepts.
   static Result<CollectionShape> ShapeOf(const CollectionInfo& info);
   // The line of a collection in the CATALOG file.
   static std::string ToLine(const CollectionInfo& info);
@@ -90,13 +100,15 @@ class Catalog : public CollectionStore {
   // Lifecycle phase 2: provides vector config and opens the underlying Db.
   Status ConfigureCollection(const CollectionInfo& info) override;
 
-  // Backwards compatible: single-call create+configure (used by HTTP API).
+  // Both phases in one call, as the HTTP API needs it. Also configures a
+  // placeholder that exists.
   Status CreateCollection(const CollectionInfo& info) override;
   // Applies the changes to the running collection and persists them. Returns
   // the new configuration.
   Result<CollectionInfo> UpdateCollection(
       const std::string& name, const CollectionChanges& changes) override;
   // Removes the collection from the catalog and deletes data_dir/<name>/.
+  // Waits for requests that still use the collection.
   Status DropCollection(const std::string& name) override;
   std::vector<CollectionInfo> ListCollections() const override;
   Result<CollectionInfo> Describe(const std::string& name) const override;
@@ -144,6 +156,7 @@ class Catalog : public CollectionStore {
  private:
   explicit Catalog(Options options);
 
+  // Takes CATALOG.lock for as long as this lives.
   Status Lock();
   Status Load();
   // The two steps of creating a collection. Need mu_.
@@ -152,8 +165,11 @@ class Catalog : public CollectionStore {
   Status SetShape(const CollectionInfo& info);  // needs mu_ too
   // Opens the Db of a configured collection.
   Result<std::shared_ptr<Db>> OpenDb(const CollectionInfo& info) const;
+  // Hands changed ef_search and probes to a running Db.
   static void ApplySearchDefaults(const CollectionInfo& info, Db& db);
+  // Replaces the CATALOG file by the current state of infos_. Needs mu_.
   Status PersistCatalog() const;
+  // Needs mu_. kUnavailable for a collection that is not configured yet.
   Result<std::shared_ptr<Db>> LookupDb(const std::string& name) const;
   std::string CollectionDir(const std::string& name) const;
 
@@ -162,6 +178,8 @@ class Catalog : public CollectionStore {
   // Serializes UpdateCollection, so that the last change persisted is also the
   // last one applied. Taken before mu_.
   std::mutex update_mu_;
+  // Guards everything below but queries_. Not held while a Db reads, writes
+  // or merges.
   mutable std::mutex mu_;
   std::unordered_map<std::string, CollectionInfo> infos_;
   std::unordered_map<std::string, std::shared_ptr<Db>> dbs_;

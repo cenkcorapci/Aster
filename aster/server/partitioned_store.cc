@@ -1,3 +1,8 @@
+// Documents are read and written in the part that their id belongs to;
+// searches and maintenance go to every part, and the answers are joined. The
+// shape of the collection, taken once per request, says how many parts there
+// are and what they are called.
+
 #include "aster/server/partitioned_store.h"
 
 #include <algorithm>
@@ -29,7 +34,8 @@ bool IsPart(const std::string& name) {
 }
 
 size_t PartOf(const RowId& id, uint32_t parts) {
-  // Not the hash that anything else uses.
+  // Not the hash that anything else uses. Changing it would send reads to
+  // the wrong parts.
   constexpr uint64_t kSeed = 0x7061727469746E73;
   return parts <= 1 ? 0 : static_cast<size_t>(Hash64(id, kSeed) % parts);
 }
@@ -114,6 +120,8 @@ Status PartitionedStore::OnPart(
   if (part == 0 || !Missing(status)) return status;
   // Whoever created the collection did not get this far, or it is gone.
   if (auto st = MakeParts(name); !st.ok()) return st;
+  // The request's shape may be that of a collection dropped since; its parts
+  // must not be mistaken for those of the present one.
   const auto now = store_->Shape(name);
   if (!now.ok()) return now.status();
   if (now.value()->epoch != shape.epoch) {
@@ -131,6 +139,7 @@ Status PartitionedStore::MakeParts(const std::string& name) const {
     part.replicas.clear();
     part.moving = false;
     const Status st = store_->CreateCollection(part);
+    // Somebody else may be making the same parts.
     if (!st.ok() && st.message().find("already") == std::string::npos) {
       return st;
     }
@@ -235,6 +244,8 @@ std::vector<CollectionInfo> PartitionedStore::Combine(
     std::vector<CollectionInfo> all) {
   std::vector<CollectionInfo> out;
   std::unordered_map<std::string, size_t> split;  // first part -> position
+  // First the collections themselves, under the prefix that their other
+  // parts share; then what those parts add.
   for (CollectionInfo& info : all) {
     if (IsPart(info.name)) continue;
     if (info.virtual_nodes > 1) {
@@ -351,6 +362,8 @@ Result<std::vector<SearchHit>> PartitionedStore::Find(
   if (shape.virtual_nodes == 1) {
     return store_->Find(collection, requested, consistency);
   }
+  // The row `like` is in one part only, so read it here and search the parts
+  // by its vectors.
   SearchRequest request = requested;
   if (!request.like.empty()) {
     auto row = Read(collection, request.like, consistency);
@@ -365,6 +378,8 @@ Result<std::vector<SearchHit>> PartitionedStore::Find(
   const bool fused = fields.size() > 1;
   const uint32_t top_k = request.top_k;
   const uint32_t offset = request.offset;
+  // Any part may have all of the best hits, so each is asked for the whole
+  // page and what comes before it.
   request.top_k += offset;
   request.offset = 0;
   // Documents are spread evenly, so twice the share of a part is plenty.

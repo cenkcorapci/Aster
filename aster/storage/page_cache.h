@@ -11,9 +11,12 @@
 
 namespace aster {
 
-// Bounded hot-page cache for sealed mmap extents.
-// Copies genuinely hot pages into anonymous RAM so cold traversals do not
-// thrash the working set; cold misses remain zero-copy mmap views.
+// Bounded LRU cache of pages, keyed by segment and page number: heap copies of
+// parts of mapped files. The caller decides what to insert. The engine does not
+// use it; segments rely on the page cache of the operating system.
+//
+// Calls are synchronized, except for the budget. The spans that Find() and
+// Insert() return are not: another thread's Insert() or Clear() may free them.
 class PageCache {
  public:
   explicit PageCache(size_t budget_bytes = 64ull << 20)
@@ -29,6 +32,7 @@ class PageCache {
   };
 
   size_t budget_bytes() const { return budget_bytes_; }
+  // Takes effect with the next Insert(). Not synchronized.
   void set_budget_bytes(size_t n) { budget_bytes_ = n; }
 
   Stats stats() const {
@@ -36,7 +40,8 @@ class PageCache {
     return stats_;
   }
 
-  // Look up a cached page. On miss, optionally Insert() a copy later.
+  // The cached copy, which becomes the most recently used one. Nothing if there
+  // is none; the caller may then Insert() it.
   std::optional<std::span<const uint8_t>> Find(uint64_t segment_id,
                                                uint32_t page_id) const {
     std::lock_guard lock(mu_);
@@ -51,7 +56,9 @@ class PageCache {
                                     it->second.data.size());
   }
 
-  // Copy `bytes` into the cache under (segment_id, page_id). May evict.
+  // Copies `bytes` into the cache under (segment_id, page_id), replacing an
+  // older copy and evicting others to stay within the budget. Empty when the
+  // page alone exceeds it.
   std::span<const uint8_t> Insert(uint64_t segment_id, uint32_t page_id,
                                   std::span<const uint8_t> bytes) {
     std::lock_guard lock(mu_);
@@ -121,7 +128,7 @@ class PageCache {
 
   size_t budget_bytes_;
   mutable std::mutex mu_;
-  mutable std::list<Key> lru_;
+  mutable std::list<Key> lru_;  // most recently used first
   mutable std::unordered_map<Key, Entry, KeyHash> map_;
   mutable Stats stats_;
 };

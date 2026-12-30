@@ -1,3 +1,5 @@
+// ResolveLike(): turns "more like this row" into a search by vectors.
+
 #include "aster/server/collection_store.h"
 
 #include <utility>
@@ -20,6 +22,9 @@ Status ResolveLike(const CollectionShape& shape, std::vector<float> vector,
     }
     request->vector = std::move(vector);
   } else {
+    // Fields that the request chose keep their weights; those that the row
+    // has no vector for are left out. Without a choice, all of the row's
+    // are searched.
     const std::vector<FieldQuery> chosen = std::move(request->fields);
     request->fields.clear();
     NamedVectors vectors = schema.Split(vector);

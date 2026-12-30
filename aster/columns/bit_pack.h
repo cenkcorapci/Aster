@@ -1,5 +1,8 @@
 #pragma once
 
+// Little-endian numbers and bit packing, shared by the column block
+// (column_store.cc) and the inverted indexes (postings.cc).
+
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -41,6 +44,8 @@ inline size_t PackedBytes(size_t count, unsigned bits) {
   return (count * bits + 7) / 8;
 }
 
+// Appends numbers of a fixed width to a string. Finish() writes the last bits
+// and must be called once, at the end.
 class BitPacker {
  public:
   BitPacker(unsigned bits, std::string* out) : bits_(bits), out_(out) {}
@@ -51,6 +56,8 @@ class BitPacker {
       used_ += bits_;
       return;
     }
+    // 64 bits are full. The upper bits of `v` that did not fit begin the next
+    // word.
     AppendLe(pending_, out_);
     const unsigned taken = 64 - used_;
     pending_ = taken < 64 ? v >> taken : 0;
@@ -70,6 +77,8 @@ class BitPacker {
   unsigned used_ = 0;  // bits of pending_
 };
 
+// Number `i`. The first 8 bytes hold all of it unless it is wider than 57 bits
+// and does not begin at a byte.
 inline uint64_t PackedAt(const uint8_t* data, size_t i, unsigned bits) {
   if (bits == 0) return 0;
   const size_t bit = i * bits;

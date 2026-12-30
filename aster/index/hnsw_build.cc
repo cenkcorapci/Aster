@@ -1,3 +1,7 @@
+// GraphBuild does the work, for one type of vectors at a time. Its phases:
+// adopt an old graph (Extend only), insert in batches, connect what cannot be
+// reached, and link what a search does not find. docs/indexing.md section 2.2.
+
 #include "aster/index/hnsw_build.h"
 
 #if ASTER_ENABLE_HNSW
@@ -26,10 +30,13 @@ using hnsw_internal::SearchScratch;
 using hnsw_internal::SelectDiverse;
 using hnsw_internal::ThreadScratch;
 
+// No node, or no edge.
 constexpr uint32_t kNone = 0xFFFFFFFFu;
 constexpr uint32_t kMaxBatch = 1024;
 constexpr uint32_t kBatchFraction = 50;  // batch <= inserted / 50
 
+// Top layer of a node: floor(-ln(U) / ln(M)). So each layer has about 1/M of
+// the nodes of the one below.
 uint8_t SampleLevel(const HnswParams& params, std::mt19937_64& rng) {
   if (params.m <= 1) return 0;
   std::uniform_real_distribution<double> uni(std::numeric_limits<double>::min(),
@@ -61,6 +68,10 @@ std::vector<uint32_t> InsertionOrder(const std::vector<uint8_t>& levels,
   return order;
 }
 
+// A graph under construction. pairs(a, b) is the score of nodes a and b.
+//
+// Threads work without locks. In each phase either every list has one writer
+// and nobody else reads it, or the lists are only read.
 template <typename Pairs>
 class GraphBuild {
  public:
@@ -202,6 +213,9 @@ class GraphBuild {
       for (size_t i = begin; i < end; ++i) FindNeighbors(order_[first + i]);
     });
 
+    // Group the links back by the list that they go into. One thread does this
+    // in the order of insertion, so that the graph does not depend on the
+    // threads.
     edges_.clear();
     targets_.clear();
     for (uint32_t i = 0; i < count; ++i) {
@@ -323,6 +337,8 @@ class GraphBuild {
       if (Ordered(scorer(linked[i])) == self && link(linked[i])) return false;
     }
 
+    // Search from the entry point, so that whatever is found can be reached. If
+    // all the lists found are full, look four times as far, up to everything.
     SearchScratch& scratch = ThreadScratch();
     const auto n = static_cast<uint32_t>(levels_.size());
     const ScoredNode from{Ordered(scorer(entry_)), entry_};
@@ -336,6 +352,7 @@ class GraphBuild {
       }
       if (scratch.pool.size() < ef || ef == n) break;
     }
+    // No room anywhere: take the last place in the list of the closest node.
     uint32_t* record = Record(scratch.pool[0].id, 0);
     record[record[0]] = node;
     return true;
@@ -353,6 +370,9 @@ class GraphBuild {
     void Prefetch(uint32_t other) const { pairs.Prefetch(other); }
   };
 
+  // Fills in the node's own lists: descends to its top layer, then on each
+  // layer from there searches widely and keeps a diverse choice of what it
+  // finds.
   void FindNeighbors(uint32_t node) {
     SearchScratch& scratch = ThreadScratch();
     thread_local std::vector<ScoredNode> found;
@@ -379,6 +399,7 @@ class GraphBuild {
     }
   }
 
+  // Adds the links that the batch made into one list.
   void AddIncoming(Target target) {
     uint32_t* record = Record(target.node, target.layer);
     uint32_t& head = incoming_[ListIndex(target.node, target.layer)];

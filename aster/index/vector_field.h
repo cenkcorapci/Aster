@@ -1,5 +1,9 @@
 #pragma once
 
+// The configuration of the vectors of a collection: kind of index, metric and
+// encoding of each. aster/db turns its options into these. See
+// docs/indexing.md, sections 1.2 and 4.4.
+
 #include <cstdint>
 #include <string>
 
@@ -25,7 +29,7 @@ struct IvfParams {
   uint32_t probes = 0;  // lists read per search; 0 = a tenth, at least 8
 };
 
-// One of the named vectors rows may have.
+// One of the named vectors rows may have, or their only, unnamed one.
 struct VectorField {
   std::string name;
   uint32_t dimension = 0;

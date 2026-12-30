@@ -1,12 +1,13 @@
-// Aster CLI:
-//   bazel run //aster/cli:aster -- demo [--data-dir PATH]
-//   bazel run //aster/cli:aster -- serve --data-dir PATH [--port 8080]
-//   [--api-key KEY] bazel run //aster/cli:aster -- serve-rpc --data-dir PATH
-//   [--port 9090]
+// The `aster` program:
+//   aster demo [--data-dir PATH]
+//   aster serve --data-dir PATH [--port 8080] [--api-key KEY]
+//   aster serve-rpc --data-dir PATH [--port 9090]
 //
-// `serve` is the Firebase-style HTTP API for local / single-node SaaS.
-// `serve-rpc` is the framed-TCP Thrift Aster service.
-// Container: ASTER_DATA_DIR=/data
+// `serve` is the HTTP API (docs/tutorials/http-api.md), `serve-rpc` the
+// framed-TCP Thrift service. Both serve one data directory, alone or as a node
+// of a cluster. docs/server-config.md describes the settings and which of
+// arguments, file and environment wins. With Bazel:
+//   bazel run //aster/cli:aster -- serve --data-dir PATH
 
 #include <signal.h>
 #include <unistd.h>
@@ -77,6 +78,7 @@ void PrintUsage(const char* argv0) {
       argv0, argv0, argv0, argv0, kVersion);
 }
 
+// Fills a small Db, searches and compacts it, and prints what happens.
 int RunDemo(const std::string& data_dir) {
   std::printf("aster %s (single-node demo)\n", kVersion);
   if (data_dir.empty()) {
@@ -158,7 +160,8 @@ sigset_t StopSignals() {
   return set;
 }
 
-// Before any thread starts, as threads inherit it.
+// Before any thread starts, as threads inherit it. Then only the sigwait() in
+// ServeUntilStopped() receives the signals.
 void BlockStopSignals() {
   const sigset_t set = StopSignals();
   ::pthread_sigmask(SIG_BLOCK, &set, nullptr);
@@ -182,6 +185,7 @@ void ServeUntilStopped(Server& server) {
   waiter.join();
 }
 
+// Whether only this machine can connect.
 bool IsLoopback(const std::string& host) { return host.starts_with("127."); }
 
 // What the arguments and the environment say about the cluster. Wins over the
@@ -532,7 +536,7 @@ int main(int argc, char** argv) {
     return RunServeRpc(argc, argv);
   }
 
-  // demo (explicit or legacy flags)
+  // The demo, also without naming it.
   const char* env = std::getenv("ASTER_DATA_DIR");
   std::string data_dir = env ? env : "";
   int start = 1;

@@ -1,3 +1,6 @@
+// A search asks the memtable and every segment for candidates, then looks each
+// one up again, as a source may hold a version that another has replaced.
+
 #include "aster/embedded/db.h"
 
 #include <algorithm>
@@ -17,6 +20,7 @@ bool HasAllTags(const Row& row, const std::set<std::string>& wanted) {
                        wanted.end());
 }
 
+// Exact top_k over the live rows of the memtable, best first.
 std::vector<SearchHit> MemtableTopK(const Memtable& memtable, Metric metric,
                                     VectorView query, uint32_t top_k,
                                     const std::set<std::string>& tags) {
@@ -60,6 +64,8 @@ std::vector<SearchHit> MemtableTopK(const Memtable& memtable, Metric metric,
   return hits;
 }
 
+// Share of rows that have all of `tags`. Counts replaced versions and, in
+// segments, tombstones, so it is an estimate.
 double EstimateFilterSelectivity(
     const Memtable& memtable,
     const std::vector<std::shared_ptr<const Segment>>& segments,
@@ -146,6 +152,7 @@ std::vector<SearchHit> Db::Search(const SearchRequest& request) const {
       request.tags.empty()
           ? BaseFetchK(request.top_k)
           : AdaptiveFetchK(request.top_k, request.ef_search, sigma);
+  // More than top_k, because replaced and deleted rows drop out below.
   std::vector<std::vector<SearchHit>> candidates;
   candidates.reserve(1 + segments_.size());
   candidates.push_back(MemtableTopK(memtable_, options_.metric, request.vector,
@@ -160,6 +167,7 @@ std::vector<SearchHit> Db::Search(const SearchRequest& request) const {
   results.reserve(request.top_k);
   for (const SearchHit& hit : merged) {
     if (results.size() >= request.top_k) break;
+    // The hit may be an old version: check and score the newest one.
     const Row row = Reconcile(hit.id);
     if (row.tombstone) continue;
     if (!request.tags.empty() && !HasAllTags(row, request.tags)) continue;

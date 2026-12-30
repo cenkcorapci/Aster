@@ -1,3 +1,7 @@
+// Integers are written byte by byte, so the format is the same on every
+// machine. Floats are copied in one piece where the machine is little-endian,
+// which is the usual case.
+
 #include "aster/db/row_codec.h"
 
 #include <bit>
@@ -8,6 +12,7 @@
 namespace aster {
 namespace {
 
+// In the place of the dimension; the real one follows. See row_codec.h.
 constexpr uint32_t kExtended = 0xFFFFFFFF;
 
 template <typename T>
@@ -24,7 +29,8 @@ void PutBytes(std::string* out, std::string_view bytes) {
   out->append(bytes);
 }
 
-// Consumes a payload front to back.
+// Consumes a payload front to back. Every method returns false when too few
+// bytes are left; `*v` is then unspecified.
 class Reader {
  public:
   explicit Reader(std::string_view data) : data_(data) {}
@@ -59,6 +65,8 @@ class Reader {
 
   bool Floats(std::vector<float>* v) {
     uint32_t count;
+    // Checked by division before anything is allocated: a damaged count
+    // must not ask for gigabytes.
     if (!Int(&count) || count > data_.size() / sizeof(float)) return false;
     v->resize(count);
     if constexpr (std::endian::native == std::endian::little) {
@@ -122,6 +130,8 @@ Result<Row> DecodeRow(std::string_view payload) {
   for (uint32_t i = 0; i < tags; ++i) {
     std::string_view tag;
     if (!in.Bytes(&tag)) return Status::Corruption("wal tag truncated");
+    // Tags were written in the order of the set, so the end is the right
+    // hint.
     row.tags.insert(row.tags.end(), std::string(tag));
   }
   if (extended) {

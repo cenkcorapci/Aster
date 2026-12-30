@@ -1,3 +1,7 @@
+// Refine() works in steps: take out the values, filter, sort, group, and build
+// the result. Until the last one it moves only row numbers, as the values are
+// views into the hits.
+
 #include "aster/query/refine.h"
 
 #include <algorithm>
@@ -143,7 +147,7 @@ class Accumulator {
   Function function_;
   ColumnType type_;
   int64_t count_ = 0;
-  std::string_view best_;
+  std::string_view best_;  // for kMin and kMax; a view into a hit
   std::string number_ = "0";
   __extension__ __int128 whole_ = 0;
   double sum_ = 0;
@@ -196,6 +200,7 @@ RefinedHits Refine(const Refinement& refinement, const ColumnSchema& schema,
   std::vector<size_t> rows(candidates.size());
   std::iota(rows.begin(), rows.end(), size_t{0});
   if (!refinement.where.empty()) {
+    // A condition with its list sorted once for all rows.
     struct Test {
       const Refinement::Condition* condition;
       std::vector<std::string_view> listed;
@@ -257,6 +262,7 @@ RefinedHits Refine(const Refinement& refinement, const ColumnSchema& schema,
     return out;
   }
 
+  // Without group_by, all rows form one group, which gives the aggregates.
   struct Group {
     Value value;
     std::vector<size_t> rows;  // to return

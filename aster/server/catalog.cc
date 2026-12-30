@@ -1,3 +1,8 @@
+// Collections and their settings live in infos_ and, one line each, in the
+// CATALOG file, which is rewritten as a whole on every change. It is written
+// before a call returns, so a crash never loses an acknowledged change. Most
+// methods take mu_ only to look up the Db.
+
 #include "aster/server/catalog.h"
 
 #include <dirent.h>
@@ -57,9 +62,9 @@ VectorField ToField(const VectorInfo& vector, const CollectionInfo& info) {
   return field;
 }
 
-// Those of the Db: a part of a split collection gets its share, and a tenth
-// more for documents as they are not spread evenly. Every part sees all
-// searches.
+// The limits of the Db: a part of a split collection gets its share, and a
+// tenth more for documents as they are not spread evenly. max_qps stays whole,
+// as every part sees all searches.
 ResourceLimits LimitsOf(const CollectionInfo& info) {
   ResourceLimits limits = info.resource_limits;
   const uint64_t n = info.virtual_nodes;
@@ -167,6 +172,7 @@ std::unordered_set<std::string> FinishDrops(const std::string& data_dir) {
 Catalog::Catalog(Options options) : options_(std::move(options)) {}
 
 Catalog::~Catalog() {
+  // Close the files before another process may open them.
   dbs_.clear();
   if (lock_fd_ >= 0) ::close(lock_fd_);
 }
@@ -369,6 +375,7 @@ Status Catalog::Check(CollectionInfo* info) {
   const auto shape = ShapeOf(*info);
   if (!shape.ok()) return shape.status();
   const std::vector<VectorField>& fields = shape.value().vectors.fields();
+  // What the schema worked out goes back into the settings.
   info->dimension = static_cast<uint32_t>(dimension);
   if (info->vectors.empty() && !fields.empty()) {
     info->encoding = fields[0].encoding;
@@ -393,7 +400,7 @@ VectorEncoding ImpliedEncoding(Metric metric) {
   return IsBitMetric(metric) ? VectorEncoding::kBits : VectorEncoding::kFloat32;
 }
 
-// Escapes what separates the parts of a line.
+// Escapes what separates the parts of a line, like URLs do: %XX.
 void AppendEscaped(std::string_view text, std::string* out) {
   static const char kHex[] = "0123456789ABCDEF";
   for (const char c : text) {
@@ -547,7 +554,8 @@ std::string CatalogLine(const CollectionInfo& info) {
 bool ParseCatalogLine(const std::string& line, CollectionInfo* info) {
   const std::vector<std::string> columns = SplitAt(line, '\t');
   const size_t n = columns.size();
-  // Groups of columns were added over time.
+  // A line may end after certain groups of columns, see catalog.h. Those
+  // written by older releases end early.
   if (n < 3 || (n > 4 && n < 9)) return false;
   info->name = columns[0];
   if (!ParseUnsigned(columns[1], &info->dimension)) return false;
@@ -813,8 +821,8 @@ Status Catalog::AddPlaceholder(const std::string& name) {
     return Status::IoError("cannot create collection directory");
   }
 
-  // Default metric is persisted so Load() can validate/parse the catalog
-  // format. Until it has vectors or columns, it is not configured.
+  // A line needs a metric, so the placeholder has the default one. Until it
+  // has vectors or columns, it is not configured.
   CollectionInfo info;
   info.name = name;
   info.dimension = 0;
@@ -977,6 +985,8 @@ Status Catalog::DropCollection(const std::string& name) {
       return Status::NotFound("collection not found");
     }
     const CollectionInfo removed = info->second;
+    // From here on a crash does not undo the drop: opening the catalog
+    // finishes it.
     const std::string marker = dir + "/" + kDropped;
     (void)EnsureDir(dir);
     if (auto st = WriteFileAtomic(marker, "", /*sync=*/true); !st.ok()) {

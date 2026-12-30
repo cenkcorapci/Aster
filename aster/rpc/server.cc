@@ -1,3 +1,6 @@
+// Listen() does all the setup and reports what is wrong with it; Serve() only
+// runs the Thrift server that it made.
+
 #include "aster/rpc/server.h"
 
 #include <arpa/inet.h>
@@ -35,6 +38,9 @@ namespace atc = ::apache::thrift::concurrency;
 #ifndef ASTER_NO_THRIFT_TLS
 namespace {
 
+// Thrift would otherwise initialize OpenSSL with the first socket factory and
+// clean it up with the last. Done by hand, it stays initialized for later
+// servers in the same process.
 void InitializeOpenSSLForProcessLifetime() {
   static std::once_flag initialized;
   std::call_once(initialized, [] {

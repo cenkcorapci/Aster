@@ -61,6 +61,7 @@ class VisitedSet {
     uint64_t& word = words_[id >> 6];
     const uint64_t before = word;
     word = before | (uint64_t{1} << (id & 63));
+    // Always written, but it counts only if the word was 0 before.
     touched_[touched_count_] = id >> 6;
     touched_count_ += before == 0;
     return ((before >> (id & 63)) & 1) == 0;
@@ -89,6 +90,7 @@ class CandidatePool {
 
   size_t size() const { return size_; }
 
+  // Each id at most once between two calls of Reset().
   void Insert(float score, uint32_t id) {
     const uint64_t entry = Pack(score, id);
     if (size_ == capacity_) {
@@ -112,6 +114,7 @@ class CandidatePool {
   }
 
   // The node that TakeNext() would return, if that is cheap to tell.
+  // Otherwise kNone; only a hint for prefetching.
   uint32_t PeekNext() const {
     if (next_ >= size_ || (entries_[next_] & kExplored) != 0) return kNone;
     return IdOf(entries_[next_]);
@@ -149,6 +152,8 @@ class CandidatePool {
     if (score != score) score = -std::numeric_limits<float>::infinity();
     score += 0.0f;  // -0 is as good as 0
     const auto bits = std::bit_cast<uint32_t>(score);
+    // Floats are sign and magnitude: inverting the negative ones and setting
+    // the top bit of the others makes the bits ascend with the value.
     const uint32_t ordered = (bits & kSign) != 0 ? ~bits : bits | kSign;
     return (uint64_t{ordered} << 32) | (uint64_t{~id & kIdMask} << 1);
   }
@@ -204,6 +209,9 @@ void SearchLayer(const Scorer& scorer, const NeighborFn& neighbors,
     scratch.pool.Insert(second.score, second.id);
   }
 
+  // Ends when every node in the pool is explored. A node that dropped out of it
+  // is worse than `ef` others, which is where the algorithm in the paper stops
+  // too.
   for (uint32_t node = scratch.pool.TakeNext(); node != CandidatePool::kNone;
        node = scratch.pool.TakeNext()) {
     const auto& list = neighbors(node);

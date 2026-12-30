@@ -1,5 +1,9 @@
 #pragma once
 
+// The operations of the Thrift service in aster.thrift, on top of any
+// CollectionStore. It covers less than the HTTP API: a single unnamed vector
+// per document, and no columns.
+
 #include <memory>
 
 #include "Aster.h"
@@ -8,7 +12,9 @@
 namespace aster {
 namespace rpc {
 
-// AsterIf implementation backed by a CollectionStore.
+// AsterIf implementation backed by a CollectionStore, which must outlive it.
+// Called from several threads at once. Failed operations throw AsterError with
+// the StatusCode as its code.
 class AsterHandler : public AsterIf {
  public:
   explicit AsterHandler(CollectionStore* catalog);

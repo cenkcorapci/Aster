@@ -1,3 +1,7 @@
+// One function per kind of body. Each checks types and ranges and names the
+// offending key in its error; whether the values suit the collection is mostly
+// left to the schemas and the engine.
+
 #include "aster/server/api_json.h"
 
 #include <algorithm>
@@ -13,6 +17,7 @@
 namespace aster::api {
 namespace {
 
+// Limits of what one request may ask for.
 constexpr uint32_t kMaxTopK = 1000;
 constexpr size_t kMaxDocIdLen = 512;
 constexpr int64_t kMaxHnswM = 1024;
@@ -116,7 +121,7 @@ std::optional<HttpResponse> ParseChanges(const json::Object& body,
                changes->max_qps || changes->storage_quota_bytes ||
                changes->isolation || changes->ivf_probes;
 #if ASTER_ENABLE_HNSW
-  // The second name is the older one.
+  // Two names for the same setting; if both are given, the second wins.
   for (const char* key : {"hnsw_ef_search", "hnsw_ef_search_default"}) {
     if (!ReadSetting(body, key, 1, kMaxEfSearch,
                      &changes->hnsw_ef_search_default)) {
@@ -199,6 +204,7 @@ void DescribeVector(std::ostream& os, Metric metric, VectorEncoding encoding,
 
 bool ValidDocId(const std::string& id) {
   if (id.empty() || id.size() > kMaxDocIdLen) return false;
+  // Ids are segments of a URL path, where these and slashes have a meaning.
   if (id == "." || id == "..") return false;
   for (char c : id) {
     if (c == '/' || c == '\\' || c == '\0') return false;
@@ -465,7 +471,7 @@ std::string DescribeCollection(const CollectionInfo& info) {
        << or_default(info.hnsw_ef_construction, defaults.ef_construction)
        << ",\"hnsw_ef_search\":"
        << or_default(info.hnsw_ef_search_default, defaults.ef_search_default);
-    // The name before 1.6.0.
+    // The older name, for clients that read it.
     if (info.hnsw_ef_search_default > 0) {
       os << ",\"hnsw_ef_search_default\":" << info.hnsw_ef_search_default;
     }

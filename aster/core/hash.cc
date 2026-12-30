@@ -1,3 +1,6 @@
+// FNV-1a over the bytes, with the seed and the result put through a mixing
+// step, as FNV alone spreads short inputs badly over the upper bits.
+
 #include "aster/core/hash.h"
 
 namespace aster {

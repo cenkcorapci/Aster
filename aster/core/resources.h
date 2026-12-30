@@ -1,5 +1,8 @@
 #pragma once
 
+// What the machine, or the container around the process, allows it to use, and
+// the gate that keeps all index builds together within the memory.
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -23,9 +26,11 @@ std::optional<unsigned> ParseCpuMax(std::string_view text);
 std::optional<uint64_t> ParseMemoryMax(std::string_view text);
 
 // Permission to build an index that needs `bytes` of working memory. All
-// databases of the process share one budget, an eighth of UsableMemory(): a
-// build that would exceed it waits, in the order of arrival, until others are
-// done. One build may always run, and very small ones never wait.
+// databases of the process share one budget, an eighth of UsableMemory() but at
+// least 32 MiB, or 1 GiB when the memory is unknown. A build that would exceed
+// it waits, in the order of arrival, until others are done. One build may
+// always run, and those of up to a sixteenth of the budget never wait. The
+// permit lasts as long as the object.
 class BuildPermit {
  public:
   // Returns early, without permission, once `cancel` is true.
@@ -41,6 +46,7 @@ class BuildPermit {
 
  private:
   uint64_t bytes_;  // counted against the budget, or 0
+  // The Gate that counts bytes_; null if there is nothing to give back.
   void* gate_ = nullptr;
   bool granted_ = false;
 };

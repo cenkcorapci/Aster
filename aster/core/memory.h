@@ -1,5 +1,10 @@
 #pragma once
 
+// Accounting of memory, and allocators. The write path counts rows with
+// EstimateRowBytes(), and flushes and merges report what they freed with
+// NoteFreedMemory(). Arena, Slab and MemoryBudget are building blocks that the
+// engine itself does not use.
+
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -9,8 +14,9 @@
 
 namespace aster {
 
-// Approximate in-memory footprint of a Row (id, vector, metadata, tags,
-// plus sizeof(Row) overhead). Used for write-path memory budgeting.
+// Approximate in-memory footprint of a Row (id, vector, metadata, tags, column
+// values and terms, plus sizeof(Row) overhead). Used for write-path memory
+// budgeting.
 size_t EstimateRowBytes(const Row& row);
 
 // Empties a container and frees its memory. `c = {}` would not: it picks the
@@ -26,9 +32,9 @@ void FreeStorage(Container& c) {
 // that by itself (musl) or cannot (bare metal).
 void NoteFreedMemory(size_t bytes);
 
-// Bump / arena allocator for short-lived write-path buffers.
+// Bump / arena allocator for short-lived buffers.
 // Allocations are freed only on Reset() or destruction — no per-object free.
-// Not thread-safe; Db serializes writers on mu_.
+// Not thread-safe.
 class Arena {
  public:
   static constexpr size_t kDefaultBlockSize = 4096;
@@ -66,6 +72,7 @@ class Arena {
     size_t size = 0;
   };
 
+  // Makes current_ point to at least `need` free bytes.
   void EnsureBlock(size_t need);
 
   size_t block_size_;
@@ -78,7 +85,8 @@ class Arena {
 };
 
 // Fixed-size object free-list backed by an Arena. Free() returns slots to the
-// list; Reset the underlying Arena only when no live slab pointers remain.
+// list; Reset the underlying Arena only when the Slab is not used any more: its
+// free list lies in that memory. The Arena must outlive it. Not thread-safe.
 class Slab {
  public:
   Slab(Arena* arena, size_t slot_size, size_t slots_per_chunk = 64);

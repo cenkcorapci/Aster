@@ -21,6 +21,7 @@ namespace aster {
 //   other types  a sorted dictionary when values repeat, else small chunks,
 //                compressed with zstd
 // Reading one value costs one block or chunk, whatever the size of the segment.
+// Does not change after Parse(), so threads may share it.
 class ColumnStore {
  public:
   // A stream that is no column.
@@ -56,6 +57,7 @@ class ColumnStore {
    private:
     friend class ColumnStore;
     struct Chunk {
+      // The packed chunk that `image` was made from; null if none.
       const char* of = nullptr;
       std::string image;
       // Per row where its value begins in `image`; kAbsent if it has none. Then
@@ -89,9 +91,13 @@ class ColumnStore {
     std::string_view bytes;
   };
   const Stream* Find(size_t column) const;
+  // `kept`: where to keep the unpacked chunk for the next call, or null.
   bool GetFrom(const Stream& stream, uint32_t row, std::string* value,
                Reader::Chunk* kept = nullptr) const;
+  // Unpacks a chunk of `rows` rows and finds where each value begins.
   static bool Unfold(std::string_view chunk, uint32_t rows, Reader::Chunk* out);
+  // Whether reading any row stays inside the stream. Done once, so that the
+  // read functions need no checks of their own for that.
   bool CheckStream(const Stream& stream) const;
 
   std::string_view payload_;

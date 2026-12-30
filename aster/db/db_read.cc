@@ -1,4 +1,9 @@
 // Read path of aster::Db. Everything here works on one immutable View.
+//
+// A search asks every memtable and segment for its best rows and merges the
+// lists (SearchTarget). A search in several fields or columns does that for
+// each, then scores all candidates everywhere and fuses the scores
+// (SearchTargets). See docs/indexing.md §4.2, §4.4 and §4.5.
 
 #include <algorithm>
 #include <chrono>
@@ -46,6 +51,8 @@ Timestamp Db::Impl::Now() const {
 
 Db::Impl::Reading Db::Impl::Read() const {
   Reading reading;
+  // The view first, then the memtables: a write acknowledged before this is
+  // either in a segment of the view or within the snapshots.
   reading.view = CurrentView();
   for (const auto& stage : reading.view->frozen) {
     reading.memtables.push_back({&stage->rows, stage->rows.snapshot()});
@@ -59,6 +66,7 @@ Db::Impl::Reading Db::Impl::Read() const {
 Db::Impl::Located Db::Impl::FindInSegments(const View& view,
                                            std::string_view id, uint64_t hash,
                                            Timestamp now) {
+  // At most one segment has a visible version, so the first one found is it.
   for (const LiveSegment& s : view.segments) {
     const uint32_t row = s.segment->Find(id, hash);
     if (row == Segment::kNoRow) continue;
@@ -123,7 +131,9 @@ void Db::Impl::ForEachRow(const RowVisitor& visit) const {
   const Reading reading = Read();
   const auto& tables = reading.memtables;
 
-  // On equal versions the earlier write wins.
+  // Segments first. They hide each other's old rows already, so only the
+  // memtables can have something newer. On equal versions the earlier write
+  // wins.
   for (const LiveSegment& s : reading.view->segments) {
     const RowTable& rows = s.segment->rows();
     for (uint32_t i = 0; i < rows.size(); ++i) {
@@ -143,6 +153,8 @@ void Db::Impl::ForEachRow(const RowVisitor& visit) const {
             rows.tombstone(i) || (expires != 0 && expires <= reading.now));
     }
   }
+  // Then each memtable, against the segments and the other memtables. The
+  // first check skips entries replaced within the same memtable.
   for (size_t t = 0; t < tables.size(); ++t) {
     for (uint32_t entry = 0; entry < tables[t].snapshot; ++entry) {
       const Row& row = tables[t].rows->row(entry);
@@ -206,6 +218,8 @@ Result<std::vector<SearchHit>> Db::Impl::Search(
   const std::vector<Target>& targets = resolved.value();
   if (targets.empty()) return std::vector<SearchHit>{};
 
+  // `like` and `exclude` are removed from the hits below; ask for one more
+  // each, so that the result is still full.
   const auto want = static_cast<uint32_t>(std::min<uint64_t>(
       uint64_t{request.top_k} + request.offset +
           (request.like.empty() ? 0 : 1) + (request.exclude.empty() ? 0 : 1),
@@ -240,6 +254,7 @@ Result<std::vector<Db::Impl::Target>> Db::Impl::ResolveTargets(
     return Status::InvalidArgument("search by vector or like, not both");
   }
   std::vector<Target> targets;
+  // Written this way round, NaN is refused too.
   if (!(request.weight >= 0.0f) || !std::isfinite(request.weight)) {
     return Status::InvalidArgument("weights must not be negative");
   }
@@ -259,6 +274,8 @@ Result<std::vector<Db::Impl::Target>> Db::Impl::ResolveTargets(
     }
     return targets;
   }
+  // A single vector without a name: the one given, or that of the row
+  // `like`.
   if (!schema_.named()) {
     if (!request.fields.empty()) {
       return Status::InvalidArgument(
@@ -284,6 +301,8 @@ Result<std::vector<Db::Impl::Target>> Db::Impl::ResolveTargets(
     return targets;
   }
 
+  // Named vectors: those of the request, or of the row `like`, of which
+  // `fields` may choose some.
   if (!request.vector.empty()) {
     return Status::InvalidArgument("name the vector to search");
   }
@@ -390,7 +409,9 @@ Result<Db::Impl::Target> Db::Impl::ResolveMatch(
   }
   if (terms.empty()) return target;
 
-  // Rows of memtables that match, with the statistics that scores need.
+  // Memtables have no inverted index: go through their rows once, for the
+  // statistics that scores need and for the rows that match. Statistics
+  // count every entry, also replaced ones, as the indexes of segments do.
   const bool text = info.type != ColumnType::kSparse;
   std::vector<double> rows_with(terms.size());
   double rows = 0;
@@ -417,6 +438,7 @@ Result<Db::Impl::Target> Db::Impl::ResolveMatch(
       } else {
         any = FindField(row.fields, column).has_value();
       }
+      // From here on only rows that may be returned.
       if (!any || row.dead(reading.now)) continue;
       if (!std::includes(row.tags.begin(), row.tags.end(), request.tags.begin(),
                          request.tags.end())) {
@@ -429,6 +451,8 @@ Result<Db::Impl::Target> Db::Impl::ResolveMatch(
     }
   }
   if (text) {
+    // One set of statistics for all segments and memtables, so that their
+    // scores can be compared.
     match.request.bm25.k1 = info.text.k1;
     match.request.bm25.b = info.text.b;
     for (const LiveSegment& s : reading.view->segments) {
@@ -502,7 +526,7 @@ Status Db::Impl::AddColumns(const Reading& reading,
   std::sort(wanted.begin(), wanted.end());
   wanted.erase(std::unique(wanted.begin(), wanted.end()), wanted.end());
   // Segment by segment and in the order of the rows, so that no part of a
-  // column is unpacked twice.
+  // column is unpacked twice. Rows in memtables have a null segment.
   std::vector<std::pair<Located, SearchHit*>> rows;
   rows.reserve(hits->size());
   for (SearchHit& hit : *hits) {
@@ -557,6 +581,7 @@ std::vector<SearchHit> Db::Impl::SearchTargets(
   const size_t n = targets.size();
   constexpr float kMissing = std::numeric_limits<float>::quiet_NaN();
 
+  // Collect the candidates of all targets, each row once.
   std::unordered_map<RowId, size_t> position;
   std::vector<SearchHit> rows;
   for (const Target& target : targets) {
@@ -568,7 +593,8 @@ std::vector<SearchHit> Db::Impl::SearchTargets(
   }
 
   // Score every candidate in every field: they all store their vectors
-  // together, so this costs one lookup each.
+  // together, so this costs one lookup each. `scores` has n values per
+  // candidate, NaN where the row has nothing to compare.
   struct InSegment {
     std::vector<std::unique_ptr<PackedQuery>> queries;  // n
     std::vector<std::pair<uint32_t, size_t>> rows;      // position, candidate
@@ -613,6 +639,7 @@ std::vector<SearchHit> Db::Impl::SearchTargets(
         continue;
       }
       const uint32_t slot = (*slots)[row.position];
+      // The row does not have this vector.
       if (slot >= vectors->size()) continue;
       if (in->queries[t] == nullptr) {
         // The segment keeps the vectors, and the view the segment.
@@ -622,6 +649,9 @@ std::vector<SearchHit> Db::Impl::SearchTargets(
       if (in->queries[t]->ok()) score = in->queries[t]->Precise(slot);
     }
   }
+  // Words and sparse vectors of rows in segments: the inverted lists are
+  // read once for all candidates, which ScoreRows() takes in ascending
+  // order.
   for (auto& [segment, in] : segments) {
     std::sort(in.rows.begin(), in.rows.end());
     std::vector<uint32_t> positions;
@@ -639,6 +669,7 @@ std::vector<SearchHit> Db::Impl::SearchTargets(
     }
   }
 
+  // Hand the scores over by name, and rank.
   std::vector<FusionField> fields;
   for (const Target& target : targets) {
     if (target.match != nullptr) {
@@ -673,6 +704,7 @@ std::vector<bool> Db::Impl::FarSegments(const View& view,
       (options_.metric != Metric::kL2 && options_.metric != Metric::kCosine)) {
     return far;
   }
+  // -1 where there is nothing to compare: such a segment is never far.
   std::vector<double> dist(n, -1.0);
   double best = std::numeric_limits<double>::infinity();
   for (size_t i = 0; i < n; ++i) {
@@ -721,6 +753,8 @@ struct Source {
   size_t row_count() const {
     return memtable != nullptr ? snapshot : segment->row_count();
   }
+  // Whether all hits are merged and there may be more. A list shorter than
+  // asked for is complete.
   bool RanDry() const { return next >= hits.size() && hits.size() >= want; }
 };
 
@@ -734,6 +768,7 @@ std::vector<SearchHit> Db::Impl::SearchTarget(
   if (match != nullptr && match->request.terms.empty()) return {};
   const VectorView query = target.vector;
   const VectorField& field = schema_.fields()[target.field];
+  // The request's setting, or else the default of the field.
   uint32_t effort = request.ef_search;
   if (field.index == IndexKind::kIvf) {
     effort = request.probes > 0 ? request.probes : probes_[target.field].load();
@@ -745,6 +780,8 @@ std::vector<SearchHit> Db::Impl::SearchTarget(
   // Oldest first: on equal versions the lower index wins.
   std::vector<Source> sources;
   sources.reserve(view.segments.size() + view.frozen.size() + 1);
+  // Searches by tags are promised to be exact, and centroids say nothing
+  // about words.
   const std::vector<bool> far =
       request.tags.empty() && match == nullptr
           ? FarSegments(view, query)
@@ -786,6 +823,8 @@ std::vector<SearchHit> Db::Impl::SearchTarget(
           sources[i].memtable->Find(id, hash, sources[i].snapshot);
       if (entry == ConcurrentMemtable::kNone) continue;
       const RowStamp other = StampOf(sources[i].memtable->row(entry));
+      // The same rule as in FindNewest(): sources are in order of age,
+      // and on equal versions the older one wins.
       if (i < from ? !NewerThan(stamp, other) : NewerThan(other, stamp)) {
         return true;
       }
@@ -795,6 +834,7 @@ std::vector<SearchHit> Db::Impl::SearchTarget(
     return sealed.found() && !NewerThan(stamp, sealed.stamp);
   };
 
+  // Fills s.hits with the best s.want rows of a source.
   const auto fetch = [&](Source& s) {
     const ScopedStop stop(request.cancel);
     const auto want = static_cast<uint32_t>(s.want);
@@ -861,6 +901,8 @@ std::vector<SearchHit> Db::Impl::SearchTarget(
     for (Source& s : sources) fetch(s);
   }
 
+  // Merge the lists: take the best of their heads until there are enough
+  // hits that are not replaced.
   std::vector<SearchHit> results;
   while (results.size() < top_k) {
     size_t best = sources.size();

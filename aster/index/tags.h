@@ -1,5 +1,9 @@
 #pragma once
 
+// Which rows of a segment have which tags, in memory and as the tag block of an
+// SSTable (docs/sstable-format.md section 7.6). Used for filtered search:
+// docs/indexing.md section 7.
+
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -14,18 +18,13 @@
 
 namespace aster {
 
-// Sparse bitmap over row ordinals with a roaring-compatible API.
-//
-// Sorted unique uint32 ordinals + dense little-endian bitset
-// serialization matching docs/sstable-format.md §7.6 `roaring_blob` (the
-// format already written by SSTables). Call sites use Add / Contains / And /
-// Cardinality / Serialize so a future CRoaring backend can drop in without
-// changing TagIndex or search callers. No third-party dep — keeps Tiny /
-// baremetal builds working.
+// Set of row ordinals. A sorted list in memory, despite the name; a bitset or a
+// list in files.
 class TagBitmap {
  public:
   TagBitmap() = default;
 
+  // Constant time in ascending order; otherwise moves what comes after it.
   void Add(uint32_t ordinal);
   bool Contains(uint32_t ordinal) const;
   uint32_t Cardinality() const {
@@ -39,8 +38,8 @@ class TagBitmap {
 
   const std::vector<uint32_t>& ordinals() const { return ordinals_; }
 
-  // Dense little-endian bitset over [0, universe_size). Matches current
-  // SSTable tag payloads (portable Roaring bytes land when CRoaring is wired).
+  // Dense little-endian bitset over [0, universe_size), as in SSTables.
+  // Ordinals beyond that are left out, both ways.
   std::string SerializeDense(uint32_t universe_size) const;
   static TagBitmap DeserializeDense(std::string_view blob,
                                     uint32_t universe_size);
@@ -75,12 +74,14 @@ class TagIndex {
   }
 
   // Tells for single rows whether they have all of some tags, without listing
-  // the rows that do. The index must outlive it.
+  // the rows that do. The index must outlive it. `wanted` must not be empty,
+  // and Matches() may only be called when estimate() is not 0.
   class Filter {
    public:
     Filter(const TagIndex& index, const std::set<std::string>& wanted);
     bool Matches(uint32_t row) const;
-    // Matching rows: exact for one tag, from a sample for several.
+    // Matching rows: exact for one tag, from a sample for several. So 0 may
+    // also mean that matches are rare.
     uint32_t estimate() const { return estimate_; }
 
    private:
@@ -140,7 +141,8 @@ class TagIndexBuilder {
   std::map<std::string, TagBitmap, std::less<>> tags_;
 };
 
-// Adaptive over-fetch for filtered ANN (docs/indexing.md §7):
+// How many candidates the embedded Db asks each source for when a search has
+// tags; sigma is the share of rows that match:
 //   fetch_k ← clamp(k / max(σ, σ_min), 2k+16, max(ef_search, 2k+16))
 // Unfiltered callers should use BaseFetchK(k) (= 2k+16).
 inline uint32_t BaseFetchK(uint32_t k) { return k * 2u + 16u; }
