@@ -1,3 +1,6 @@
+// Firmware for an ESP32: runs the smoke test (smoke.h) once and prints the
+// result to the serial port. native_main.cpp does the same on the host.
+
 #include <Arduino.h>
 
 #include "smoke.h"

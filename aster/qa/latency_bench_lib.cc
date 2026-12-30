@@ -1,3 +1,6 @@
+// Loads everything into one segment and builds its graph before the clock
+// starts, so that only Db::Search is timed, on one thread.
+
 #include "aster/qa/latency_bench_lib.h"
 
 #include <algorithm>
@@ -134,7 +137,6 @@ bool Run(std::string_view scale, bool print, double p50_threshold_ms,
   if (out == nullptr) return false;
   const ScaleConfig& cfg = Resolve(scale);
 
-  // CI might override thresholds, but defaults keep docs/tasks expectations.
   const double gate_ms =
       p50_threshold_ms > 0.0 ? p50_threshold_ms : cfg.p50_threshold_ms;
 

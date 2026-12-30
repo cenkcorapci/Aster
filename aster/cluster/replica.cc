@@ -1,5 +1,9 @@
 // What a node does for the others. Nothing here may ask another node, or two
 // of them could wait for each other with all their threads.
+//
+// A request about a copy begins with the record of its collection. Admit lets
+// it in if this node knows no later one, and the gate of the collection then
+// keeps record and files as they are until the request is done.
 
 #include <algorithm>
 #include <bit>
@@ -146,7 +150,8 @@ bool ClusterCatalog::Admit(const KnownRecord& record, Hold* hold,
       return false;
     }
   }
-  // Does nothing unless the record is news.
+  // Does nothing unless the record is news. Before entering the gate, which it
+  // may have to close.
   if (auto st = Learn(record); !st.ok()) {
     *reply = Refuse(Status::Unavailable("node " + self_ + ": " + st.message()));
     return false;
@@ -157,6 +162,7 @@ bool ClusterCatalog::Admit(const KnownRecord& record, Hold* hold,
     hold->record = hold->entry().known;
     hold->copy = hold->entry().copy;
   }
+  // The sender has to go on with the later record.
   if (hold->record->LaterThan(record)) {
     Writer out;
     Encode(*hold->record, &out);
@@ -210,6 +216,7 @@ Reply ClusterCatalog::ApplyRows(Hold& hold, Db& db, Reader& in,
   const Status st = limited ? db.UpsertBatch(std::move(to_apply))
                             : db.Merge(std::move(to_apply));
   if (!st.ok()) return Refuse(st);
+  // Tells the coordinator if a row it timed lost against a newer version.
   Timestamp newer = 0;
   const std::vector<Db::RowState> states = db.States(timed);
   for (size_t i = 0; i < states.size(); ++i) {
@@ -222,6 +229,22 @@ Reply ClusterCatalog::ApplyRows(Hold& hold, Db& db, Reader& in,
   return Answered(out);
 }
 
+// What follows the record in a request -> the answer. `complete`: whether this
+// copy may count for quorum reads.
+//
+//   kState                  -> [complete][ready]
+//   kWrite, kMerge
+//     [u64 now][rows]       -> [u64 timestamp of a newer version, or 0]
+//   kGet [id]               -> [complete][no or one row]
+//   kSearch [search]        -> [complete][hits]
+//   kStates [ids]           -> n x [found][tombstone][timestamp][version]
+//   kFlush, kCompact        -> [seconds of flush][of index build], as doubles
+//   kStats                  -> [complete][5 x u64][merge pending][column bytes]
+//   kDigest                 -> [complete] kBuckets x [u64 digest][u32 rows]
+//   kList [bit per bucket]  -> n x [id][timestamp][version][tombstone]
+//                                  [forgettable]
+//   kFetch [ids]            -> [u32 ids looked at][rows]
+//   kDirty [node]           -> nothing
 Reply ClusterCatalog::HandleCopy(uint8_t op, Reader in) const {
   const RecordPtr record = TakeRecord(&in);
   if (record == nullptr) return Malformed();

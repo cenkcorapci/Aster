@@ -9,6 +9,11 @@
 // Backends:
 //   --backend local   per-node durable directories under --data-dir
 //   --backend memory  in-memory Dbs (fast correctness)
+//   --backend minio   like local, with a copy of every node's files in
+//                     --object-dir, a plain directory in place of a bucket
+//
+// All nodes are Dbs in this process, placed by the library code in
+// aster/distributed. This does not measure `aster serve` in a cluster.
 //
 //   bazel run //aster/bench:scale-bench -- --profile smoke
 //   bazel run //aster/bench:scale-bench -- --min-nodes 15 --max-nodes 50
@@ -313,6 +318,8 @@ bool GetAny(std::vector<NodeStore>& nodes, Ring& ring, uint32_t rf,
   return false;
 }
 
+// Asks every node. A document is on several of them, so each id counts once,
+// with its best score.
 std::vector<SearchHit> ScatterGather(std::vector<NodeStore>& nodes,
                                      const std::vector<float>& query,
                                      uint32_t top_k) {

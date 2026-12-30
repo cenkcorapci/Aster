@@ -1,3 +1,7 @@
+// The coordinator asks one replica after the other. Hints are kept in memory
+// and, with a directory, in a file HINTS that is rewritten at every change:
+// [magic][u32 count] count x [node][row], numbers little-endian.
+
 #include "aster/distributed/replication.h"
 
 #include <fcntl.h>
@@ -58,6 +62,7 @@ bool GetString(std::istream& in, std::string* value) {
   return in.good();
 }
 
+// Stores neither Row::fields nor Row::expires_at.
 bool WriteRow(std::ostream& out, const Row& row) {
   if (!PutString(out, row.id)) return false;
   PutU64(out, row.timestamp);
@@ -125,6 +130,7 @@ Status SyncFile(const std::string& path) {
 
 }  // namespace
 
+// The newest version of each row that a node has missed.
 struct Coordinator::HintJournal {
   using HintsByKey = std::map<RowId, Row>;
   using HintsByNode = std::map<NodeId, HintsByKey>;
@@ -185,6 +191,8 @@ struct Coordinator::HintJournal {
     if (node_it->second.empty()) hints_.erase(node_it);
   }
 
+  // Writes a new file, then renames it, so that a crash leaves the old or the
+  // new one. Syncing the directory makes the rename durable.
   Status Save() const {
     if (directory_.empty()) return Status::Ok();
     const std::string temp = Path() + ".tmp";
@@ -363,6 +371,7 @@ Status Coordinator::DrainHints(const NodeId& id) {
 
   const HintJournal::HintsByKey* pending = hints_->For(id);
   if (pending == nullptr) return Status::Ok();
+  // A copy, as Erase changes what `pending` points to.
   std::vector<Row> rows;
   rows.reserve(pending->size());
   for (const auto& [_, row] : *pending) rows.push_back(row);

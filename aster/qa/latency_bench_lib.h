@@ -1,5 +1,9 @@
 #pragma once
 
+// Measures the latency of searches in one HNSW segment over synthetic vectors,
+// against a limit. Used by the latency_bench binary and its tests;
+// docs/bench-latency.md describes scales and output.
+
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -32,9 +36,11 @@ struct Result {
 
 // Deterministic latency bench for ANN search.
 //
-// `scale` selects a fixed dataset + workload configuration.
+// `scale` selects a fixed dataset + workload configuration: "ci", or else the
+// small "smoke". A threshold of 0 or less stands for that of the scale.
 // When `out_json_path` is non-empty, the bench writes one JSON object.
-// Returns true when `p50_ms < p50_threshold_ms`.
+// Returns true when `p50_ms < p50_threshold_ms`, false also if something
+// failed. Ends the process if the index cannot be built.
 bool Run(std::string_view scale, bool print, double p50_threshold_ms,
          std::string_view out_json_path, Result* out);
 

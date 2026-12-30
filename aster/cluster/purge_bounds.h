@@ -1,5 +1,9 @@
 #pragma once
 
+// How far each collection may forget deletes. Set by repair.cc and replica.cc,
+// read by the merges of the local Catalog. In a header of its own because only
+// these need the definition.
+
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -12,6 +16,7 @@ namespace aster::cluster {
 // may forget them (tla/AsterTombstones.tla). Shared with the Catalog, which
 // asks from the threads that merge.
 struct ClusterCatalog::PurgeBounds {
+  // In microseconds. 0, also for an unknown collection: forget nothing.
   Timestamp Get(const std::string& name) const {
     std::lock_guard lock(mu);
     const auto it = bounds.find(name);

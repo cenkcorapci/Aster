@@ -3,6 +3,11 @@
 //   bazel run -c opt //aster/bench:ann_raw_bench -- \
 //     --train train.f32 --queries queries.f32 --gt gt.i32 \
 //     --n 60000 --nq 1000 --dim 784 --k-gt 100 --metric l2
+//
+// Prints speed and recall for every --ef. With --tagged P, P percent of the
+// rows have a tag, and exact search among them is compared with fast_tags. With
+// --self N, about N rows are also searched by their own vector.
+// docs/ram-efficiency.md and benchmarks/aster_lab use it.
 
 #include <algorithm>
 #include <chrono>
@@ -200,6 +205,7 @@ int main(int argc, char** argv) {
           train.begin() + static_cast<std::ptrdiff_t>(j * dim),
           train.begin() + static_cast<std::ptrdiff_t>((j + 1) * dim));
       row.timestamp = static_cast<aster::Timestamp>(j + 1);
+      // Multiplying by this prime spreads the tagged rows evenly over the ids.
       if (static_cast<double>(j * 2654435761u % 1000000) < tagged * 1e4) {
         row.tags.insert("t");
       }

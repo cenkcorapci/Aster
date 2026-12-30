@@ -1,4 +1,10 @@
 // Requests of clients: which copies to ask, and what to make of the answers.
+// Any node can do this for any collection, with or without a copy of its own.
+//
+// Every request to a copy carries the record it was made for. If an answer has
+// a later one (LearnFrom), the request starts over with that, so that answers
+// of two different sets of nodes are never added up. The reasons are in
+// docs/consistency.md, "How it works: a cluster".
 
 #include <algorithm>
 #include <bit>
@@ -23,11 +29,15 @@ constexpr auto kMaintenanceTime = std::chrono::hours(1);
 constexpr Timestamp kMaxClockSkew = 3'600'000'000;
 // How soon a stopped query stops waiting for other nodes.
 constexpr auto kCancelCheck = std::chrono::milliseconds(50);
+// Attempts that changes by others may spoil before a request gives up.
 constexpr int kMaxTries = 8;
+// Rounds of a search that finds outdated hits. The last one returns what is
+// current among them.
 constexpr int kMaxSearchRounds = 4;
 
 // Decides between writes with the same timestamp, the same way everywhere.
 Version ContentVersion(const Row& row) {
+  // The highest there is: a delete wins over a write of the same time.
   constexpr Version kDelete = ~Version{0};
   if (row.tombstone) return kDelete;
   uint64_t hash = Hash64(row.metadata, row.vector.size());
@@ -59,6 +69,9 @@ bool Whole(const Reply& reply) {
 
 bool ClusterCatalog::Need::Met(const std::vector<std::string>& whole,
                                const std::vector<std::string>& any) const {
+  // During a move, a majority of the old copies and of the new ones must take
+  // part, so that requests overlap with those before and after it. New copies
+  // need not be complete: they are still being made.
   const size_t old_whole = CountOf(old_, whole);
   switch (level_) {
     case Consistency::kOne:
@@ -119,6 +132,7 @@ std::vector<ClusterCatalog::Answer> ClusterCatalog::AskAll(
     }
     gathered->cv.notify_all();
   };
+  // Sends to the nodes up to `end`. This node does its part on this thread.
   size_t sent = 0;
   const auto send_until = [&](size_t end) {
     bool here = false;
@@ -148,6 +162,8 @@ std::vector<ClusterCatalog::Answer> ClusterCatalog::AskAll(
     if ((all_sent && all_answered) || Clock::now() >= deadline) {
       return gathered->answers;
     }
+    // One more node if one failed, or nothing has come for a while. Those that
+    // did not answer are asked last by later requests.
     if (!all_sent && (all_answered || gathered->failures > failures ||
                       Clock::now() >= patience)) {
       failures = gathered->failures;
@@ -177,6 +193,9 @@ std::vector<ClusterCatalog::Answer> ClusterCatalog::AskAll(
 
 std::pair<std::vector<std::string>, size_t> ClusterCatalog::ReadOrder(
     const Record& record, const Need& need) const {
+  // Ranks: 0 this node, if its copy is complete; 1 other old copies; 2 nodes
+  // that only the move adds; 3 this node with an incomplete copy; 4 slow; 5
+  // down.
   struct Candidate {
     int rank;
     uint64_t order;
@@ -213,6 +232,7 @@ std::pair<std::vector<std::string>, size_t> ClusterCatalog::ReadOrder(
   size_t initial = 0;
   for (const Candidate& candidate : candidates) {
     nodes.push_back(candidate.node);
+    // As many as are enough if all of them have what they should.
     if (initial == 0 && need.Met(nodes, nodes)) initial = nodes.size();
   }
   return {nodes, initial == 0 ? nodes.size() : initial};
@@ -277,6 +297,7 @@ void ClusterCatalog::MarkDirty(const std::string& name,
 }
 
 Timestamp ClusterCatalog::NextTimestamp(Timestamp after) const {
+  // Never the same twice, also when the clock is set back.
   const Timestamp now = WallMs() * 1000;
   Timestamp last = last_timestamp_.load();
   for (;;) {
@@ -291,7 +312,9 @@ Timestamp ClusterCatalog::NextTimestamp(Timestamp after) const {
 
 Status ClusterCatalog::WriteRows(const std::string& name, std::vector<Row> rows,
                                  const WriteOptions& options) {
-  std::vector<Row*> timed;  // by this server
+  // Rows that got their timestamp from this server. Those with one of the
+  // client keep it, whatever is newer.
+  std::vector<Row*> timed;
   for (Row& row : rows) {
     row.version = ContentVersion(row);
     if (options.now != 0 && row.timestamp == options.now) timed.push_back(&row);
@@ -345,6 +368,7 @@ Status ClusterCatalog::WriteRows(const std::string& name, std::vector<Row> rows,
         newer = std::max(newer, Reader(answer.reply.body).U64());
       }
     }
+    // Otherwise again, with a timestamp after `newer`.
     if (newer == 0 || newer > WallMs() * 1000 + kMaxClockSkew) {
       return Status::Ok();
     }
@@ -397,6 +421,7 @@ Result<std::vector<Row>> ClusterCatalog::FetchRows(
                                : reply.status;
     }
     Reader in(reply.body);
+    // An answer is limited in size, so it may cover only the first ids.
     const uint32_t looked_at = in.U32();
     auto some = DecodeRows(&in);
     if (!some.ok()) return some.status();
@@ -426,6 +451,8 @@ Status ClusterCatalog::Repair(
     }
     return status;
   };
+  // Gets every row once from a node that has it, then gives each node what it
+  // lacks.
   std::map<std::string, std::set<RowId>> wanted;  // holder -> ids
   for (const auto& [_, ids] : behind) {
     for (const RowId& id : ids) wanted[holders.at(id)].insert(id);
@@ -497,6 +524,7 @@ Result<Row> ClusterCatalog::ReadRow(
     if (LearnFrom(answers)) continue;
     if (!met(answers)) return Failure(answers);
 
+    // A tombstone with timestamp 0 stands for a document that nobody has.
     Row newest;
     newest.tombstone = true;
     std::string holder;
@@ -554,6 +582,7 @@ Result<bool> ClusterCatalog::MergeHits(const KnownRecord& record,
     std::string node;
     std::vector<SearchHit> hits;
   };
+  // Step 1: if all copies found the same versions, that is the result.
   std::vector<List> lists;
   for (const Answer& answer : answers) {
     if (!answer.reply.ok()) continue;
@@ -575,7 +604,8 @@ Result<bool> ClusterCatalog::MergeHits(const KnownRecord& record,
     return true;
   }
 
-  // A hit may have been replaced or deleted where it is missing.
+  // Step 2: ask the same copies which version they have of every hit. A hit may
+  // have been replaced or deleted where it is missing.
   std::unordered_set<RowId> seen;
   std::vector<RowId> ids;
   for (const List& list : lists) {
@@ -633,6 +663,8 @@ Result<bool> ClusterCatalog::MergeHits(const KnownRecord& record,
     return Failure(states);
   }
 
+  // Step 3: bring copies up to date before anybody hears of these versions, as
+  // in ReadRow.
   Behind behind;
   std::unordered_map<RowId, std::string> holders;
   for (size_t node = 0; node < rows.size(); ++node) {
@@ -653,6 +685,7 @@ Result<bool> ClusterCatalog::MergeHits(const KnownRecord& record,
     }
   }
 
+  // Step 4: join the lists without the hits that are outdated.
   bool outdated = false;
   std::unordered_map<RowId, SearchHit> best;
   for (List& list : lists) {
@@ -702,6 +735,8 @@ Result<std::vector<SearchHit>> ClusterCatalog::Find(
   }
   const uint32_t offset = request.offset;
   const uint32_t top_k = request.top_k;
+  // Each copy returns the hits to skip too, as only the joined list shows which
+  // ones they are.
   request.top_k += offset;
   request.offset = 0;
 
@@ -736,6 +771,7 @@ Result<std::vector<SearchHit>> ClusterCatalog::Find(
     }
     if (LearnFrom(answers)) continue;
     if (!met(answers)) return Failure(answers);
+    // One complete copy decides alone; there is nothing to compare.
     if (level == Consistency::kOne) {
       std::erase_if(answers, [](const Answer& a) { return !Whole(a.reply); });
       answers.resize(1);
@@ -909,6 +945,8 @@ size_t ClusterCatalog::StopQueries(const std::string& id,
 }
 
 UsageStats ClusterCatalog::Usage() const {
+  // Sizes are of the copies here, operations those that clients asked of this
+  // node.
   UsageStats usage = local_->Usage();
   usage.upserts = upserts_.load();
   usage.deletes = deletes_.load();

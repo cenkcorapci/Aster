@@ -1,5 +1,9 @@
 #pragma once
 
+// Placement of rows by consistent hashing. Library code: servers in a cluster
+// (aster/cluster) place whole collections in another way and do not use it. The
+// demo in aster/cli, the scale bench and Coordinator (replication.h) do.
+
 #include <cstdint>
 #include <map>
 #include <set>
@@ -13,7 +17,7 @@ namespace aster {
 using NodeId = std::string;
 
 // Consistent hashing ring with virtual nodes, Cassandra-style
-// (docs/design.md, "Cluster topology"). Every physical node owns
+// (docs/indexing.md, "Placement and replication"). Every physical node owns
 // `vnodes_per_node` tokens; a key belongs to the first vnode clockwise from
 // hash(key), and replicas are the next RF distinct physical nodes clockwise.
 class Ring {
@@ -21,6 +25,7 @@ class Ring {
   explicit Ring(uint32_t vnodes_per_node = 256)
       : vnodes_per_node_(vnodes_per_node) {}
 
+  // Both do nothing if the node is there already, or is not.
   void AddNode(const NodeId& node);
   void RemoveNode(const NodeId& node);
 

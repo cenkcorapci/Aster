@@ -530,8 +530,7 @@ int main(int argc, char** argv) {
   }
 #endif
 
-  // Isolation smoke: search one collection, ensure hits belong to it only
-  // (ids are namespaced by construction; verify list count matches).
+  // Every tenant must have got a collection for each of its indexes.
   const auto listed = catalog.value()->ListCollections();
   const size_t expected = static_cast<size_t>(cfg.tenants) * specs.size();
   if (listed.size() != expected) {

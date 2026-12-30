@@ -1,5 +1,10 @@
 #pragma once
 
+// The catalog of a server that belongs to a cluster. `aster serve` uses it in
+// place of the Catalog of a single node; both are a CollectionStore. The files
+// that implement it are listed at the class. docs/cluster.md describes the
+// cluster to its users, and docs/consistency.md why it works.
+
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -30,7 +35,7 @@ struct NodeAddress {
   uint16_t port = 0;
 };
 
-// "id=host:port".
+// Parses "id=host:port". An IPv6 address may be in brackets.
 Result<NodeAddress> ParseNode(const std::string& text);
 
 struct ClusterOptions {
@@ -66,10 +71,15 @@ struct ClusterOptions {
 //   repair.cc       heartbeats, moving and comparing copies
 class ClusterCatalog : public CollectionStore {
  public:
+  // Checks the options, opens the collections in `local.data_dir` and starts to
+  // listen. Joining the cluster goes on in the background: see Ready().
   static Result<std::unique_ptr<ClusterCatalog>> Open(ClusterOptions options,
                                                       Catalog::Options local);
+  // Ends requests to other nodes and waits for those in progress here.
   ~ClusterCatalog() override;
 
+  // Changes of collections need a majority of all nodes, and fail with
+  // kUnavailable without one. They may take effect later nevertheless.
   Status CreateCollectionCreated(const std::string& name) override;
   Status ConfigureCollection(const CollectionInfo& info) override;
   Status CreateCollection(const CollectionInfo& info) override;
@@ -79,6 +89,8 @@ class ClusterCatalog : public CollectionStore {
   std::vector<CollectionInfo> ListCollections() const override;
   Result<CollectionInfo> Describe(const std::string& name) const override;
 
+  // kUnavailable: too few copies answered in time. A write may be on some of
+  // them then, and spread to the others later.
   Status Write(const std::string& collection, std::vector<Row> rows,
                const WriteOptions& options) override;
   Status Remove(const std::string& collection, const RowId& id,
@@ -93,6 +105,7 @@ class ClusterCatalog : public CollectionStore {
   Status Flush(const std::string& collection,
                CatalogFlushStats* stats = nullptr) override;
   Status Compact(const std::string& collection) override;
+  // Only the copies on this node, unlike Flush.
   Status FlushAll(size_t* flushed) override;
   Status CatchUp() const override { return Refresh(); }
   Result<std::shared_ptr<const CollectionShape>> Shape(
@@ -100,6 +113,8 @@ class ClusterCatalog : public CollectionStore {
   UsageStats Usage() const override;
   Result<CollectionStats> Statistics(
       const std::string& collection) const override;
+  // Whether this node has joined, has met the others or waited long enough for
+  // them, and has complete copies of what it should have.
   bool Ready() const override;
   std::optional<ClusterState> Cluster() const override;
   QueryRegistry& queries() const override { return queries_; }
@@ -119,6 +134,8 @@ class ClusterCatalog : public CollectionStore {
     bool wipe = false;      // what is there must go first
     bool applied = false;   // the files are what the record says
   };
+  // The number of a round of agreement. Ordered; the id of the proposer keeps
+  // those of two nodes apart.
   struct Ballot {
     uint64_t round = 0;
     std::string node;
@@ -127,8 +144,11 @@ class ClusterCatalog : public CollectionStore {
   // Lets requests use a copy side by side, but not while it is being changed.
   class Gate {
    public:
+    // Waits while the gate is closed.
     void Enter();
     void Leave();
+    // Returns once nobody is inside. Never call it between Enter and Leave of
+    // the same thread.
     void Close();
     void Open();
     // Keeps requests out as long as it lives.
@@ -149,6 +169,8 @@ class ClusterCatalog : public CollectionStore {
     bool closed_ = false;
     size_t inside_ = 0;
   };
+  // What this node knows of one collection. Never removed, also when the
+  // collection is dropped.
   struct Entry {
     Gate gate;
     // The rest needs mu_. What `known` and `copy` say about files changes only
@@ -192,6 +214,7 @@ class ClusterCatalog : public CollectionStore {
     EntryPtr entry_;
   };
 
+  // Requests between nodes. The numbers are part of the protocol.
   enum Op : uint8_t {
     kPing = 1,
     kRecords,
@@ -234,6 +257,7 @@ class ClusterCatalog : public CollectionStore {
     std::vector<std::string> old_, next_;
     Consistency level_;
   };
+  // Whether these answers are enough. Called with a lock held: must be quick.
   using Judge = std::function<bool(const std::vector<Answer>&)>;
 
   ClusterCatalog(ClusterOptions options);
@@ -255,9 +279,12 @@ class ClusterCatalog : public CollectionStore {
   // or an error.
   using Change = std::function<Result<Record>(const Record& current)>;
   Result<RecordPtr> Propose(const std::string& name, const Change& change);
+  // The two votes of a round of agreement, and what this node knows. The
+  // formats are at the definitions.
   Reply Prepare(std::string_view payload) const;
   Reply Accept(std::string_view payload) const;
   Reply Records(std::string_view payload) const;
+  // The same on two nodes that know the same records. Needs mu_.
   uint64_t RecordsDigestLocked() const;
   // The nodes that a collection should be on. With `keep`, those come first and
   // then what is up; without, it depends on the configuration only.
@@ -266,13 +293,17 @@ class ClusterCatalog : public CollectionStore {
       const std::vector<std::string>* keep) const;
   // Starts a move if the collection should be elsewhere.
   Status Rearrange(Record* record) const;
+  // `placeholder`: only takes the name; ConfigureCollection says the rest.
   Status Create(const CollectionInfo& info, bool placeholder);
+  // The CLUSTER file in the data directory: records, votes, state of copies.
+  // Save takes save_mu_ and mu_.
   Status Load();
   Status Save() const;
   // Until this returns true, the node knows less than it should.
   bool TryJoin();
 
   // --- coordinator.cc ---
+  // One request to one node, which may be this one.
   Reply Ask(const std::string& node, uint8_t op, std::string_view payload,
             Clock::time_point deadline) const;
   // Sends a request to the first `initial` nodes, and to one more whenever one
@@ -289,8 +320,10 @@ class ClusterCatalog : public CollectionStore {
                                                         const Need& need) const;
   // True if an answer showed that `record` is out of date.
   bool LearnFrom(const std::vector<Answer>& answers) const;
+  // The error for the client when `answers` were not enough.
   static Status Failure(const std::vector<Answer>& answers);
   Clock::time_point Deadline() const;
+  // In microseconds. Later than `after` and all that this node gave before.
   Timestamp NextTimestamp(Timestamp after) const;
   Status WriteRows(const std::string& name, std::vector<Row> rows,
                    const WriteOptions& options);
@@ -317,8 +350,10 @@ class ClusterCatalog : public CollectionStore {
                          const std::vector<Answer>& answers, bool last_try,
                          Clock::time_point deadline,
                          std::vector<SearchHit>* out) const;
-  // Whether all nodes are of a release that knows columns and expiry.
+  // Whether all nodes that are up know columns, expiry and virtual nodes, as
+  // far as the collection has them.
   Status CheckLevel(const CollectionInfo& info) const;
+  // Has `node` compared soon, because it may lack a write.
   void MarkDirty(const std::string& name, const std::string& node) const;
   Peer* FindPeer(const std::string& id) const;
 
@@ -330,9 +365,11 @@ class ClusterCatalog : public CollectionStore {
   bool Admit(const KnownRecord& record, Hold* hold, Reply* reply) const;
   // The record that a request begins with; null if it is malformed.
   RecordPtr TakeRecord(Reader* in) const;
+  // `limited`: the limits of the collection hold, as for writes of clients.
   Reply ApplyRows(Hold& hold, Db& db, Reader& in, bool limited) const;
 
   // --- repair.cc ---
+  // Asks how the node is, and for its records if they differ.
   void Heartbeat(Peer& peer);
   void MaintenanceLoop();
   // One pass over the collections. True if there is more to do now.
@@ -342,6 +379,7 @@ class ClusterCatalog : public CollectionStore {
   // round too. NotFound if that one is not complete.
   Status Sync(const EntryPtr& entry, const RecordPtr& record,
               const std::string& node, bool both);
+  // Sets up to when merges here may forget deletes.
   void UpdatePurgeBound(const std::string& name, Entry& entry);
   bool Stopping() const { return stop_.load(); }
 
@@ -350,10 +388,13 @@ class ClusterCatalog : public CollectionStore {
   std::vector<std::string> node_ids_;
   std::string state_path_;
 
+  // Shared with callbacks of `local_`. Defined in purge_bounds.h.
   struct PurgeBounds;
   std::shared_ptr<PurgeBounds> bounds_;
   std::unique_ptr<Catalog> local_;
 
+  // Locks are taken in this order: a gate, apply_mu_, save_mu_, mu_. mu_ is
+  // never held while waiting for the disk or another node.
   mutable std::mutex mu_;
   mutable std::unordered_map<std::string, EntryPtr> entries_;
   bool joined_ = false;
@@ -364,6 +405,7 @@ class ClusterCatalog : public CollectionStore {
   mutable std::mutex apply_mu_;              // one collection at a time
 
   const Clock::time_point started_ = Clock::now();
+  // Highest timestamp given, and highest round of agreement seen.
   mutable std::atomic<Timestamp> last_timestamp_{0};
   mutable std::atomic<uint64_t> max_round_{0};
   mutable QueryRegistry queries_;
@@ -374,6 +416,7 @@ class ClusterCatalog : public CollectionStore {
   mutable std::mutex wake_mu_;
   mutable std::condition_variable wake_;
   mutable bool work_waiting_ = false;
+  // Makes the maintenance thread look for work at once.
   void Wake() const;
 
   std::unique_ptr<InternodeServer> server_;
@@ -387,8 +430,10 @@ inline constexpr uint32_t kLevel = 1;
 
 // Milliseconds since the epoch.
 uint64_t WallMs();
+// Of a generator per thread, seeded by the system. Not for secrets.
 uint64_t RandomBits();
 
+// Rows between nodes: a count, then each as in aster/db/row_codec.h.
 void EncodeRows(const std::vector<Row>& rows, Writer* out);
 Result<std::vector<Row>> DecodeRows(Reader* in);
 
@@ -405,6 +450,8 @@ struct RowVersion {
   bool tombstone = false;
   bool forgettable = false;  // a delete that all replicas know of
 };
+// The digests of all buckets, without deletes from before `purge_before`
+// (microseconds).
 std::vector<Bucket> DigestOf(const Db& db, Timestamp purge_before);
 // The versions of rows in the given buckets.
 std::unordered_map<RowId, RowVersion> VersionsOf(

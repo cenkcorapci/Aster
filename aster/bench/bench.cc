@@ -2,8 +2,9 @@
 //
 //   bazel run //aster/bench:aster-bench -- --help
 //
-// Emits JSON metrics on stdout (progress + detailed final). Designed for the
-// 50-node / 1B-vector / dim-4096 local kind profile (working set auto-scaled).
+// Emits JSON metrics on stdout (progress + detailed final). The Docker image
+// has it as aster-bench, and benchmarks/soak runs it in every pod of a local
+// cluster. Each process has a Db of its own; they do not talk to each other.
 
 #include <sys/resource.h>
 
@@ -44,6 +45,7 @@ struct Config {
   bool durable = true;
 };
 
+// Percentiles and mean of the last kCap samples.
 struct LatencyHist {
   static constexpr size_t kCap = 8192;
   std::vector<double> samples_ms;
@@ -94,6 +96,7 @@ struct Stats {
   std::atomic<uint64_t> gets{0};
 };
 
+// The most memory the process has used so far, not what it uses at the time.
 double RssMb() {
   struct rusage ru{};
   if (getrusage(RUSAGE_SELF, &ru) != 0) return 0.0;

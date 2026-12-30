@@ -3,13 +3,16 @@
 //   bazel run //aster/qa:write_bench -- [flags]
 //
 // Flags:
-//   --rows N          Number of upserts (default 200000)
-//   --dim D           Vector dimension (default 32)
-//   --flush-every N   Explicit Flush every N upserts (default 0 = size trigger)
+//   --rows N          Number of upserts (default 300000)
+//   --dim D           Vector dimension (default 8)
+//   --flush-every N   Explicit Flush every N upserts (default 8000; 0 = only
+//                     when the memtable is full)
 //   --data-dir PATH   Durable dir (default: mkdtemp under /tmp)
 //   --wal-sync MODE   always|everyms|never (default never for throughput)
-//   --warmup N        Upserts before timing (default 1000)
+//   --warmup N        Upserts before timing (default 2000)
 //   --json            Emit one JSON object on stdout
+//
+// docs/bench-write.md has results and how they were measured.
 
 #include <chrono>
 #include <cstdint>

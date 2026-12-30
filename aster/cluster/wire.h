@@ -1,5 +1,8 @@
 #pragma once
 
+// The encoding of messages between nodes (transport.h) and of the CLUSTER file
+// (schema.cc). Not used by clients.
+
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -22,6 +25,7 @@ class Writer {
     out_ += v;
   }
 
+  // Without a length: for what is encoded already.
   void Raw(std::string_view v) { out_ += v; }
 
   const std::string& str() const { return out_; }
@@ -45,6 +49,7 @@ class Writer {
 // everything reads as 0 or empty and ok() is false.
 class Reader {
  public:
+  // `in` is not copied. It must outlive the reader and what Bytes() returns.
   explicit Reader(std::string_view in) : in_(in) {}
 
   uint8_t U8() { return Number<uint8_t>(); }

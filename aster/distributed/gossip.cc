@@ -1,3 +1,7 @@
+// The state with the newer heartbeat wins (MergeState). Each node decides by
+// itself which others are dead (Tick), and takes that back when it hears of a
+// newer heartbeat.
+
 #include "aster/distributed/gossip.h"
 
 #include <algorithm>

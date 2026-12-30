@@ -1,3 +1,6 @@
+// The tokens of a node depend only on its id, so every ring with the same nodes
+// gives the same answers, in whatever order they were added.
+
 #include "aster/distributed/ring.h"
 
 #include <algorithm>
@@ -34,6 +37,8 @@ std::vector<NodeId> Ring::GetReplicas(const RowId& key, uint32_t rf) const {
   if (tokens_.empty() || rf == 0) return replicas;
 
   const uint64_t token = Hash64(key);
+  // The first token at or after that of the key; past the last one, the ring
+  // begins again.
   auto it = tokens_.lower_bound(token);
 
   // Walk clockwise, collecting distinct physical nodes.

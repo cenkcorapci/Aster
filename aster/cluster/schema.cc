@@ -5,7 +5,8 @@
 // key: a majority promises to ignore earlier rounds and tells what it accepted
 // last; the change is applied to the latest of that; a majority accepts the
 // result. Nodes then learn it, from the proposer, from any request about the
-// collection, or by comparing notes in heartbeats.
+// collection, or by comparing notes in heartbeats. See docs/consistency.md,
+// "Why collections can move while in use".
 
 #include <algorithm>
 #include <fstream>
@@ -20,6 +21,7 @@ namespace aster::cluster {
 namespace {
 
 constexpr std::string_view kStateHeader = "ASTER-CLUSTER-1\n";
+// How long a change keeps trying while too few nodes answer.
 constexpr auto kPatience = std::chrono::seconds(3);
 
 bool EqualIgnoringCase(const std::string& a, const std::string& b) {
@@ -77,6 +79,8 @@ Result<RecordPtr> ClusterCatalog::Lookup(const std::string& name) const {
     if (!joined_) return Joining();
   }
   RecordPtr known = Known(name);
+  // It may have been created on another node just now. A record that does exist
+  // here may be outdated; the copies will say so.
   if (known == nullptr || !known->exists()) {
     if (auto st = Refresh(); !st.ok()) return st;
     known = Known(name);
@@ -174,6 +178,7 @@ Status ClusterCatalog::Learn(const Record& record) const {
   const EntryPtr entry = GetEntry(record.name);
   {
     std::lock_guard lock(mu_);
+    // The usual case, without waiting for the requests in progress.
     if (record.seq <= entry->known->seq) return Status::Ok();
   }
   const Gate::Closed closed(entry->gate);
@@ -292,6 +297,8 @@ Reply ClusterCatalog::Prepare(std::string_view payload) const {
       out.U64(entry->promised.round);
       return {Status::Ok(), false, out.Take()};
     }
+    // On disk before the answer leaves, as all votes: a node that forgets a
+    // promise in a crash could let two changes win.
     entry->promised = ballot;
     out.Bool(true);
     out.U64(ballot.round);
@@ -368,6 +375,7 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
         }
       }
     };
+    // Phase 1: a majority promises to ignore earlier rounds.
     const Ballot ballot{max_round_.fetch_add(1) + 1, self_};
     Writer prepare;
     prepare.Bytes(name);
@@ -389,6 +397,8 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
       continue;
     }
 
+    // The latest record that any of them has accepted may have won, so the
+    // change has to start from it.
     Record current;
     current.name = name;
     current.info.name = name;
@@ -434,6 +444,7 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
         if (current.seq == 0) return refused;
       }
     }
+    // Phase 2: a majority accepts the result, which makes it final.
     Writer accept;
     accept.U64(ballot.round);
     accept.Bytes(ballot.node);
@@ -448,8 +459,9 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
       continue;
     }
 
-    // Once a majority knows, no quorum works with the old record any more.
-    // Give the rest a moment, so that later requests find it everywhere.
+    // Phase 3: tell everybody. Once a majority knows, no quorum works with the
+    // old record any more. Give the rest a moment, so that later requests find
+    // it everywhere.
     std::vector<Answer> learned =
         AskAll(kLearn, Encoded(next), node_ids_, node_ids_.size(),
                std::min(deadline, Clock::now() + std::chrono::seconds(5)),
@@ -509,6 +521,7 @@ Result<std::vector<std::string>> ClusterCatalog::Place(
   if (nodes.empty()) {
     return Status::InvalidArgument("all nodes are leaving the cluster");
   }
+  // The order says nothing, so the same nodes make the same record.
   std::sort(nodes.begin(), nodes.end());
   return nodes;
 }
@@ -587,6 +600,7 @@ Status ClusterCatalog::Create(const CollectionInfo& requested,
       }
     }
   }
+  // Keeps nothing, but prefers nodes that are up.
   const std::vector<std::string> none;
   const auto nodes = Place(info.name, replication.factor, &none);
   if (!nodes.ok()) return nodes.status();
@@ -597,6 +611,8 @@ Status ClusterCatalog::Create(const CollectionInfo& requested,
             return Status::InvalidArgument("collection already exists");
           }
           Record next;
+          // Tells it apart from an earlier collection of the same name, whose
+          // files are wiped (Learn).
           next.incarnation = current.incarnation + 1;
           next.stage = 1;
           next.info = info;
@@ -701,7 +717,11 @@ Result<std::shared_ptr<const CollectionShape>> ClusterCatalog::Shape(
 // The CLUSTER file, and joining
 // ---------------------------------------------------------------------------
 
+// The file: [kStateHeader][u64 hash of the rest][node id][joined][u32 n], then
+// n x [record][complete][ready][wipe][applied][promised][accepted]
+//     [bool value][record]
 Status ClusterCatalog::Save() const {
+  // Also while writing, so that an older state cannot replace a newer one.
   std::lock_guard save_lock(save_mu_);
   Writer out;
   {
@@ -807,6 +827,9 @@ Status ClusterCatalog::Load() {
   return in.Done() ? Status::Ok() : bad;
 }
 
+// Learns all records from enough other nodes. Until then this node neither
+// votes nor answers for its copies, because its disk may have been lost, and
+// with it promises that it made.
 bool ClusterCatalog::TryJoin() {
   Writer payload;
   payload.U64(0);
@@ -860,6 +883,7 @@ bool ClusterCatalog::TryJoin() {
       bool conflict = false;
       {
         std::lock_guard lock(mu_);
+        // Takes over the highest promise and the latest accepted value.
         max_round_ = std::max(max_round_.load(), promised.round);
         entry->promised = std::max(entry->promised, promised);
         if (value != nullptr &&

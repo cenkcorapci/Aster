@@ -1,5 +1,9 @@
 #pragma once
 
+// Membership by gossip, and a detector of failed nodes. Library code without
+// any network, which the servers do not use: nodes of a cluster are configured
+// and send heartbeats (aster/cluster/repair.cc). Nothing here is thread-safe.
+
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -42,8 +46,8 @@ class ManualGossipClock final : public GossipClock {
 struct PhiAccrualConfig {
   double threshold = 8.0;
   size_t window_size = 100;
-  // Floor on stddev / mean scale so a single regular interval cannot make
-  // phi explode after one missed beat.
+  // Lower bound of the mean interval, so that very frequent heartbeats do not
+  // make phi explode after one missed beat. The deviation itself is not used.
   int64_t min_std_deviation_ms = 100;
   // Grace period subtracted from silence before phi accrues (local GC pause).
   int64_t acceptable_heartbeat_pause_ms = 0;
@@ -99,16 +103,15 @@ struct EndpointState {
   MemberStatus status = MemberStatus::kAlive;
 };
 
-// Full membership map carried in a gossip round (digest optimization is
-// deferred; small clusters exchange state directly).
+// What nodes exchange in a gossip round: all that the sender knows.
 struct GossipMessage {
   NodeId from;
   std::map<NodeId, EndpointState> states;
 };
 
 // Peer-to-peer membership gossiper with an embedded phi-accrual detector.
-// Network I/O is out of scope: callers drive Heartbeat / GossipWith / Tick
-// (tests wire nodes in-process; a later transport will call the same APIs).
+// It does no network I/O and has no timer: callers drive Heartbeat, Tick and
+// either GossipWith, for a peer in the same process, or MakeMessage and Ingest.
 class Gossiper {
  public:
   Gossiper(NodeId local_id, GossipClock* clock,
@@ -139,6 +142,7 @@ class Gossiper {
   void Tick();
 
   bool Has(const NodeId& id) const;
+  // kDead for a node that is not known.
   MemberStatus StatusOf(const NodeId& id) const;
   bool IsAlive(const NodeId& id) const;
   bool IsDead(const NodeId& id) const;
@@ -155,6 +159,7 @@ class Gossiper {
   const PhiAccrualFailureDetector& failure_detector() const { return fd_; }
 
  private:
+  // A restart, with its higher generation, beats any number of heartbeats.
   static bool IsNewer(const HeartbeatState& a, const HeartbeatState& b);
   void MergeState(const NodeId& id, const EndpointState& remote,
                   bool from_live_peer);

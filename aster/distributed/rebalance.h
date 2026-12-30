@@ -1,5 +1,9 @@
 #pragma once
 
+// Which rows to copy when a node joins or leaves a Ring. Library code that the
+// servers do not use: theirs is in aster/cluster/repair.cc. Only plans; the
+// caller copies the rows, as aster/bench/scale_bench.cc does.
+
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -26,8 +30,8 @@ struct RebalancePlan {
   std::vector<RowId> affected_keys;
   // Explicit copy edges to restore RF after the change.
   std::vector<Migration> migrations;
-  // True when every affected key still has ≥1 replica among nodes_after
-  // before migrations run (i.e. safe to drop a node only after these copies).
+  // True when every affected key has a replica among nodes_after before the
+  // migrations run, so that losing the leaving node early loses no row.
   bool durable_without_source = false;
 };
 
@@ -47,9 +51,9 @@ RebalancePlan PlanRemoveNode(const Ring& ring, const NodeId& leaving,
 RebalancePlan PlanAddNode(const Ring& ring, const NodeId& joining, uint32_t rf,
                           const std::vector<RowId>& keys);
 
-// True iff every key still has at least `rf` replicas on `ring` (after a
-// prospective remove, pass a ring with the node already removed and rf as
-// the *remaining* requirement, typically rf-0 with data already copied).
+// True if `ring` names min(rf, number of nodes) replicas for every key. Looks
+// only at the ring, not at whether these nodes have the rows. On an empty ring,
+// true only without keys.
 bool ReplicationSatisfied(const Ring& ring, uint32_t rf,
                           const std::vector<RowId>& keys);
 

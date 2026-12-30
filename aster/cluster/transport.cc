@@ -1,3 +1,8 @@
+// A frame is [u32 size of the rest][u8 tag][payload]. The tag is the operation
+// of a request, and the status code of an answer. All sockets are non-blocking;
+// waiting is done in short slices, so that a shutdown or a node that goes down
+// is noticed.
+
 #include "aster/cluster/transport.h"
 
 #include <arpa/inet.h>
@@ -23,11 +28,14 @@ namespace {
 constexpr uint32_t kMagic = 0x4E545341;  // "ASTN"
 // Changes when nodes of different releases could misunderstand each other.
 constexpr uint32_t kProtocol = 1;
+// Sizes in bytes. Before the key is checked, only little is accepted.
 constexpr uint32_t kMaxHello = 4096;
 constexpr uint32_t kMaxFrame = 256u << 20;
 constexpr auto kHelloTime = std::chrono::seconds(5);
+// How soon a wait notices that it should end.
 constexpr auto kSlice = std::chrono::milliseconds(100);
 constexpr size_t kMaxConnections = 1024;
+// For each other node.
 constexpr size_t kMaxWorkers = 32;
 constexpr size_t kMaxIdle = 32;
 constexpr size_t kMaxQueued = 4096;
@@ -135,6 +143,7 @@ void Configure(int fd) {
 }
 
 constexpr Clock::time_point kForever = Clock::time_point::max();
+// The tag of Reply::stale, apart from all status codes.
 constexpr uint8_t kStale = 0xFF;
 
 }  // namespace
@@ -190,6 +199,7 @@ void InternodeServer::AcceptLoop() {
   while (!stop_.load()) {
     pollfd p{listen_fd_, POLLIN, 0};
     const int ready = ::poll(&p, 1, static_cast<int>(kSlice.count()));
+    // Threads that ended are joined without the lock, which they take last.
     std::list<Connection> finished;
     {
       std::lock_guard lock(mu_);
@@ -233,6 +243,8 @@ void InternodeServer::Serve(int fd) {
   const auto stopped = [this] { return stop_.load(); };
   uint8_t tag = 0;
   std::string payload;
+  // The greeting: [magic][protocol][key][id of this node][id of the other].
+  // Answered with tag 0, or 1 and the reason.
   const auto hello_by = Clock::now() + kHelloTime;
   if (!ReceiveFrame(fd, kMaxHello, hello_by, stopped, &tag, &payload)) return;
   Reader hello(payload);
@@ -262,6 +274,7 @@ void InternodeServer::Serve(int fd) {
     const auto send_by = Clock::now() + std::chrono::seconds(60);
     const uint8_t code =
         reply.stale ? kStale : static_cast<uint8_t>(reply.status.code());
+    // The other node sees that the connection ends, and reports no answer.
     if (reply.body.size() >= kMaxFrame) return;
     if (!SendFrame(fd, code,
                    reply.status.ok() ? reply.body : reply.status.message(),
@@ -281,6 +294,8 @@ Peer::Peer(Options options) : options_(std::move(options)) {
 
 Peer::~Peer() {
   stop_.store(true);
+  // Taking the lock once makes sure that no worker is between its look at stop_
+  // and its wait, where it would miss the signal.
   {
     std::lock_guard lock(mu_);
   }
@@ -315,6 +330,8 @@ Result<int> Peer::Connect(Clock::time_point deadline) {
     Configure(fd);
     int error = 0;
     socklen_t size = sizeof(error);
+    // A non-blocking connect is over when the socket can be written to;
+    // SO_ERROR says how it went.
     const bool connected =
         ::connect(fd, a->ai_addr, a->ai_addrlen) == 0 ||
         (errno == EINPROGRESS && Wait(fd, POLLOUT, deadline, stopped) &&
@@ -424,6 +441,7 @@ void Peer::Send(uint8_t op, std::shared_ptr<const std::string> payload,
          queued_bytes_ + payload->size() > kMaxQueuedBytes)) {
       refused = Status::Unavailable("node " + options_.id + " is overloaded");
     } else {
+      // One more thread if those that wait have enough to do already.
       if (idle_workers_ <= queue_.size() && workers_.size() < kMaxWorkers) {
         try {
           workers_.emplace_back([this] { Work(); });
@@ -460,6 +478,7 @@ void Peer::Work() {
                               false,
                               {}};
     request.done(std::move(reply));
+    // Lets go of the payload and the callback while the lock is free.
     request = {};
     lock.lock();
   }

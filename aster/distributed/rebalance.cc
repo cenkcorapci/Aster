@@ -1,3 +1,6 @@
+// Compares the replicas of every given key before and after the change. The
+// cost grows with the number of keys; nothing is kept between calls.
+
 #include "aster/distributed/rebalance.h"
 
 #include <algorithm>
@@ -69,8 +72,8 @@ RebalancePlan PlanRemoveNode(const Ring& ring, const NodeId& leaving,
     const auto want = after.GetReplicas(key, rf);
     for (const auto& dest : want) {
       if (before.count(dest)) continue;  // already has a copy
-      // Prefer streaming from leaving while it is still up; fall back hint
-      // is any other previous holder.
+      // The leaving node is the source: it has the key, as others were skipped
+      // above, and stays up until the copies are made.
       NodeId src = leaving;
       if (!before.count(leaving)) {
         src = other_holders ? *before.begin() : leaving;
@@ -109,6 +112,7 @@ RebalancePlan PlanAddNode(const Ring& ring, const NodeId& joining, uint32_t rf,
 
     plan.affected_keys.push_back(key);
     if (before.empty()) continue;
+    // Any earlier replica has the row; this takes the one with the lowest id.
     plan.migrations.push_back(Migration{key, *before.begin(), joining});
   }
   DedupMigrations(&plan.migrations);

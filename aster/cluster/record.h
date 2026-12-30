@@ -1,5 +1,9 @@
 #pragma once
 
+// The record of a collection that the nodes agree on, and how it, searches and
+// hits are written for other nodes (wire.h). Used by all of aster/cluster. See
+// docs/consistency.md, "Why collections can move while in use".
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -53,6 +57,7 @@ struct Record {
   CollectionInfo Info() const;
 };
 
+// DecodeRecord checks what it reads: kCorruption if it is malformed.
 void Encode(const Record& record, Writer* out);
 Result<Record> DecodeRecord(Reader* in);
 
@@ -70,6 +75,8 @@ inline void Encode(const KnownRecord& record, Writer* out) {
 void EncodeNames(const std::vector<std::string>& names, Writer* out);
 std::vector<std::string> DecodeNames(Reader* in);
 
+// These decoders check nothing themselves: ask the Reader afterwards. `like`
+// and `offset` are not sent; the coordinator resolves them.
 void Encode(const SearchRequest& request, Writer* out);
 SearchRequest DecodeSearch(Reader* in);
 void Encode(const std::vector<SearchHit>& hits, Writer* out);

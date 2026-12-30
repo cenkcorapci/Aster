@@ -33,8 +33,8 @@ struct ScaleConfig {
   CorpusConfig glove;  // GloVe-like: cosine, 100-d
 };
 
-// PR: small deterministic subsets (seconds). Nightly: larger stand-ins for
-// full SIFT1M / GloVe (optional download not required for the gate).
+// Both are generated, with the dimension and metric of SIFT1M and GloVe. No
+// dataset is downloaded.
 constexpr ScaleConfig kPrScale = {
     "pr",
     {"sift_subset", Metric::kL2, 128, 2048, 64, 0x51F70001ull},

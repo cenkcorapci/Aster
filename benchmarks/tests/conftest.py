@@ -1,3 +1,5 @@
+"""Lets the tests import aster_lab from the folder above."""
+
 import sys
 from pathlib import Path
 

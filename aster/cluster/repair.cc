@@ -1,5 +1,8 @@
 // What happens without anybody asking: heartbeats, joining, moving copies to
-// other nodes, and comparing copies with each other.
+// other nodes, and comparing copies with each other. One thread per other node
+// sends heartbeats, and one more does the rest (MaintenanceLoop). Moves follow
+// tla/AsterCluster.tla and purging deletes tla/AsterTombstones.tla;
+// docs/consistency.md explains both.
 
 #include <algorithm>
 #include <chrono>
@@ -15,6 +18,7 @@ namespace {
 
 constexpr auto kHeartbeat = std::chrono::seconds(1);
 constexpr auto kHeartbeatTime = std::chrono::milliseconds(1500);
+// Between two looks for work, unless Wake() ends it.
 constexpr auto kPause = std::chrono::milliseconds(250);
 // Rows to compare, and to send, at a time.
 constexpr size_t kChunkRows = 100'000;
@@ -24,6 +28,7 @@ constexpr size_t kPushBytes = size_t{4} << 20;
 constexpr uint64_t kMaxTimeoutMs = 60'000;
 
 size_t BucketOf(std::string_view id) {
+  // The upper 12 bits: one of 4096 buckets, see kBuckets.
   return static_cast<size_t>(Hash64(id) >> 52);
 }
 
@@ -54,6 +59,7 @@ std::vector<Bucket> DigestOf(const Db& db, Timestamp purge_before) {
     Bucket& bucket = buckets[BucketOf(id)];
     const uint64_t numbers[] = {stamp.timestamp, stamp.version,
                                 uint64_t{tombstone}};
+    // Added up, so that the order of the rows does not matter.
     bucket.digest += Hash64(
         {reinterpret_cast<const char*>(numbers), sizeof(numbers)}, Hash64(id));
     ++bucket.rows;
@@ -168,6 +174,7 @@ Status ClusterCatalog::Start(Catalog::Options local) {
   if (!opened.ok()) return opened.status();
   local_ = std::move(opened).value();
   if (auto st = Load(); !st.ok()) return st;
+  // From its first start, the directory belongs to this node.
   if (auto st = Save(); !st.ok()) return st;
 
   InternodeServer::Options server;
@@ -263,6 +270,7 @@ std::optional<ClusterState> ClusterCatalog::Cluster() const {
 
 void ClusterCatalog::Heartbeat(Peer& peer) {
   Reply reply;
+  // A single lost answer does not make a node count as down.
   for (int attempt = 0; attempt < 2 && !Stopping(); ++attempt) {
     reply = peer.Call(kPing, {}, Clock::now() + kHeartbeatTime,
                       /*even_if_down=*/true);
@@ -270,6 +278,7 @@ void ClusterCatalog::Heartbeat(Peer& peer) {
   }
   if (Stopping()) return;
   Reader in(reply.body);
+  // All false and 0 if there was no answer.
   const bool joined = in.Bool();
   const bool ready = in.Bool();
   const uint64_t digest = in.U64();
@@ -304,6 +313,7 @@ void ClusterCatalog::Heartbeat(Peer& peer) {
   MetricsRegistry::Instance().Gauge("cluster_nodes_up").Set(up);
   peer.set_up(reply.ok());
   if (reply.ok() && !was_up) Wake();
+  // The other node knows different records. Some may be news here.
   if (!behind) return;
   const Reply records = peer.Call(kRecords, payload.str(), Deadline());
   if (records.ok() && Reader(records.body).Bool()) LearnAll(records.body);
@@ -341,6 +351,14 @@ bool ClusterCatalog::Maintain() {
   return more;
 }
 
+// In this order, and only as far as each step allows:
+//   1. make the files follow the record, if a crash or an error prevented it;
+//   2. copy from enough others, if the copy here is not complete;
+//   3. end a move whose new copies are ready, or that cannot succeed;
+//   4. begin one if the collection belongs elsewhere;
+//   5. compare with the other copies those that are marked or due.
+// The record may change at any time. Each step checks that the stage is still
+// the one it began with before it stores what it did.
 bool ClusterCatalog::MaintainCollection(const EntryPtr& entry) {
   RecordPtr record;
   Copy copy;
@@ -407,7 +425,8 @@ bool ClusterCatalog::MaintainCollection(const EntryPtr& entry) {
     look();
   }
 
-  // One of the nodes that have it sees to moves.
+  // One of the nodes that have it sees to moves. Several may think that it is
+  // them; since records change by compare-and-set, only one succeeds.
   std::vector<std::string> members = record->Members();
   std::sort(members.begin(), members.end());
   const auto first_up = std::find_if(members.begin(), members.end(), up);
@@ -481,6 +500,8 @@ bool ClusterCatalog::MaintainCollection(const EntryPtr& entry) {
       // What fails from now on marks it again.
       entry->dirty.erase(node);
     }
+    // The time from before: rows that come during the comparison may not be in
+    // it.
     const uint64_t begin = WallMs();
     const Status st = Sync(entry, record, node, /*both=*/true);
     std::lock_guard lock(mu_);
@@ -522,6 +543,10 @@ void ClusterCatalog::UpdatePurgeBound(const std::string& name, Entry& entry) {
                          : 0);
 }
 
+// Compares digests of buckets, lists the rows of buckets that differ, and
+// copies the newer version of each. Works on some buckets at a time, so that
+// the lists stay small. Rows that change meanwhile do no harm: only newer
+// versions replace others.
 Status ClusterCatalog::Sync(const EntryPtr& entry, const RecordPtr& record,
                             const std::string& node, bool both) {
   const auto deadline = [] {
@@ -574,6 +599,7 @@ Status ClusterCatalog::Sync(const EntryPtr& entry, const RecordPtr& record,
     return st;
   }
 
+  // Takes buckets that differ until they have about kChunkRows rows.
   for (size_t next = 0; next < kBuckets;) {
     std::vector<bool> buckets(kBuckets);
     std::string bits(kBuckets / 8, '\0');
@@ -613,6 +639,8 @@ Status ClusterCatalog::Sync(const EntryPtr& entry, const RecordPtr& record,
       return st;
     }
 
+    // A delete that all replicas know of is not brought back to one that has
+    // forgotten it.
     std::vector<RowId> get, give;
     for (const auto& [id, version] : there) {
       const auto it = here.find(id);
@@ -643,6 +671,7 @@ Status ClusterCatalog::Sync(const EntryPtr& entry, const RecordPtr& record,
       if (!fetched.ok()) return fetched.status();
       Writer merge;
       Encode(*record, &merge);
+      // No row was timed by this request; see ApplyRows.
       merge.U64(0);
       EncodeRows(fetched.value(), &merge);
       const Reply merged = Handle(kMerge, merge.str());

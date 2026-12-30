@@ -1,3 +1,6 @@
+// In searches and hits, later additions are at the end and left out when they
+// say nothing, so that nodes of an older release can still read them.
+
 #include "aster/cluster/record.h"
 
 #include <algorithm>
@@ -71,6 +74,7 @@ Result<Record> DecodeRecord(Reader* in) {
   const uint8_t write = in->U8();
   const uint8_t read = in->U8();
   const std::string line = in->String();
+  // 2 is the highest value of Consistency.
   if (!in->ok() || write > 2 || read > 2 ||
       !Catalog::ValidateName(record.name).ok()) {
     return Status::Corruption("malformed collection record");
@@ -162,6 +166,8 @@ SearchRequest DecodeSearch(Reader* in) {
   request.ef_search = in->U32();
   request.probes = in->U32();
   for (std::string& tag : DecodeNames(in)) request.tags.insert(std::move(tag));
+  // Counts are checked against the smallest size of an element, so that a
+  // damaged one cannot make this allocate much: here two lengths and a weight.
   request.fields.resize(in->Count(12));
   for (FieldQuery& field : request.fields) {
     field.field = in->String();

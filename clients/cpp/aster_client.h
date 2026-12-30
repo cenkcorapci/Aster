@@ -541,6 +541,7 @@ inline void AppendDocument(std::string& out, const Document& d) {
   out += '}';
 }
 
+// A parsed value. Numbers keep their text, so that 64-bit integers stay exact.
 struct Json {
   enum class Kind { kNull, kBool, kNumber, kString, kArray, kObject };
   Kind kind = Kind::kNull;
@@ -693,6 +694,8 @@ inline ColumnSettings ReadColumn(const Json& json) {
   return c;
 }
 
+// Reads one JSON value; nullopt if there is anything else. Accepts a little
+// more than the standard allows, since it only reads answers of the server.
 class JsonParser {
  public:
   static std::optional<Json> Parse(std::string_view text) {
@@ -718,6 +721,7 @@ class JsonParser {
     return true;
   }
   bool Value(Json& out, int depth) {
+    // The parser is recursive; this bounds the stack.
     if (depth > 64) return false;
     Space();
     if (rest_.empty()) return false;
@@ -799,6 +803,7 @@ class JsonParser {
       }
       uint32_t c = 0;
       if (escape != 'u' || !Hex(c)) return false;
+      // Characters above U+FFFF come as two halves, high and low.
       if (c >= 0xD800 && c < 0xE000) {
         uint32_t low = 0;
         if (c >= 0xDC00 || !rest_.starts_with("\\u")) return false;
@@ -921,6 +926,7 @@ class Connection {
     fd_ = -1;
   }
 
+  // After a failed send or receive, by errno.
   [[noreturn]] static void Fail() {
     if (errno == EAGAIN || errno == EWOULDBLOCK) throw Error(0, "timed out");
     throw Disconnected{};
@@ -1037,6 +1043,7 @@ class Connection {
     } else if (length) {
       Take(*length, answer.body);
     } else {
+      // Without a length, the body ends with the connection.
       while (Receive()) {
       }
       answer.body = std::move(buffer_);
@@ -1047,6 +1054,8 @@ class Connection {
 
 #if defined(ASTER_CLIENT_TLS)
   // OpenSSL writes to the socket itself, so MSG_NOSIGNAL is out of reach.
+  // Blocks SIGPIPE on this thread and takes back one that came meanwhile, but
+  // none that was pending before.
   class IgnoreSigpipe {
    public:
     IgnoreSigpipe() {
@@ -1164,6 +1173,8 @@ class Transport {
   }
 
  private:
+  // Uses an idle connection if there is one. Ends, since every failed one
+  // leaves the pool.
   Answer Exchange(const std::string& request) {
     for (;;) {
       std::unique_ptr<Connection> connection;
@@ -1524,6 +1535,8 @@ class Condition {
     a.any_.insert(a.any_.end(), b.any_.begin(), b.any_.end());
     return a;
   }
+  // Conditions are kept as an "or" of "and"s, as the server takes them, so this
+  // combines every part of one with every part of the other.
   friend Condition operator&&(const Condition& a, const Condition& b) {
     Condition out;
     for (const All& x : a.any_) {
@@ -1567,7 +1580,7 @@ class Condition {
     out += ']';
   }
 
-  std::vector<All> any_;
+  std::vector<All> any_;  // one of these must hold
 };
 
 // Names a column in a Condition.
@@ -2246,6 +2259,7 @@ inline ClientBuilder Client::Builder() { return {}; }
 
 }  // namespace aster::client
 
+// Together with get() above, these make `auto& [id, score] = hit` work.
 template <>
 struct std::tuple_size<aster::client::Hit> : std::integral_constant<size_t, 2> {
 };

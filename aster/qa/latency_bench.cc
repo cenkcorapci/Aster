@@ -1,4 +1,6 @@
-// Latency_bench
+// Command line of the latency gate (latency_bench_lib.h). Exits with 2 if the
+// median is too slow, and also for bad flags or a failure. See
+// docs/bench-latency.md.
 //
 // Usage:
 //   bazel run -c opt //aster/qa:latency_bench -- --scale=smoke
@@ -51,6 +53,5 @@ int main(int argc, char** argv) {
   aster::latency_bench::Result r;
   const bool ok = aster::latency_bench::Run(scale, print, p50_threshold_ms,
                                             out_json_path, &r);
-  // Use distinct exit codes so CI can differentiate harness vs gate failure.
   return ok ? 0 : 2;
 }

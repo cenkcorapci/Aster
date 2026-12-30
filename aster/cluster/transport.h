@@ -1,5 +1,11 @@
 #pragma once
 
+// Requests between nodes: TCP, one request at a time per connection. A
+// connection begins with the shared key and the ids of both ends, so that a
+// wrong address cannot pass for another node. Not encrypted. ClusterCatalog has
+// one InternodeServer and a Peer for every other node; what the requests mean
+// is its business.
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -19,10 +25,6 @@
 
 namespace aster::cluster {
 
-// Requests between nodes: TCP, one request at a time per connection. A
-// connection begins with the shared key and the ids of both ends, so that a
-// wrong address cannot pass for another node. Not encrypted.
-
 using Clock = std::chrono::steady_clock;
 
 struct Reply {
@@ -31,12 +33,15 @@ struct Reply {
   bool stale = false;
   std::string body;
 
+  // With an error, only `status` counts.
   bool ok() const { return status.ok() && !stale; }
 };
 
 // Must not wait for other nodes: these may be waiting for this one.
 using Handler = std::function<Reply(uint8_t op, std::string_view payload)>;
 
+// Answers other nodes. The handler is called from many threads at once, one for
+// each connection.
 class InternodeServer {
  public:
   struct Options {
@@ -51,6 +56,7 @@ class InternodeServer {
   InternodeServer(const InternodeServer&) = delete;
   InternodeServer& operator=(const InternodeServer&) = delete;
 
+  // The host must be an IPv4 address. Port 0 takes any free one; see port().
   Status Start();
   // Ends all connections and waits for the requests in progress.
   void Stop();
@@ -75,7 +81,7 @@ class InternodeServer {
   std::list<Connection> connections_;
 };
 
-// Another node, as this one reaches it.
+// Another node, as this one reaches it. Thread-safe.
 class Peer {
  public:
   struct Options {
@@ -131,18 +137,22 @@ class Peer {
     Callback done;
   };
 
+  // A socket after the greeting. The caller closes it.
   Result<int> Connect(Clock::time_point deadline);
-  // False: no answer. `*fresh_needed` if the connection had been closed before
-  // it began.
+  // False: no answer. `*closed` tells whether the connection ended without a
+  // byte of one, as an idle one does when the other node was restarted.
   bool Exchange(int fd, uint8_t op, std::string_view payload,
                 Clock::time_point deadline, bool even_if_down, Reply* reply,
                 bool* closed);
   bool Aborted(bool even_if_down) const {
     return stop_.load() || (!even_if_down && !up());
   }
+  // A worker thread: sends what is queued.
   void Work();
 
   const Options options_;
+  // Longer than the pause between two heartbeats (repair.cc) and a slow
+  // answer.
   static constexpr auto kUpTime = std::chrono::seconds(4);
   std::atomic<Clock::duration> up_until_{Clock::duration::zero()};
   std::atomic<bool> slow_{false};
@@ -151,6 +161,7 @@ class Peer {
 
   std::mutex mu_;
   std::condition_variable work_ready_;
+  // The rest needs mu_.
   std::vector<int> idle_;  // connections
   std::deque<Request> queue_;
   size_t queued_bytes_ = 0;

@@ -17,6 +17,7 @@
 
 namespace {
 
+// The most memory the process has used so far, not what it uses at the time.
 double RssMb() {
   struct rusage ru{};
   if (getrusage(RUSAGE_SELF, &ru) != 0) return 0.0;
