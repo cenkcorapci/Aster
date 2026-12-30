@@ -103,6 +103,18 @@ struct Float16Scorer {
     const float dot = Float16Dot(query, codes, dim);
     return inverse != nullptr ? dot * inverse[slot] : dot;
   }
+  void Four(const uint32_t* slots, float* out) const {
+    const uint8_t* codes[4];
+    for (size_t j = 0; j < 4; ++j) codes[j] = base + slots[j] * stride;
+    if (metric == Metric::kL2) {
+      Float16L2Squared4(query, codes, dim, out);
+      for (size_t j = 0; j < 4; ++j) out[j] = -out[j];
+      return;
+    }
+    Float16Dot4(query, codes, dim, out);
+    if (inverse == nullptr) return;
+    for (size_t j = 0; j < 4; ++j) out[j] *= inverse[slots[j]];
+  }
   void Prefetch(uint32_t slot) const {
     PrefetchBytes(base + slot * stride, stride);
   }
@@ -473,6 +485,38 @@ class PackedPairs {
     }
   };
 
+  // float16 rows. The builder compares one row with many, so each thread keeps
+  // the last `a` as float32 and reads the others as they are stored.
+  struct HalfPairs {
+    const uint8_t* base;
+    size_t stride;
+    size_t dim;
+    Metric metric;
+    const float* inverse;  // cosine
+    uint64_t owner;        // unique per PackedPairs, unlike its address
+    float operator()(uint32_t a, uint32_t b) const {
+      return packed_internal::Float16Scorer{Row(a), base, stride, dim, metric,
+                                            nullptr}(b) *
+             Weight(a, b);
+    }
+    // Scores of `a` with each of b[0..3].
+    void Four(uint32_t a, const uint32_t* b, float* out) const {
+      packed_internal::Float16Scorer{Row(a), base, stride, dim, metric,
+                                     nullptr}
+          .Four(b, out);
+      for (size_t j = 0; j < 4; ++j) out[j] *= Weight(a, b[j]);
+    }
+    void Prefetch(uint32_t b) const {
+      packed_internal::PrefetchBytes(base + b * stride, stride);
+    }
+
+   private:
+    float Weight(uint32_t a, uint32_t b) const {
+      return inverse != nullptr ? inverse[a] * inverse[b] : 1.0f;
+    }
+    const float* Row(uint32_t a) const;
+  };
+
   // Slow, but needs no float copy of the segment.
   struct DecodedPairs {
     const CompactVectorStore* store;
@@ -493,6 +537,11 @@ class PackedPairs {
       return fn(BitPairs{base_, stride_, bytes_, metric_ == Metric::kJaccard});
     }
     if (decode_) return fn(DecodedPairs{store_, metric_});
+    if (half_owner_ != 0) {
+      return fn(HalfPairs{base_, stride_, dim_, metric_,
+                          metric_ == Metric::kCosine ? weight_.data() : nullptr,
+                          half_owner_});
+    }
     const float* norm2 = metric_ == Metric::kL2 ? norm2_.data() : nullptr;
     if (binary_) {
       return fn(CodePairs<true>{base_, stride_, bytes_, dim_, weight_.data(), norm2});
@@ -514,6 +563,7 @@ class PackedPairs {
   bool binary_ = false;
   bool bits_ = false;
   bool decode_ = false;
+  uint64_t half_owner_ = 0;  // set for float16 rows read in place
   const CompactVectorStore* store_ = nullptr;
   std::vector<float> weight_;  // per vector: code scale, or 1/|v| for cosine
   std::vector<float> norm2_;   // per vector |v|^2, L2 over codes only

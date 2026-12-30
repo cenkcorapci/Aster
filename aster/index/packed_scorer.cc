@@ -1,6 +1,7 @@
 #include "aster/index/packed_scorer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
 
 namespace aster {
@@ -133,6 +134,22 @@ float PackedPairs::DecodedPairs::operator()(uint32_t a, uint32_t b) const {
   return Score(metric, x, y);
 }
 
+const float* PackedPairs::HalfPairs::Row(uint32_t a) const {
+  struct Decoded {
+    uint64_t owner = 0;
+    uint32_t slot = 0;
+    std::vector<float> values;
+  };
+  thread_local Decoded last;
+  if (last.owner != owner || last.slot != a) {
+    last.values.resize(dim);
+    Float16Decode(base + a * stride, dim, last.values.data());
+    last.owner = owner;
+    last.slot = a;
+  }
+  return last.values.data();
+}
+
 PackedPairs::PackedPairs(Metric metric, const float* rows, size_t count,
                          uint32_t dim)
     : metric_(metric), dim_(dim), rows_(rows), row_stride_(dim) {
@@ -143,6 +160,21 @@ PackedPairs::PackedPairs(Metric metric, const CompactVectorStore& store)
     : metric_(metric), dim_(store.dimension()) {
   const size_t count = store.size();
   const VectorEncoding enc = store.encoding();
+  if (enc == VectorEncoding::kFloat16 && metric != Metric::kL1) {
+    static std::atomic<uint64_t> owners{0};
+    half_owner_ = ++owners;
+    base_ = store.data();
+    stride_ = store.stride();
+    if (metric != Metric::kCosine) return;
+    weight_.resize(count);
+    std::vector<float> row(dim_);
+    const FloatKernel dot = DotKernel();
+    for (size_t i = 0; i < count; ++i) {
+      Float16Decode(base_ + i * stride_, dim_, row.data());
+      weight_[i] = InverseNorm(dot(row.data(), row.data(), dim_));
+    }
+    return;
+  }
   if (enc == VectorEncoding::kFloat32 || enc == VectorEncoding::kFloat16) {
     if (CanReadFloat32InPlace(store)) {
       rows_ = reinterpret_cast<const float*>(store.data());

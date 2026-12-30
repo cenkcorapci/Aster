@@ -6,6 +6,7 @@
 #include <limits>
 #include <utility>
 
+#include "aster/index/code_kernels.h"
 #include "aster/index/distance.h"
 
 namespace aster {
@@ -142,12 +143,9 @@ Status DecodeOne(VectorEncoding enc, uint32_t dim, const uint8_t* packed,
       }
       return Status::Ok();
     }
-    case VectorEncoding::kFloat16: {
-      for (uint32_t i = 0; i < dim; ++i) {
-        out[i] = Float16BitsToFloat32(ReadU16LE(packed + 2 * i));
-      }
+    case VectorEncoding::kFloat16:
+      Float16Decode(packed, dim, out);
       return Status::Ok();
-    }
     case VectorEncoding::kInt8Sq: {
       const float scale = ReadF32LE(packed);
       for (uint32_t i = 0; i < dim; ++i) {

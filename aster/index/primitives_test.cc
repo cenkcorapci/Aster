@@ -218,6 +218,95 @@ TEST(PackedQuery, RejectsWrongDimension) {
   EXPECT_FALSE(packed.ok());
 }
 
+TEST(CodeKernels, Float16KernelsAgreeWithEachOther) {
+  std::mt19937 rng(5);
+  std::normal_distribution<float> normal;
+  for (size_t n : {1u, 7u, 8u, 15u, 16u, 17u, 100u, 128u, 771u}) {
+    std::vector<float> query(n);
+    for (float& x : query) x = normal(rng);
+    std::vector<uint8_t> codes(4 * 2 * n + 1);
+    const uint8_t* rows[4];
+    for (size_t j = 0; j < 4; ++j) {
+      uint8_t* row = codes.data() + 1 + j * 2 * n;  // not aligned
+      rows[j] = row;
+      for (size_t i = 0; i < n; ++i) {
+        // Zero, the largest and a subnormal value among ordinary ones.
+        const float x = i == 3 ? 65504.0f : i == 5 ? 3e-6f : i == 6 ? 0.0f
+                                                                    : normal(rng);
+        const uint16_t bits = Float32ToFloat16Bits(x);
+        row[2 * i] = static_cast<uint8_t>(bits);
+        row[2 * i + 1] = static_cast<uint8_t>(bits >> 8);
+      }
+    }
+    float l2[4], dot[4];
+    Float16L2Squared4(query.data(), rows, n, l2);
+    Float16Dot4(query.data(), rows, n, dot);
+    std::vector<float> decoded(n);
+    for (size_t j = 0; j < 4; ++j) {
+      EXPECT_EQ(l2[j], Float16L2Squared(query.data(), rows[j], n)) << n;
+      EXPECT_EQ(dot[j], Float16Dot(query.data(), rows[j], n)) << n;
+      Float16Decode(rows[j], n, decoded.data());
+      for (size_t i = 0; i < n; ++i) {
+        EXPECT_EQ(decoded[i],
+                  Float16BitsToFloat32(static_cast<uint16_t>(
+                      rows[j][2 * i] | rows[j][2 * i + 1] << 8)));
+      }
+    }
+  }
+}
+
+TEST(PackedPairs, Float16PairsNeedNoDecodedCopy) {
+  constexpr uint32_t kDim = 37, kRows = 9;
+  std::mt19937 rng(6);
+  std::normal_distribution<float> normal;
+  std::vector<float> rows(kRows * kDim);
+  for (float& x : rows) x = normal(rng);
+  std::fill_n(rows.begin() + 2 * kDim, kDim, 0.0f);  // no direction
+  std::copy_n(rows.begin(), kDim, rows.begin() + 5 * kDim);  // a copy of row 0
+  auto store = CompactVectorStore::Encode(VectorEncoding::kFloat16, kDim,
+                                          rows.data(), kRows);
+  ASSERT_TRUE(store.ok());
+  const auto decoded = store.value().DecodeAll();
+  ASSERT_TRUE(decoded.ok());
+  const auto row = [&](uint32_t i) {
+    return VectorView(decoded.value().data() + i * kDim, kDim);
+  };
+  for (Metric metric :
+       {Metric::kL2, Metric::kDot, Metric::kCosine, Metric::kL1}) {
+    PackedPairs pairs(metric, store.value());
+    pairs.Visit([&](const auto& scorer) {
+      for (uint32_t a = 0; a < kRows; ++a) {
+        for (uint32_t b = 0; b < kRows; ++b) {
+          const float want = Score(metric, row(a), row(b));
+          EXPECT_NEAR(scorer(a, b), want, 1e-4f * (1.0f + std::fabs(want)));
+          EXPECT_EQ(scorer(a, b), scorer(b, a));
+        }
+        if constexpr (requires(uint32_t* b, float* f) { scorer.Four(a, b, f); }) {
+          const uint32_t others[4] = {a, 5, 2, 8};
+          float scores[4];
+          scorer.Four(a, others, scores);
+          for (int j = 0; j < 4; ++j) EXPECT_EQ(scores[j], scorer(a, others[j]));
+        }
+      }
+      // The builder knows copies by this.
+      EXPECT_EQ(scorer(0, 5), scorer(0, 0));
+    });
+  }
+  // Another store must not see rows that the thread has decoded before.
+  std::reverse(rows.begin(), rows.end());
+  auto other = CompactVectorStore::Encode(VectorEncoding::kFloat16, kDim,
+                                          rows.data(), kRows);
+  ASSERT_TRUE(other.ok());
+  PackedPairs first(Metric::kDot, store.value());
+  PackedPairs second(Metric::kDot, other.value());
+  const auto score = [](const PackedPairs& p) {
+    return p.Visit([](const auto& scorer) { return scorer(0, 1); });
+  };
+  const float before = score(first);
+  EXPECT_NE(score(second), before);
+  EXPECT_EQ(score(first), before);
+}
+
 TEST(PackedPairs, Int8PairScoreMatchesDecodedVectors) {
   constexpr uint32_t kDim = 8;
   std::vector<float> rows = {1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0};

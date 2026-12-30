@@ -30,6 +30,12 @@ float Int8FloatDot(const float* query, const int8_t* codes, size_t n);
 // Query in float32 against little-endian IEEE binary16 codes (any alignment).
 float Float16L2Squared(const float* query, const uint8_t* codes, size_t n);
 float Float16Dot(const float* query, const uint8_t* codes, size_t n);
+// The same results, bit for bit, for four vectors at a time. Faster than four calls.
+void Float16L2Squared4(const float* query, const uint8_t* const* codes,
+                       size_t n, float* out);
+void Float16Dot4(const float* query, const uint8_t* const* codes, size_t n,
+                 float* out);
+void Float16Decode(const uint8_t* codes, size_t n, float* out);
 
 // Number of differing bits.
 uint32_t HammingDistance(const uint8_t* a, const uint8_t* b, size_t bytes);

@@ -127,6 +127,30 @@ inline float LoadF16(const uint8_t* codes, size_t i) {
   return sum;
 }
 
+// The last n % 16 values, filled up with zeros, which add nothing to a dot
+// product or a distance.
+struct F16Tail {
+  float q[16] = {};
+  uint8_t c[4][32] = {};
+  F16Tail(const float* query, const uint8_t* const* codes, size_t count,
+          size_t begin, size_t n) {
+    std::memcpy(q, query + begin, (n - begin) * sizeof(float));
+    for (size_t j = 0; j < count; ++j) {
+      std::memcpy(c[j], codes[j] + 2 * begin, (n - begin) * 2);
+    }
+  }
+};
+
+template <float (*kOne)(const float*, const uint8_t*, size_t), size_t kCount>
+[[maybe_unused]] void F16Singles(const float* q, const uint8_t* const* c,
+                                 size_t n, float* out) {
+  for (size_t j = 0; j < kCount; ++j) out[j] = kOne(q, c[j], n);
+}
+
+[[maybe_unused]] void F16DecodeScalar(const uint8_t* c, size_t n, float* out) {
+  for (size_t i = 0; i < n; ++i) out[i] = LoadF16(c, i);
+}
+
 #if defined(ASTER_CODES_NEON)
 
 Dot32 DotNormNeon(const int8_t* a, const int8_t* b, size_t n) {
@@ -257,40 +281,57 @@ inline void LoadF16x8(const uint8_t* p, float32x4_t* lo, float32x4_t* hi) {
   *hi = vcvt_high_f32_f16(h);
 }
 
-float F16L2Neon(const float* q, const uint8_t* c, size_t n) {
-  float32x4_t s0 = vdupq_n_f32(0), s1 = s0, s2 = s0, s3 = s0;
-  size_t i = 0;
-  for (; i + 16 <= n; i += 16) {
-    float32x4_t v0, v1, v2, v3;
-    LoadF16x8(c + 2 * i, &v0, &v1);
-    LoadF16x8(c + 2 * i + 16, &v2, &v3);
-    const float32x4_t d0 = vsubq_f32(vld1q_f32(q + i), v0);
-    const float32x4_t d1 = vsubq_f32(vld1q_f32(q + i + 4), v1);
-    const float32x4_t d2 = vsubq_f32(vld1q_f32(q + i + 8), v2);
-    const float32x4_t d3 = vsubq_f32(vld1q_f32(q + i + 12), v3);
-    s0 = vfmaq_f32(s0, d0, d0);
-    s1 = vfmaq_f32(s1, d1, d1);
-    s2 = vfmaq_f32(s2, d2, d2);
-    s3 = vfmaq_f32(s3, d3, d3);
+// kCount vectors at a time. Every count gives the same results.
+template <bool kL2, size_t kCount>
+void F16Neon(const float* q, const uint8_t* const* c, size_t n, float* out) {
+  float32x4_t acc[kCount][4];
+  for (auto& vector : acc) {
+    for (float32x4_t& a : vector) a = vdupq_n_f32(0);
   }
-  return vaddvq_f32(vaddq_f32(vaddq_f32(s0, s1), vaddq_f32(s2, s3))) +
-         F16L2Scalar(q + i, c + 2 * i, n - i);
+  const auto step = [&acc](const float* x, const auto& row, size_t at) {
+#pragma GCC unroll 2
+    for (size_t half = 0; half < 2; ++half) {
+      const float32x4_t q0 = vld1q_f32(x + 8 * half);
+      const float32x4_t q1 = vld1q_f32(x + 8 * half + 4);
+#pragma GCC unroll 4
+      for (size_t j = 0; j < kCount; ++j) {
+        float32x4_t& a0 = acc[j][2 * half];
+        float32x4_t& a1 = acc[j][2 * half + 1];
+        float32x4_t v0, v1;
+        LoadF16x8(row(j) + at + 16 * half, &v0, &v1);
+        if constexpr (kL2) {
+          v0 = vsubq_f32(q0, v0);
+          v1 = vsubq_f32(q1, v1);
+          a0 = vfmaq_f32(a0, v0, v0);
+          a1 = vfmaq_f32(a1, v1, v1);
+        } else {
+          a0 = vfmaq_f32(a0, q0, v0);
+          a1 = vfmaq_f32(a1, q1, v1);
+        }
+      }
+    }
+  };
+  size_t i = 0;
+  for (; i + 16 <= n; i += 16) step(q + i, [c](size_t j) { return c[j]; }, 2 * i);
+  if (i < n) {
+    const F16Tail tail(q, c, kCount, i, n);
+    step(tail.q, [&tail](size_t j) { return tail.c[j]; }, 0);
+  }
+  for (size_t j = 0; j < kCount; ++j) {
+    out[j] = vaddvq_f32(vaddq_f32(vaddq_f32(acc[j][0], acc[j][1]),
+                                  vaddq_f32(acc[j][2], acc[j][3])));
+  }
 }
 
-float F16DotNeon(const float* q, const uint8_t* c, size_t n) {
-  float32x4_t s0 = vdupq_n_f32(0), s1 = s0, s2 = s0, s3 = s0;
+void F16DecodeNeon(const uint8_t* c, size_t n, float* out) {
   size_t i = 0;
-  for (; i + 16 <= n; i += 16) {
-    float32x4_t v0, v1, v2, v3;
-    LoadF16x8(c + 2 * i, &v0, &v1);
-    LoadF16x8(c + 2 * i + 16, &v2, &v3);
-    s0 = vfmaq_f32(s0, vld1q_f32(q + i), v0);
-    s1 = vfmaq_f32(s1, vld1q_f32(q + i + 4), v1);
-    s2 = vfmaq_f32(s2, vld1q_f32(q + i + 8), v2);
-    s3 = vfmaq_f32(s3, vld1q_f32(q + i + 12), v3);
+  for (; i + 8 <= n; i += 8) {
+    float32x4_t lo, hi;
+    LoadF16x8(c + 2 * i, &lo, &hi);
+    vst1q_f32(out + i, lo);
+    vst1q_f32(out + i + 4, hi);
   }
-  return vaddvq_f32(vaddq_f32(vaddq_f32(s0, s1), vaddq_f32(s2, s3))) +
-         F16DotScalar(q + i, c + 2 * i, n - i);
+  F16DecodeScalar(c + 2 * i, n - i, out + i);
 }
 
 bool CpuHasDotprod() {
@@ -413,32 +454,51 @@ ASTER_F16C_FN inline __m256 LoadF16x8(const uint8_t* p) {
   return _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
 }
 
-ASTER_F16C_FN float F16L2F16c(const float* q, const uint8_t* c, size_t n) {
-  __m256 s0 = _mm256_setzero_ps(), s1 = s0;
-  size_t i = 0;
-  for (; i + 16 <= n; i += 16) {
-    const __m256 d0 = _mm256_sub_ps(_mm256_loadu_ps(q + i), LoadF16x8(c + 2 * i));
-    const __m256 d1 =
-        _mm256_sub_ps(_mm256_loadu_ps(q + i + 8), LoadF16x8(c + 2 * i + 16));
-    s0 = _mm256_fmadd_ps(d0, d0, s0);
-    s1 = _mm256_fmadd_ps(d1, d1, s1);
+template <bool kL2>
+ASTER_F16C_FN inline void StepF16c(const float* q, const uint8_t* c,
+                                   __m256* acc) {
+  for (size_t half = 0; half < 2; ++half) {
+    const __m256 x = _mm256_loadu_ps(q + 8 * half);
+    const __m256 v = LoadF16x8(c + 16 * half);
+    if constexpr (kL2) {
+      const __m256 d = _mm256_sub_ps(x, v);
+      acc[half] = _mm256_fmadd_ps(d, d, acc[half]);
+    } else {
+      acc[half] = _mm256_fmadd_ps(x, v, acc[half]);
+    }
   }
-  const float sum = HSum256f(_mm256_add_ps(s0, s1));
-  _mm256_zeroupper();
-  return sum + F16L2Scalar(q + i, c + 2 * i, n - i);
 }
 
-ASTER_F16C_FN float F16DotF16c(const float* q, const uint8_t* c, size_t n) {
-  __m256 s0 = _mm256_setzero_ps(), s1 = s0;
+// kCount vectors at a time. Every count gives the same results.
+template <bool kL2, size_t kCount>
+ASTER_F16C_FN void F16F16c(const float* q, const uint8_t* const* c, size_t n,
+                           float* out) {
+  __m256 acc[kCount][2];
+  for (auto& a : acc) a[0] = a[1] = _mm256_setzero_ps();
   size_t i = 0;
   for (; i + 16 <= n; i += 16) {
-    s0 = _mm256_fmadd_ps(_mm256_loadu_ps(q + i), LoadF16x8(c + 2 * i), s0);
-    s1 = _mm256_fmadd_ps(_mm256_loadu_ps(q + i + 8), LoadF16x8(c + 2 * i + 16),
-                         s1);
+#pragma GCC unroll 4
+    for (size_t j = 0; j < kCount; ++j) {
+      StepF16c<kL2>(q + i, c[j] + 2 * i, acc[j]);
+    }
   }
-  const float sum = HSum256f(_mm256_add_ps(s0, s1));
+  if (i < n) {
+    const F16Tail tail(q, c, kCount, i, n);
+    for (size_t j = 0; j < kCount; ++j) {
+      StepF16c<kL2>(tail.q, tail.c[j], acc[j]);
+    }
+  }
+  for (size_t j = 0; j < kCount; ++j) {
+    out[j] = HSum256f(_mm256_add_ps(acc[j][0], acc[j][1]));
+  }
   _mm256_zeroupper();
-  return sum + F16DotScalar(q + i, c + 2 * i, n - i);
+}
+
+ASTER_F16C_FN void F16DecodeF16c(const uint8_t* c, size_t n, float* out) {
+  size_t i = 0;
+  for (; i + 8 <= n; i += 8) _mm256_storeu_ps(out + i, LoadF16x8(c + 2 * i));
+  _mm256_zeroupper();
+  F16DecodeScalar(c + 2 * i, n - i, out + i);
 }
 
 ASTER_F16C_FN inline __m256 LoadI8x8(const int8_t* p) {
@@ -520,8 +580,12 @@ struct Kernels {
   float (*i8_l2)(const float*, float, const int8_t*, size_t) = &I8L2Scalar;
   float (*i8_float_dot)(const float*, const int8_t*, size_t) =
       &I8FloatDotScalar;
-  float (*f16_l2)(const float*, const uint8_t*, size_t) = &F16L2Scalar;
-  float (*f16_dot)(const float*, const uint8_t*, size_t) = &F16DotScalar;
+  using F16Kernel = void (*)(const float*, const uint8_t* const*, size_t, float*);
+  F16Kernel f16_l2 = &F16Singles<&F16L2Scalar, 1>;
+  F16Kernel f16_dot = &F16Singles<&F16DotScalar, 1>;
+  F16Kernel f16_l2_4 = &F16Singles<&F16L2Scalar, 4>;
+  F16Kernel f16_dot_4 = &F16Singles<&F16DotScalar, 4>;
+  void (*f16_decode)(const uint8_t*, size_t, float*) = &F16DecodeScalar;
   uint32_t (*hamming)(const uint8_t*, const uint8_t*, size_t) =
       &HammingPortable;
   uint32_t (*common)(const uint8_t*, const uint8_t*, size_t) =
@@ -533,8 +597,11 @@ Kernels SelectKernels() {
 #if defined(ASTER_CODES_NEON)
   k.i8_l2 = &I8L2Neon;
   k.i8_float_dot = &I8FloatDotNeon;
-  k.f16_l2 = &F16L2Neon;
-  k.f16_dot = &F16DotNeon;
+  k.f16_l2 = &F16Neon<true, 1>;
+  k.f16_dot = &F16Neon<false, 1>;
+  k.f16_l2_4 = &F16Neon<true, 4>;
+  k.f16_dot_4 = &F16Neon<false, 4>;
+  k.f16_decode = &F16DecodeNeon;
   if (CpuHasDotprod()) {
     k.dot_norm = &DotNormDotprod;
     k.dot = &DotDotprod;
@@ -558,8 +625,11 @@ Kernels SelectKernels() {
     if (__builtin_cpu_supports("fma")) {
       k.i8_l2 = &I8L2Avx2;
       k.i8_float_dot = &I8FloatDotAvx2;
-      k.f16_l2 = &F16L2F16c;
-      k.f16_dot = &F16DotF16c;
+      k.f16_l2 = &F16F16c<true, 1>;
+      k.f16_dot = &F16F16c<false, 1>;
+      k.f16_l2_4 = &F16F16c<true, 4>;
+      k.f16_dot_4 = &F16F16c<false, 4>;
+      k.f16_decode = &F16DecodeF16c;
     }
   }
   if (__builtin_cpu_supports("avx512bw") &&
@@ -625,11 +695,29 @@ float Int8FloatDot(const float* query, const int8_t* codes, size_t n) {
 }
 
 float Float16L2Squared(const float* query, const uint8_t* codes, size_t n) {
-  return Active().f16_l2(query, codes, n);
+  float out;
+  Active().f16_l2(query, &codes, n, &out);
+  return out;
 }
 
 float Float16Dot(const float* query, const uint8_t* codes, size_t n) {
-  return Active().f16_dot(query, codes, n);
+  float out;
+  Active().f16_dot(query, &codes, n, &out);
+  return out;
+}
+
+void Float16L2Squared4(const float* query, const uint8_t* const* codes,
+                       size_t n, float* out) {
+  Active().f16_l2_4(query, codes, n, out);
+}
+
+void Float16Dot4(const float* query, const uint8_t* const* codes, size_t n,
+                 float* out) {
+  Active().f16_dot_4(query, codes, n, out);
+}
+
+void Float16Decode(const uint8_t* codes, size_t n, float* out) {
+  Active().f16_decode(codes, n, out);
 }
 
 uint32_t HammingDistance(const uint8_t* a, const uint8_t* b, size_t bytes) {
