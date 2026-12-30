@@ -636,7 +636,9 @@ TEST_F(ColumnsHttp, VirtualNodesSurviveCrashes) {
     PartitionedStore store(open());
     api_ = std::make_unique<ApiHandler>(&store);
     Ok("PUT", "c", R"({"dimension":1,"metric":"l2","virtual_nodes":4})");
-    EXPECT_EQ(names().size(), 4u);
+    // The head holds no rows: it and its four parts, NAME~EPOCH~i.
+    EXPECT_EQ(names().size(), 5u);
+    EXPECT_EQ(Call("GET", "c").status, 200);
     for (const std::string& name : names()) {
       // Parts are nobody's business.
       if (name == "c") continue;
@@ -648,7 +650,7 @@ TEST_F(ColumnsHttp, VirtualNodesSurviveCrashes) {
     }
     EXPECT_EQ(Call("PUT", "a~b~1", R"({"dimension":1})").status, 400);
     Refused("PUT", "d", R"({"dimension":1,"virtual_nodes":65})", "64");
-    Refused("PATCH", "c", R"({"virtual_nodes":2})", "is fixed");
+    Refused("PATCH", "c", R"({"virtual_nodes":65})", "64");
   }
   std::set<std::string> before = names();
   {  // Creating it did not get to all parts.
@@ -660,7 +662,7 @@ TEST_F(ColumnsHttp, VirtualNodesSurviveCrashes) {
       }
     }
   }
-  EXPECT_EQ(names().size(), 2u);
+  EXPECT_EQ(names().size(), 3u);
   {
     PartitionedStore store(open());
     api_ = std::make_unique<ApiHandler>(&store);
@@ -680,9 +682,12 @@ TEST_F(ColumnsHttp, VirtualNodesSurviveCrashes) {
     PartitionedStore store(open());
     api_ = std::make_unique<ApiHandler>(&store);
     Ok("PUT", "c", R"({"dimension":1,"metric":"l2","virtual_nodes":2})");
+    // The parts of the dropped collection go once the worker has looked
+    // (it may have looked already).
+    ASSERT_TRUE(store.Work().ok());
+    EXPECT_EQ(names().size(), 3u);
     EXPECT_EQ(Hits("c", R"({"vector":[0]})"), "");
     EXPECT_EQ(Raw("GET", "/v1/collections").body.find('~'), std::string::npos);
-    EXPECT_EQ(names().size(), 2u);
     Ok("DELETE", "c");
     EXPECT_TRUE(names().empty());
   }

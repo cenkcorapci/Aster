@@ -42,6 +42,9 @@ HttpResponse FromStatus(const Status& st) {
     case StatusCode::kCancelled:
       code = 499;
       break;
+    case StatusCode::kAborted:
+      code = 409;
+      break;
     default:
       code = 500;
       break;

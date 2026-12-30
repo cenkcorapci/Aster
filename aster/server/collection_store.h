@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -48,6 +49,16 @@ struct Replication {
   std::optional<Consistency> read;
 };
 
+// Where the change of a collection's number of virtual nodes is; see
+// partitioned_store.h.
+enum class ResizePhase : uint8_t {
+  kStable,    // no change
+  kCopying,   // writes go to the old and the new parts, reads to the old
+  kSwitched,  // reads go to the new parts
+  kTidying,   // the old parts are being removed
+  kRetiring,  // replicas of the unsplit head are learning its final fence
+};
+
 struct CollectionInfo {
   std::string name;
   // With named vectors: all of theirs together. 0 = rows have no vectors.
@@ -66,6 +77,14 @@ struct CollectionInfo {
   // Into how many parts the documents are split; see partitioned_store.h.
   uint32_t virtual_nodes = 1;
   std::string epoch;  // names the parts
+  // How the parts change: the generation, +1 at every step, and what the
+  // collection is changing to. Of a part: the lowest generation that requests
+  // must know to use it, and whether it is still being filled. Set by
+  // PartitionedStore only.
+  uint32_t layout = 1;
+  uint32_t next_nodes = 0;  // 0 = no change
+  std::string next_epoch;
+  ResizePhase resize_phase = ResizePhase::kStable;
   StorageMode storage_mode = StorageMode::kHot;
   ResourceLimits resource_limits{};
   Replication replication{};
@@ -91,6 +110,11 @@ struct CollectionShape {
   uint64_t ttl_seconds = 0;
   uint32_t virtual_nodes = 1;
   std::string epoch;
+  // See CollectionInfo.
+  uint32_t layout = 1;
+  uint32_t next_nodes = 0;
+  std::string next_epoch;
+  ResizePhase resize_phase = ResizePhase::kStable;
 };
 
 // Replaces `like` in a request by `vector`, that of the row it names, and sets
@@ -126,6 +150,17 @@ struct CollectionChanges {
   std::optional<uint32_t> replication_factor;
   std::optional<Consistency> write_consistency;
   std::optional<Consistency> read_consistency;
+  // Through PartitionedStore: begins to change the number of virtual nodes, or
+  // ends that. Below it: sets the number.
+  std::optional<uint32_t> virtual_nodes;
+  // The rest is set by PartitionedStore only (CollectionInfo::layout).
+  // The change applies only if the generation is this one; else kAborted.
+  std::optional<uint32_t> expected_layout;
+  std::optional<uint32_t> layout;  // never lowers the generation
+  std::optional<std::string> epoch;
+  std::optional<uint32_t> next_nodes;
+  std::optional<std::string> next_epoch;
+  std::optional<ResizePhase> resize_phase;
 
   // A search setting also replaces the ones that named vectors have for
   // themselves.
@@ -174,7 +209,21 @@ struct WriteOptions {
   std::optional<Consistency> consistency;
   // Rows with this timestamp got it from the server's clock, not the client.
   Timestamp now = 0;
+  // The generation of the collection's layout that the sender knows
+  // (CollectionInfo::layout). If the collection has a later one, the request
+  // fails with kAborted and does nothing. 0 = whatever it is. The same in
+  // SearchRequest and for Read.
+  uint32_t layout = 0;
+  // The rows are copies of stored ones: they keep their stamps, deletes
+  // included, and no limit of the collection counts.
+  bool raw = false;
+  // If set and the store gave the rows with `now` another timestamp, that is
+  // written here, for writing the same versions elsewhere.
+  Timestamp* timed = nullptr;
 };
+
+// Gets rows of an export, some at a time. An error ends the export.
+using RowSink = std::function<Status(std::vector<Row> rows)>;
 
 // A node of a cluster, as another one sees it.
 struct NodeState {
@@ -209,6 +258,9 @@ class CollectionStore {
   virtual Status CreateCollectionCreated(const std::string& name) = 0;
   virtual Status ConfigureCollection(const CollectionInfo& info) = 0;
   virtual Status CreateCollection(const CollectionInfo& info) = 0;
+  virtual Status CreatePart(const std::string&, const CollectionInfo& part) {
+    return CreateCollection(part);
+  }
   // Returns the new configuration.
   virtual Result<CollectionInfo> UpdateCollection(
       const std::string& name, const CollectionChanges& changes) = 0;
@@ -227,10 +279,24 @@ class CollectionStore {
   // nullopt when there is no such document.
   virtual Result<std::optional<Row>> Read(
       const std::string& collection, const RowId& id,
-      std::optional<Consistency> consistency) const = 0;
+      std::optional<Consistency> consistency, uint32_t layout = 0) const = 0;
   virtual Result<std::vector<SearchHit>> Find(
       const std::string& collection, const SearchRequest& request,
       std::optional<Consistency> consistency) const = 0;
+
+  // Makes a quorum of replicas learn at least the given generation.
+  virtual Status ConfirmLayout(const std::string&, uint32_t) const {
+    return Status::Ok();
+  }
+
+  // Hands out every row whose id falls into `piece` of `pieces`, as it is
+  // stored: the newest version with its stamp, deletes too. Sees every write
+  // that was acknowledged before the collection got the generation `layout`,
+  // which it must have; later writes may be missing. A newer generation
+  // aborts the export. Layout 0 skips the generation check.
+  virtual Status Export(const std::string& collection, uint32_t piece,
+                        uint32_t pieces, uint32_t layout,
+                        const RowSink& sink) const = 0;
 
   virtual Status Flush(const std::string& collection,
                        CatalogFlushStats* stats = nullptr) = 0;

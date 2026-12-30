@@ -12,6 +12,7 @@ namespace aster {
 // Why an operation failed. kCorruption: stored bytes do not pass a check.
 // kUnavailable: the operation cannot be done at the moment, for example because
 // too few nodes of a cluster answer. kCancelled: the caller asked to stop.
+// kAborted: the operation lost against a change made at the same time.
 enum class StatusCode {
   kOk = 0,
   kNotFound,
@@ -22,6 +23,7 @@ enum class StatusCode {
   kResourceExhausted,
   kInternal,
   kCancelled,
+  kAborted,
 };
 
 class Status {
@@ -51,6 +53,9 @@ class Status {
   }
   static Status Cancelled(std::string m = "") {
     return Status(StatusCode::kCancelled, std::move(m));
+  }
+  static Status Aborted(std::string m = "") {
+    return Status(StatusCode::kAborted, std::move(m));
   }
   static Status Internal(std::string m = "") {
     return Status(StatusCode::kInternal, std::move(m));

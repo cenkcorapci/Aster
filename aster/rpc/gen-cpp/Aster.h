@@ -25,6 +25,8 @@ class AsterIf {
   virtual void createCollection(const std::string& name) = 0;
   virtual void configureCollection(const CollectionConfig& config) = 0;
   virtual void dropCollection(const std::string& name) = 0;
+  virtual void updateCollection(CollectionDescription& _return, const std::string& name, const CollectionUpdate& changes) = 0;
+  virtual void describeCollection(CollectionDescription& _return, const std::string& name) = 0;
   virtual void upsert(const std::string& collection, const Document& doc, const ConsistencyLevel::type consistency) = 0;
   virtual void get(Document& _return, const std::string& collection, const std::string& id, const ConsistencyLevel::type consistency) = 0;
   virtual void remove(const std::string& collection, const std::string& id, const ConsistencyLevel::type consistency) = 0;
@@ -65,6 +67,12 @@ class AsterNull : virtual public AsterIf {
     return;
   }
   void dropCollection(const std::string& /* name */) override {
+    return;
+  }
+  void updateCollection(CollectionDescription& /* _return */, const std::string& /* name */, const CollectionUpdate& /* changes */) override {
+    return;
+  }
+  void describeCollection(CollectionDescription& /* _return */, const std::string& /* name */) override {
     return;
   }
   void upsert(const std::string& /* collection */, const Document& /* doc */, const ConsistencyLevel::type /* consistency */) override {
@@ -352,6 +360,207 @@ class Aster_dropCollection_presult {
   AsterError e;
 
   _Aster_dropCollection_presult__isset __isset;
+
+  uint32_t read(::apache::thrift::protocol::TProtocol* iprot);
+
+};
+
+typedef struct _Aster_updateCollection_args__isset {
+  _Aster_updateCollection_args__isset() : name(false), changes(false) {}
+  bool name :1;
+  bool changes :1;
+} _Aster_updateCollection_args__isset;
+
+class Aster_updateCollection_args {
+ public:
+
+  Aster_updateCollection_args(const Aster_updateCollection_args&);
+  Aster_updateCollection_args& operator=(const Aster_updateCollection_args&);
+  Aster_updateCollection_args() noexcept;
+
+  virtual ~Aster_updateCollection_args() noexcept;
+  std::string name;
+  CollectionUpdate changes;
+
+  _Aster_updateCollection_args__isset __isset;
+
+  void __set_name(const std::string& val);
+
+  void __set_changes(const CollectionUpdate& val);
+
+  bool operator == (const Aster_updateCollection_args & rhs) const;
+  bool operator != (const Aster_updateCollection_args &rhs) const {
+    return !(*this == rhs);
+  }
+
+  bool operator < (const Aster_updateCollection_args & ) const;
+
+  uint32_t read(::apache::thrift::protocol::TProtocol* iprot);
+  uint32_t write(::apache::thrift::protocol::TProtocol* oprot) const;
+
+};
+
+
+class Aster_updateCollection_pargs {
+ public:
+
+
+  virtual ~Aster_updateCollection_pargs() noexcept;
+  const std::string* name;
+  const CollectionUpdate* changes;
+
+  uint32_t write(::apache::thrift::protocol::TProtocol* oprot) const;
+
+};
+
+typedef struct _Aster_updateCollection_result__isset {
+  _Aster_updateCollection_result__isset() : success(false), e(false) {}
+  bool success :1;
+  bool e :1;
+} _Aster_updateCollection_result__isset;
+
+class Aster_updateCollection_result {
+ public:
+
+  Aster_updateCollection_result(const Aster_updateCollection_result&);
+  Aster_updateCollection_result& operator=(const Aster_updateCollection_result&);
+  Aster_updateCollection_result() noexcept;
+
+  virtual ~Aster_updateCollection_result() noexcept;
+  CollectionDescription success;
+  AsterError e;
+
+  _Aster_updateCollection_result__isset __isset;
+
+  void __set_success(const CollectionDescription& val);
+
+  void __set_e(const AsterError& val);
+
+  bool operator == (const Aster_updateCollection_result & rhs) const;
+  bool operator != (const Aster_updateCollection_result &rhs) const {
+    return !(*this == rhs);
+  }
+
+  bool operator < (const Aster_updateCollection_result & ) const;
+
+  uint32_t read(::apache::thrift::protocol::TProtocol* iprot);
+  uint32_t write(::apache::thrift::protocol::TProtocol* oprot) const;
+
+};
+
+typedef struct _Aster_updateCollection_presult__isset {
+  _Aster_updateCollection_presult__isset() : success(false), e(false) {}
+  bool success :1;
+  bool e :1;
+} _Aster_updateCollection_presult__isset;
+
+class Aster_updateCollection_presult {
+ public:
+
+
+  virtual ~Aster_updateCollection_presult() noexcept;
+  CollectionDescription* success;
+  AsterError e;
+
+  _Aster_updateCollection_presult__isset __isset;
+
+  uint32_t read(::apache::thrift::protocol::TProtocol* iprot);
+
+};
+
+typedef struct _Aster_describeCollection_args__isset {
+  _Aster_describeCollection_args__isset() : name(false) {}
+  bool name :1;
+} _Aster_describeCollection_args__isset;
+
+class Aster_describeCollection_args {
+ public:
+
+  Aster_describeCollection_args(const Aster_describeCollection_args&);
+  Aster_describeCollection_args& operator=(const Aster_describeCollection_args&);
+  Aster_describeCollection_args() noexcept;
+
+  virtual ~Aster_describeCollection_args() noexcept;
+  std::string name;
+
+  _Aster_describeCollection_args__isset __isset;
+
+  void __set_name(const std::string& val);
+
+  bool operator == (const Aster_describeCollection_args & rhs) const;
+  bool operator != (const Aster_describeCollection_args &rhs) const {
+    return !(*this == rhs);
+  }
+
+  bool operator < (const Aster_describeCollection_args & ) const;
+
+  uint32_t read(::apache::thrift::protocol::TProtocol* iprot);
+  uint32_t write(::apache::thrift::protocol::TProtocol* oprot) const;
+
+};
+
+
+class Aster_describeCollection_pargs {
+ public:
+
+
+  virtual ~Aster_describeCollection_pargs() noexcept;
+  const std::string* name;
+
+  uint32_t write(::apache::thrift::protocol::TProtocol* oprot) const;
+
+};
+
+typedef struct _Aster_describeCollection_result__isset {
+  _Aster_describeCollection_result__isset() : success(false), e(false) {}
+  bool success :1;
+  bool e :1;
+} _Aster_describeCollection_result__isset;
+
+class Aster_describeCollection_result {
+ public:
+
+  Aster_describeCollection_result(const Aster_describeCollection_result&);
+  Aster_describeCollection_result& operator=(const Aster_describeCollection_result&);
+  Aster_describeCollection_result() noexcept;
+
+  virtual ~Aster_describeCollection_result() noexcept;
+  CollectionDescription success;
+  AsterError e;
+
+  _Aster_describeCollection_result__isset __isset;
+
+  void __set_success(const CollectionDescription& val);
+
+  void __set_e(const AsterError& val);
+
+  bool operator == (const Aster_describeCollection_result & rhs) const;
+  bool operator != (const Aster_describeCollection_result &rhs) const {
+    return !(*this == rhs);
+  }
+
+  bool operator < (const Aster_describeCollection_result & ) const;
+
+  uint32_t read(::apache::thrift::protocol::TProtocol* iprot);
+  uint32_t write(::apache::thrift::protocol::TProtocol* oprot) const;
+
+};
+
+typedef struct _Aster_describeCollection_presult__isset {
+  _Aster_describeCollection_presult__isset() : success(false), e(false) {}
+  bool success :1;
+  bool e :1;
+} _Aster_describeCollection_presult__isset;
+
+class Aster_describeCollection_presult {
+ public:
+
+
+  virtual ~Aster_describeCollection_presult() noexcept;
+  CollectionDescription* success;
+  AsterError e;
+
+  _Aster_describeCollection_presult__isset __isset;
 
   uint32_t read(::apache::thrift::protocol::TProtocol* iprot);
 
@@ -825,6 +1034,12 @@ class AsterClient : virtual public AsterIf {
   void dropCollection(const std::string& name) override;
   void send_dropCollection(const std::string& name);
   void recv_dropCollection();
+  void updateCollection(CollectionDescription& _return, const std::string& name, const CollectionUpdate& changes) override;
+  void send_updateCollection(const std::string& name, const CollectionUpdate& changes);
+  void recv_updateCollection(CollectionDescription& _return);
+  void describeCollection(CollectionDescription& _return, const std::string& name) override;
+  void send_describeCollection(const std::string& name);
+  void recv_describeCollection(CollectionDescription& _return);
   void upsert(const std::string& collection, const Document& doc, const ConsistencyLevel::type consistency) override;
   void send_upsert(const std::string& collection, const Document& doc, const ConsistencyLevel::type consistency);
   void recv_upsert();
@@ -855,6 +1070,8 @@ class AsterProcessor : public ::apache::thrift::TDispatchProcessor {
   void process_createCollection(int32_t seqid, ::apache::thrift::protocol::TProtocol* iprot, ::apache::thrift::protocol::TProtocol* oprot, void* callContext);
   void process_configureCollection(int32_t seqid, ::apache::thrift::protocol::TProtocol* iprot, ::apache::thrift::protocol::TProtocol* oprot, void* callContext);
   void process_dropCollection(int32_t seqid, ::apache::thrift::protocol::TProtocol* iprot, ::apache::thrift::protocol::TProtocol* oprot, void* callContext);
+  void process_updateCollection(int32_t seqid, ::apache::thrift::protocol::TProtocol* iprot, ::apache::thrift::protocol::TProtocol* oprot, void* callContext);
+  void process_describeCollection(int32_t seqid, ::apache::thrift::protocol::TProtocol* iprot, ::apache::thrift::protocol::TProtocol* oprot, void* callContext);
   void process_upsert(int32_t seqid, ::apache::thrift::protocol::TProtocol* iprot, ::apache::thrift::protocol::TProtocol* oprot, void* callContext);
   void process_get(int32_t seqid, ::apache::thrift::protocol::TProtocol* iprot, ::apache::thrift::protocol::TProtocol* oprot, void* callContext);
   void process_remove(int32_t seqid, ::apache::thrift::protocol::TProtocol* iprot, ::apache::thrift::protocol::TProtocol* oprot, void* callContext);
@@ -865,6 +1082,8 @@ class AsterProcessor : public ::apache::thrift::TDispatchProcessor {
     processMap_["createCollection"] = &AsterProcessor::process_createCollection;
     processMap_["configureCollection"] = &AsterProcessor::process_configureCollection;
     processMap_["dropCollection"] = &AsterProcessor::process_dropCollection;
+    processMap_["updateCollection"] = &AsterProcessor::process_updateCollection;
+    processMap_["describeCollection"] = &AsterProcessor::process_describeCollection;
     processMap_["upsert"] = &AsterProcessor::process_upsert;
     processMap_["get"] = &AsterProcessor::process_get;
     processMap_["remove"] = &AsterProcessor::process_remove;
@@ -922,6 +1141,26 @@ class AsterMultiface : virtual public AsterIf {
       ifaces_[i]->dropCollection(name);
     }
     ifaces_[i]->dropCollection(name);
+  }
+
+  void updateCollection(CollectionDescription& _return, const std::string& name, const CollectionUpdate& changes) override {
+    size_t sz = ifaces_.size();
+    size_t i = 0;
+    for (; i < (sz - 1); ++i) {
+      ifaces_[i]->updateCollection(_return, name, changes);
+    }
+    ifaces_[i]->updateCollection(_return, name, changes);
+    return;
+  }
+
+  void describeCollection(CollectionDescription& _return, const std::string& name) override {
+    size_t sz = ifaces_.size();
+    size_t i = 0;
+    for (; i < (sz - 1); ++i) {
+      ifaces_[i]->describeCollection(_return, name);
+    }
+    ifaces_[i]->describeCollection(_return, name);
+    return;
   }
 
   void upsert(const std::string& collection, const Document& doc, const ConsistencyLevel::type consistency) override {
@@ -1003,6 +1242,12 @@ class AsterConcurrentClient : virtual public AsterIf {
   void dropCollection(const std::string& name) override;
   int32_t send_dropCollection(const std::string& name);
   void recv_dropCollection(const int32_t seqid);
+  void updateCollection(CollectionDescription& _return, const std::string& name, const CollectionUpdate& changes) override;
+  int32_t send_updateCollection(const std::string& name, const CollectionUpdate& changes);
+  void recv_updateCollection(CollectionDescription& _return, const int32_t seqid);
+  void describeCollection(CollectionDescription& _return, const std::string& name) override;
+  int32_t send_describeCollection(const std::string& name);
+  void recv_describeCollection(CollectionDescription& _return, const int32_t seqid);
   void upsert(const std::string& collection, const Document& doc, const ConsistencyLevel::type consistency) override;
   int32_t send_upsert(const std::string& collection, const Document& doc, const ConsistencyLevel::type consistency);
   void recv_upsert(const int32_t seqid);

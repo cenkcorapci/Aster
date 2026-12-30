@@ -302,6 +302,12 @@ Status ClusterCatalog::Apply(Entry& entry) const {
 #endif
       changes.ttl_seconds = info.ttl_seconds;
       if (info.ivf_probes > 0) changes.ivf_probes = info.ivf_probes;
+      changes.virtual_nodes = info.virtual_nodes;
+      changes.layout = info.layout;
+      changes.epoch = info.epoch;
+      changes.next_nodes = info.next_nodes;
+      changes.next_epoch = info.next_epoch;
+      changes.resize_phase = info.resize_phase;
       if (auto updated = local_->UpdateCollection(name, changes);
           !updated.ok()) {
         return updated.status();
@@ -687,7 +693,11 @@ Status ClusterCatalog::Create(const CollectionInfo& requested,
   return [&] {
     const auto made =
         Propose(info.name, [&](const Record& current) -> Result<Record> {
-          if (current.exists() && (placeholder || current.info.configured())) {
+          // A stale coordinator must never recreate an internal part that
+          // was already dropped.
+          if ((info.name.find('~') != std::string::npos && current.seq != 0) ||
+              (current.exists() &&
+               (placeholder || current.info.configured()))) {
             return Status::InvalidArgument("collection already exists");
           }
           Record next;
@@ -740,6 +750,10 @@ Result<CollectionInfo> ClusterCatalog::UpdateCollection(
         if (!current.exists()) return Status::NotFound("collection not found");
         if (!current.info.configured()) {
           return Status::Unavailable("collection not configured");
+        }
+        if (changes.expected_layout &&
+            current.info.layout != *changes.expected_layout) {
+          return Status::Aborted("the parts of the collection changed");
         }
         Record next = current;
         changes.ApplyTo(&next.info);

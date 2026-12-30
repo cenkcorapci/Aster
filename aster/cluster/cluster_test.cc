@@ -862,6 +862,131 @@ TEST_F(ClusterTest, VirtualNodes) {
             StatusCode::kNotFound);
 }
 
+TEST_F(ClusterTest, RetiredLayoutRefusesExportsAndCannotRecreateParts) {
+  StartAll(3);
+  const CollectionInfo part = Plain("c~old~0", 3);
+  ASSERT_TRUE(At(0).CreateCollection(part).ok());
+  CollectionChanges fence;
+  fence.layout = part.layout + 1;
+  ASSERT_TRUE(At(1).UpdateCollection(part.name, fence).ok());
+  ASSERT_TRUE(At(1).ConfirmLayout(part.name, *fence.layout).ok());
+  const auto late =
+      At(2).Export(part.name, 0, 1, part.layout, [](std::vector<Row>) {
+        ADD_FAILURE() << "an obsolete export must not emit rows";
+        return Status::Ok();
+      });
+  EXPECT_EQ(late.code(), StatusCode::kAborted);
+  ASSERT_TRUE(At(1).DropCollection(part.name).ok());
+  EXPECT_FALSE(At(2).CreateCollection(part).ok());
+}
+
+// Changing the number of virtual nodes while nodes stop and start: the
+// worker of the node that leads finishes the change, copies move to the new
+// parts, and every answer on the nodes that run is what it was before.
+TEST_F(ClusterTest, ResizeWhileNodesFailAndCopiesMove) {
+  StartAll(3);
+  // Every node has its worker, which finishes a change that another began.
+  PartitionedStore::Options options;
+  options.poll_ms = 20;
+  std::vector<std::unique_ptr<PartitionedStore>> stores;
+  for (auto& node : nodes_) {
+    stores.push_back(
+        std::make_unique<PartitionedStore>(std::move(node), options));
+  }
+  // A node that comes back opens its own copy of the directory.
+  auto open = [&](int i) {
+    ClusterOptions cluster = options_;
+    cluster.node_id = "n" + std::to_string(i + 1);
+    cluster.address = addresses_[static_cast<size_t>(i)];
+    cluster.host = "127.0.0.1";
+    cluster.seeds = addresses_;
+    auto opened = ClusterCatalog::Open(cluster, Local(i));
+    EXPECT_TRUE(opened.ok()) << opened.status().message();
+    return std::make_unique<PartitionedStore>(std::move(opened).value(),
+                                              options);
+  };
+  ASSERT_TRUE(stores[0]->CreateCollection(Plain("c", 3)).ok());
+  std::map<std::string, float> model;
+  const auto put = [&](PartitionedStore& store, const std::string& id,
+                       float x) {
+    Row row;
+    row.id = id;
+    row.vector = {x, 0.0f};
+    row.timestamp = Now();
+    const Status st = store.Write("c", {row}, {});
+    if (st.ok()) model[id] = x;
+    return st;
+  };
+  for (int i = 0; i < 200; ++i) {
+    ASSERT_TRUE(put(*stores[static_cast<size_t>(i % 3)], std::to_string(i),
+                    static_cast<float>(i))
+                    .ok());
+  }
+  // Every running node must answer what the model says, from its own view.
+  const auto check = [&](const std::string& what) {
+    for (size_t node = 0; node < stores.size(); ++node) {
+      if (stores[node] == nullptr) continue;
+      for (const auto& [id, x] : model) {
+        const auto read = stores[node]->Read("c", id, std::nullopt);
+        ASSERT_TRUE(read.ok()) << what << ' ' << id << read.status().message();
+        ASSERT_TRUE(read.value().has_value()) << what << ' ' << id;
+        EXPECT_EQ(read.value()->vector[0], x) << what << ' ' << id;
+      }
+      SearchRequest request;
+      request.vector = {0, 0};
+      request.top_k = 1000;
+      const auto hits = stores[node]->Find("c", request, std::nullopt);
+      ASSERT_TRUE(hits.ok()) << what << hits.status().message();
+      EXPECT_EQ(hits.value().size(), model.size()) << what;
+    }
+  };
+  check("before");
+
+  // Up, then grow: node 2 goes down while the change runs.
+  CollectionChanges grow;
+  grow.virtual_nodes = 4;
+  ASSERT_TRUE(stores[1]->UpdateCollection("c", grow).ok());
+  stores[2].reset();
+  for (int i = 200; i < 260; ++i) {
+    ASSERT_TRUE(put(*stores[static_cast<size_t>(i % 2)], std::to_string(i),
+                    static_cast<float>(i))
+                    .ok());
+  }
+  check("during");
+  stores[2] = open(2);  // it comes back, with copies that are behind
+  const auto stable = [&](uint32_t nodes) {
+    for (const auto& store : stores) {
+      if (store == nullptr) continue;
+      const auto head = store->Describe("c");
+      if (!head.ok() || head.value().resize_phase != ResizePhase::kStable ||
+          head.value().virtual_nodes != nodes) {
+        return false;
+      }
+    }
+    return true;
+  };
+  ASSERT_TRUE(Eventually([&] { return stable(4); }, 60));
+  check("grown");
+  for (int i = 260; i < 280; ++i) {
+    ASSERT_TRUE(put(*stores[static_cast<size_t>(i % 3)], std::to_string(i),
+                    static_cast<float>(i))
+                    .ok());
+  }
+
+  // Shrink with node 0 down: two of three are a majority.
+  CollectionChanges shrink;
+  shrink.virtual_nodes = 3;
+  ASSERT_TRUE(stores[1]->UpdateCollection("c", shrink).ok());
+  stores[0].reset();
+  check("shrinking");
+  stores[0] = open(0);
+  ASSERT_TRUE(Eventually([&] { return stable(3); }, 60));
+  check("shrunk");
+  // Nothing is left of the old parts.
+  ASSERT_TRUE(
+      Eventually([&] { return stores[1]->ListCollections().size() == 1; }, 60));
+}
+
 TEST_F(ClusterTest, StopsQueriesOnAllNodes) {
   StartAll(3);
   CollectionInfo info;

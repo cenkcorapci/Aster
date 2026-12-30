@@ -89,6 +89,21 @@ struct CollectionConfig {
   6: optional ResourceLimits resourceLimits,
 }
 
+// Settings that can change while a collection is in use. Absent fields stay
+// as they are.
+struct CollectionUpdate {
+  // 1 to 64. The change goes on after the call returns (docs/cluster.md).
+  1: optional i32 virtualNodes,
+}
+
+struct CollectionDescription {
+  1: required string name,
+  // The number that reads use.
+  2: required i32 virtualNodes,
+  // Set while the number changes: what it changes to.
+  3: optional i32 resizingTo,
+}
+
 struct Document {
   1: required string id,
   2: required binary vector,          // little-endian float32 array
@@ -128,6 +143,11 @@ service Aster {
   void createCollection(1: string name) throws (1: AsterError e),
   void configureCollection(1: CollectionConfig config) throws (1: AsterError e),
   void dropCollection(1: string name) throws (1: AsterError e),
+  CollectionDescription updateCollection(1: string name,
+                                         2: CollectionUpdate changes)
+      throws (1: AsterError e),
+  CollectionDescription describeCollection(1: string name)
+      throws (1: AsterError e),
 
   void upsert(1: string collection, 2: Document doc,
               3: ConsistencyLevel consistency) throws (1: AsterError e),

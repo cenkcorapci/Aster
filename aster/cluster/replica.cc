@@ -235,8 +235,13 @@ Reply ClusterCatalog::ApplyRows(Hold& hold, Db& db, Reader& in,
 // What follows the record in a request -> the answer. `complete`: whether this
 // copy may count for quorum reads.
 //
+// kWrite, kCopy, kGet, kSearch, kExport and kExportFetch first say which
+// generation of the collection's layout the coordinator
+// knows (CollectionInfo::layout; 0 = any). A copy whose record has a later one
+// refuses with kAborted. The gate makes that and the request one step.
+//
 //   kState                  -> [complete][ready]
-//   kWrite, kMerge
+//   kWrite, kCopy, kMerge
 //     [u64 now][rows]       -> [u64 timestamp of a newer version, or 0]
 //   kGet [id]               -> [complete][no or one row]
 //   kSearch [search]        -> [complete][hits]
@@ -246,7 +251,8 @@ Reply ClusterCatalog::ApplyRows(Hold& hold, Db& db, Reader& in,
 //   kDigest                 -> [complete] kBuckets x [u64 digest][u32 rows]
 //   kList [bit per bucket]  -> n x [id][timestamp][version][tombstone]
 //                                  [forgettable]
-//   kFetch [ids]            -> [u32 ids looked at][rows]
+//   kExport [bit per bucket]-> [complete] and the same
+//   kFetch, kExportFetch [ids] -> [u32 ids looked at][rows]
 //   kDirty [node]           -> nothing
 Reply ClusterCatalog::HandleCopy(uint8_t op, Reader in) const {
   const RecordPtr record = TakeRecord(&in);
@@ -255,6 +261,13 @@ Reply ClusterCatalog::HandleCopy(uint8_t op, Reader in) const {
   Reply reply;
   if (!Admit(*record, &hold, &reply)) return reply;
   const std::string& name = hold.record->name;
+  if (op == kWrite || op == kCopy || op == kGet || op == kSearch ||
+      op == kExport || op == kExportFetch) {
+    const uint32_t layout = in.U32();
+    if (layout != 0 && hold.record->info.layout > layout) {
+      return Refuse(Status::Aborted("the parts of the collection changed"));
+    }
+  }
   if (op == kFlush || op == kCompact) {
     // These take long, and must not keep others from changing the record.
     hold.Leave();
@@ -279,6 +292,7 @@ Reply ClusterCatalog::HandleCopy(uint8_t op, Reader in) const {
       return Answered(out);
     case kWrite:
     case kMerge:
+    case kCopy:
       return ApplyRows(hold, db, in, /*limited=*/op == kWrite);
     case kGet: {
       const RowId id = in.String();
@@ -334,9 +348,11 @@ Reply ClusterCatalog::HandleCopy(uint8_t op, Reader in) const {
         out.U32(bucket.rows);
       }
       return Answered(out);
-    case kList: {
+    case kList:
+    case kExport: {
       const std::string_view bits = in.Bytes();
       if (!in.Done() || bits.size() != kBuckets / 8) return Malformed();
+      if (op == kExport) out.Bool(hold.copy.complete);
       std::vector<bool> buckets(kBuckets);
       for (size_t i = 0; i < kBuckets; ++i) {
         buckets[i] = ((static_cast<uint8_t>(bits[i / 8]) >> (i % 8)) & 1) != 0;
@@ -352,7 +368,8 @@ Reply ClusterCatalog::HandleCopy(uint8_t op, Reader in) const {
       }
       return Answered(out);
     }
-    case kFetch: {
+    case kFetch:
+    case kExportFetch: {
       const std::vector<RowId> ids = DecodeNames(&in);
       if (!in.Done()) return Malformed();
       std::vector<Row> rows;

@@ -404,10 +404,10 @@ std::optional<HttpResponse> ParseNewCollection(const json::Object& body,
 
 std::optional<HttpResponse> ParseUpdate(const json::Object& body,
                                         CollectionChanges* changes) {
-  for (const char* key : {"dimension", "metric", "encoding", "index", "vectors",
-                          "columns", "replication_factor", "write_consistency",
-                          "read_consistency", "virtual_nodes", "storage_mode",
-                          "hnsw_m", "hnsw_ef_construction", "ivf_lists"}) {
+  for (const char* key :
+       {"dimension", "metric", "encoding", "index", "vectors", "columns",
+        "replication_factor", "write_consistency", "read_consistency",
+        "storage_mode", "hnsw_m", "hnsw_ef_construction", "ivf_lists"}) {
     if (body.Has(key)) {
       return JsonStatus(
           400, std::string(key) + " is fixed when a collection is created");
@@ -415,7 +415,14 @@ std::optional<HttpResponse> ParseUpdate(const json::Object& body,
   }
   bool any = false;
   if (auto error = ParseChanges(body, changes, &any)) return error;
-  if (!any) return JsonStatus(400, "no setting to change");
+  constexpr int64_t kMaxNodes = PartitionedStore::kMaxVirtualNodes;
+  if (!ReadSetting(body, "virtual_nodes", 1, kMaxNodes,
+                   &changes->virtual_nodes)) {
+    return BadSetting("virtual_nodes", 1, kMaxNodes);
+  }
+  if (!any && !changes->virtual_nodes) {
+    return JsonStatus(400, "no setting to change");
+  }
   return std::nullopt;
 }
 
@@ -482,8 +489,14 @@ std::string DescribeCollection(const CollectionInfo& info) {
     AppendColumns(info.columns, &columns);
     os << ",\"columns\":" << columns;
   }
-  os << ",\"ttl_seconds\":" << info.ttl_seconds
-     << ",\"virtual_nodes\":" << info.virtual_nodes;
+  // The number that reads use, and the one it is changing to.
+  const bool switched = info.resize_phase == ResizePhase::kSwitched ||
+                        info.resize_phase == ResizePhase::kRetiring;
+  os << ",\"ttl_seconds\":" << info.ttl_seconds << ",\"virtual_nodes\":"
+     << (switched ? info.next_nodes : info.virtual_nodes);
+  if (switched || info.resize_phase == ResizePhase::kCopying) {
+    os << ",\"resizing_to\":" << info.next_nodes;
+  }
   os << ",\"max_vectors\":" << limits.max_vectors
      << ",\"memory_budget_bytes\":" << limits.memory_budget_bytes
      << ",\"max_qps\":" << limits.max_qps

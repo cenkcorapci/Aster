@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -26,6 +27,7 @@
 #include <utility>
 
 #include "aster/columns/text_analyzer.h"
+#include "aster/core/hash.h"
 #include "aster/storage/atomic_file.h"
 
 namespace aster {
@@ -322,8 +324,15 @@ Result<CollectionShape> Catalog::ShapeOf(const CollectionInfo& info) {
   if (!vectors.ok()) return vectors.status();
   auto columns = ColumnSchema::Make(info.columns);
   if (!columns.ok()) return columns.status();
-  return CollectionShape{std::move(vectors).value(), std::move(columns).value(),
-                         info.ttl_seconds, info.virtual_nodes, info.epoch};
+  return CollectionShape{std::move(vectors).value(),
+                         std::move(columns).value(),
+                         info.ttl_seconds,
+                         info.virtual_nodes,
+                         info.epoch,
+                         info.layout,
+                         info.next_nodes,
+                         info.next_epoch,
+                         info.resize_phase};
 }
 
 Status Catalog::Check(CollectionInfo* info) {
@@ -510,7 +519,9 @@ std::string CatalogLine(const CollectionInfo& info) {
   const bool extended = info.encoding != ImpliedEncoding(info.metric) ||
                         info.index != IndexKind::kHnsw || info.ivf_lists > 0 ||
                         info.ivf_probes > 0 || !info.columns.empty() ||
-                        info.ttl_seconds > 0 || info.virtual_nodes > 1;
+                        info.ttl_seconds > 0 || info.virtual_nodes > 1 ||
+                        !info.epoch.empty() || info.layout != 1 ||
+                        info.resize_phase != ResizePhase::kStable;
   out << info.name << '\t' << info.dimension << '\t'
       << (extended && !named ? kExtended : "")
       << (named ? "named" : Catalog::MetricToString(info.metric)) << '\t'
@@ -539,8 +550,13 @@ std::string CatalogLine(const CollectionInfo& info) {
         << v.ivf_lists << ':' << v.ivf_probes;
   }
   if (info.ttl_seconds > 0) out << "\t+ttl=" << info.ttl_seconds;
-  if (info.virtual_nodes > 1) {
+  if (info.virtual_nodes > 1 || !info.epoch.empty()) {
     out << "\t+virtual_nodes=" << info.virtual_nodes << ':' << info.epoch;
+  }
+  if (info.layout != 1 || info.resize_phase != ResizePhase::kStable) {
+    out << "\t+layout=" << info.layout << ':'
+        << static_cast<int>(info.resize_phase) << ':' << info.next_nodes << ':'
+        << info.next_epoch;
   }
   for (const ColumnInfo& column : info.columns) {
     out << "\t+column=" << ColumnText(column);
@@ -615,11 +631,24 @@ bool ParseCatalogLine(const std::string& line, CollectionInfo* info) {
         const std::vector<std::string> parts = SplitAt(value, ':');
         if (parts.size() != 2 ||
             !ParseUnsigned(parts[0], &info->virtual_nodes) ||
-            info->virtual_nodes < 2 || info->virtual_nodes > 1024 ||
+            info->virtual_nodes < 1 || info->virtual_nodes > 1024 ||
             !Catalog::ValidateName(parts[1]).ok()) {
           return false;
         }
         info->epoch = parts[1];
+      } else if (key == "layout") {
+        const std::vector<std::string> parts = SplitAt(value, ':');
+        uint32_t phase = 0;
+        if (parts.size() != 4 || !ParseUnsigned(parts[0], &info->layout) ||
+            info->layout < 1 || !ParseUnsigned(parts[1], &phase) ||
+            phase > static_cast<uint32_t>(ResizePhase::kRetiring) ||
+            !ParseUnsigned(parts[2], &info->next_nodes) ||
+            info->next_nodes > 1024 ||
+            (!parts[3].empty() && !Catalog::ValidateName(parts[3]).ok())) {
+          return false;
+        }
+        info->resize_phase = static_cast<ResizePhase>(phase);
+        info->next_epoch = parts[3];
       } else if (key == "column") {
         if (!ParseColumnText(value, &info->columns.emplace_back()))
           return false;
@@ -706,10 +735,11 @@ Result<std::shared_ptr<Db>> Catalog::OpenDb(const CollectionInfo& info) const {
   options.compaction_tier_threshold = options_.compaction_tier_threshold;
   options.max_segments_before_compact = options_.max_segments_before_compact;
   options.idle_compaction_ms = options_.idle_compaction_ms;
-  if (options_.purge_tombstones_before) {
-    options.purge_tombstones_before = [ask = options_.purge_tombstones_before,
-                                       name = info.name] { return ask(name); };
-  }
+  options.purge_tombstones_before = [ask = options_.purge_tombstones_before,
+                                     name = info.name, fence = FenceOf(info)] {
+    if (fence->filling) return Timestamp{0};
+    return ask ? ask(name) : std::numeric_limits<Timestamp>::max();
+  };
   options.storage_mode = info.storage_mode;
   options.object_store = options_.object_store;
   options.resource_limits = LimitsOf(info);
@@ -722,6 +752,34 @@ Result<std::shared_ptr<Db>> Catalog::OpenDb(const CollectionInfo& info) const {
     return Status::ResourceExhausted(
         std::string("cannot open another collection: ") + e.what());
   }
+}
+
+std::shared_ptr<Catalog::Fence> Catalog::FenceOf(
+    const CollectionInfo& info) const {
+  std::shared_ptr<Fence>& fence = fences_[info.name];
+  if (fence == nullptr) {
+    fence = std::make_shared<Fence>();
+    fence->layout = info.layout;
+    fence->filling = info.resize_phase == ResizePhase::kCopying;
+  }
+  return fence;
+}
+
+Result<Catalog::Pass> Catalog::Enter(const std::string& collection,
+                                     uint32_t layout) const {
+  Pass pass;
+  if (layout == 0) return pass;
+  {
+    std::lock_guard lock(mu_);
+    const auto info = infos_.find(collection);
+    if (info == infos_.end()) return Status::NotFound("collection not found");
+    pass.fence = FenceOf(info->second);
+  }
+  pass.lock = std::shared_lock(pass.fence->mu);
+  if (pass.fence->layout > layout) {
+    return Status::Aborted("the parts of the collection changed");
+  }
+  return pass;
 }
 
 void Catalog::ApplySearchDefaults(const CollectionInfo& info, Db& db) {
@@ -897,6 +955,21 @@ Status Catalog::SetShape(const CollectionInfo& info) {
 Status Catalog::CreateCollection(const CollectionInfo& info) {
   // Both steps in one go: requests to create the same collection may race.
   std::lock_guard lock(mu_);
+  return CreateLocked(info);
+}
+
+Status Catalog::CreatePart(const std::string& head,
+                           const CollectionInfo& part) {
+  std::lock_guard lock(mu_);
+  const auto it = infos_.find(head);
+  if (it == infos_.end() || it->second.layout != part.layout ||
+      (it->second.epoch != part.epoch && it->second.next_epoch != part.epoch)) {
+    return Status::Aborted("the parts of the collection changed");
+  }
+  return CreateLocked(part);
+}
+
+Status Catalog::CreateLocked(const CollectionInfo& info) {
   bool added = false;
   if (infos_.count(info.name) == 0) {
     CollectionInfo checked = info;
@@ -938,6 +1011,12 @@ void CollectionChanges::ApplyTo(CollectionInfo* info) const {
     for (VectorInfo& vector : info->vectors) vector.ivf_probes = 0;
   }
   if (ttl_seconds) info->ttl_seconds = *ttl_seconds;
+  if (virtual_nodes) info->virtual_nodes = *virtual_nodes;
+  if (layout) info->layout = std::max(info->layout, *layout);
+  if (epoch) info->epoch = *epoch;
+  if (next_nodes) info->next_nodes = *next_nodes;
+  if (next_epoch) info->next_epoch = *next_epoch;
+  if (resize_phase) info->resize_phase = *resize_phase;
   if (replication_factor) info->replication.factor = *replication_factor;
   if (write_consistency) info->replication.write = *write_consistency;
   if (read_consistency) info->replication.read = *read_consistency;
@@ -953,6 +1032,17 @@ Result<CollectionInfo> Catalog::UpdateCollection(
     return Status::InvalidArgument("ttl_seconds too large");
   }
   std::lock_guard update_lock(update_mu_);
+  // A new generation waits for the requests that know the old one.
+  std::shared_ptr<Fence> fence;
+  std::unique_lock<std::shared_mutex> alone;
+  if (changes.layout) {
+    {
+      std::lock_guard lock(mu_);
+      const auto info = infos_.find(name);
+      if (info != infos_.end()) fence = FenceOf(info->second);
+    }
+    if (fence != nullptr) alone = std::unique_lock(fence->mu);
+  }
   std::shared_ptr<Db> db;
   CollectionInfo updated;
   {
@@ -961,6 +1051,9 @@ Result<CollectionInfo> Catalog::UpdateCollection(
     if (!got.ok()) return got.status();
     db = got.value();
     CollectionInfo& info = infos_.at(name);
+    if (changes.expected_layout && info.layout != *changes.expected_layout) {
+      return Status::Aborted("the parts of the collection changed");
+    }
     const CollectionInfo previous = info;
     changes.ApplyTo(&info);
     if (auto st = PersistCatalog(); !st.ok()) {
@@ -968,6 +1061,8 @@ Result<CollectionInfo> Catalog::UpdateCollection(
       return st;
     }
     updated = info;
+    FenceOf(info)->filling = info.resize_phase == ResizePhase::kCopying;
+    if (fence != nullptr) fence->layout = info.layout;
     if (auto st = SetShape(updated); !st.ok()) return st;
   }
   // Without mu_: this waits for writes in progress.
@@ -1006,6 +1101,7 @@ Status Catalog::DropCollection(const std::string& name) {
       dbs_.erase(it);
     }
     shapes_.erase(name);
+    fences_.erase(name);
     dropping_.insert(name);
   }
   // Requests that looked the Db up before still hold it. No new ones can, so
@@ -1065,25 +1161,85 @@ Result<CollectionStats> Catalog::Statistics(
 }
 
 Status Catalog::Write(const std::string& collection, std::vector<Row> rows,
-                      const WriteOptions&) {
-  return UpsertBatch(collection, std::move(rows));
+                      const WriteOptions& options) {
+  const auto pass = Enter(collection, options.layout);
+  if (!pass.ok()) return pass.status();
+  if (!options.raw) return UpsertBatch(collection, std::move(rows));
+  const auto db = Open(collection);
+  if (!db.ok()) return db.status();
+  return db.value()->Merge(std::move(rows));
 }
 
 Status Catalog::Remove(const std::string& collection, const RowId& id,
-                       Timestamp timestamp, const WriteOptions&) {
+                       Timestamp timestamp, const WriteOptions& options) {
+  const auto pass = Enter(collection, options.layout);
+  if (!pass.ok()) return pass.status();
   return Delete(collection, id, timestamp);
 }
 
 Result<std::optional<Row>> Catalog::Read(const std::string& collection,
                                          const RowId& id,
-                                         std::optional<Consistency>) const {
+                                         std::optional<Consistency>,
+                                         uint32_t layout) const {
+  const auto pass = Enter(collection, layout);
+  if (!pass.ok()) return pass.status();
   return Get(collection, id);
 }
 
 Result<std::vector<SearchHit>> Catalog::Find(const std::string& collection,
                                              const SearchRequest& request,
                                              std::optional<Consistency>) const {
+  const auto pass = Enter(collection, request.layout);
+  if (!pass.ok()) return pass.status();
   return Search(collection, request);
+}
+
+Status Catalog::Export(const std::string& collection, uint32_t piece,
+                       uint32_t pieces, uint32_t layout,
+                       const RowSink& sink) const {
+  if (piece >= pieces) return Status::InvalidArgument("no such piece");
+  auto entered = Enter(collection, layout);
+  if (!entered.ok()) return entered.status();
+  Pass pass = std::move(entered).value();
+  const auto current = [&] {
+    return layout == 0 || pass.fence->layout == layout;
+  };
+  if (!current()) {
+    return Status::Aborted("the collection is not at this generation");
+  }
+  std::shared_ptr<Db> db;
+  {
+    std::lock_guard lock(mu_);
+    auto got = LookupDb(collection);
+    if (!got.ok()) return got.status();
+    db = got.value();
+  }
+  std::vector<RowId> ids;
+  db->ForEachRow([&](std::string_view id, const RowStamp&, bool) {
+    if (Hash64(id) % pieces == piece) ids.emplace_back(id);
+  });
+  constexpr size_t kBatchBytes = size_t{4} << 20;
+  std::vector<Row> rows;
+  size_t bytes = 0;
+  for (const RowId& id : ids) {
+    Row row = db->GetRaw(id);
+    if (row.id.empty()) continue;  // forgotten meanwhile
+    bytes += row.vector.size() * sizeof(float) + row.metadata.size() +
+             row.fields.size() + row.id.size() + 64;
+    rows.push_back(std::move(row));
+    if (bytes < kBatchBytes) continue;
+    // Cleanup's sink writes to this same collection.
+    if (layout != 0) pass.lock.unlock();
+    if (auto st = sink(std::move(rows)); !st.ok()) return st;
+    if (layout != 0) pass.lock.lock();
+    if (!current()) {
+      return Status::Aborted("the collection is not at this generation");
+    }
+    rows.clear();
+    bytes = 0;
+  }
+  if (layout != 0) pass.lock.unlock();
+  return rows.empty() ? Status::Ok() : sink(std::move(rows));
 }
 
 Status Catalog::FlushAll(size_t* flushed) {

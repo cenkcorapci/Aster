@@ -9,6 +9,9 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 - Nodes discover each other through gossip. Configure each node's advertised address and seed
   addresses. A small set of voters agrees on membership and collection changes.
 - Nodes record a rack and a data center, and copies are placed across them.
+- Change a collection's virtual-node count online. The server copies rows and tombstones in the
+  background, tracks progress in `resizing_to`, and keeps quorum operations available while both
+  layouts have enough ready replicas.
 - The internode protocol and cluster state format changed. Back up the cluster and upgrade all
   nodes together. See [cluster upgrades](docs/cluster.md#operation).
 

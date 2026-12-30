@@ -34,6 +34,9 @@ constexpr int kMaxTries = 8;
 // Rounds of a search that finds outdated hits. The last one returns what is
 // current among them.
 constexpr int kMaxSearchRounds = 4;
+// For listing a piece of an export, and for each of its batches of rows.
+constexpr auto kExportTime = std::chrono::minutes(1);
+constexpr size_t kExportRows = 500;
 
 // Decides between writes with the same timestamp, the same way everywhere.
 Version ContentVersion(const Row& row) {
@@ -309,6 +312,7 @@ Status ClusterCatalog::WriteRows(const std::string& name, std::vector<Row> rows,
   // client keep it, whatever is newer.
   std::vector<Row*> timed;
   for (Row& row : rows) {
+    if (options.raw) break;  // copies keep their stamps
     row.version = ContentVersion(row);
     if (options.now != 0 && row.timestamp == options.now) timed.push_back(&row);
   }
@@ -329,25 +333,45 @@ Status ClusterCatalog::WriteRows(const std::string& name, std::vector<Row> rows,
     for (Row* row : timed) row->timestamp = now;
     Writer payload;
     Encode(*record, &payload);
+    payload.U32(options.layout);
     payload.U64(now);
     EncodeRows(rows, &payload);
 
+    // A copy that knows a later generation of the layout refuses, also every
+    // reader that knows as little as this write, for good. So such a copy
+    // counts like one that has the write: with enough of both, no reader of
+    // that kind can miss it. The write itself is refused then.
+    const auto fenced = [](const Answer& answer) {
+      return answer.reply.status.code() == StatusCode::kAborted;
+    };
     const auto met = [&](const std::vector<Answer>& answers) {
       std::vector<std::string> acks;
       for (const Answer& answer : answers) {
-        if (answer.reply.ok()) acks.push_back(answer.node);
+        if (answer.reply.ok() || fenced(answer)) acks.push_back(answer.node);
       }
       return need.Met(acks, acks);
     };
     const std::vector<std::string> members = record->Members();
-    const std::vector<Answer> answers =
-        AskAll(kWrite, payload.Take(), members, members.size(), deadline, met,
-               [this, name](const Answer& answer) {
-                 if (!answer.reply.ok()) MarkDirty(name, answer.node);
-               });
+    const std::vector<Answer> answers = AskAll(
+        options.raw ? kCopy : kWrite, payload.Take(), members, members.size(),
+        deadline, met, [this, name, fenced](const Answer& answer) {
+          if (!answer.reply.ok() && !fenced(answer)) {
+            MarkDirty(name, answer.node);
+          }
+        });
     // Acknowledgements from before and after a move do not add up.
     if (LearnFrom(answers)) continue;
-    if (!met(answers)) return Failure(answers);
+    if (!met(answers)) {
+      // Too few refused for that to be final.
+      const Status why = Failure(answers);
+      return why.code() == StatusCode::kAborted
+                 ? Status::Unavailable(why.message())
+                 : why;
+    }
+    if (const auto it = std::find_if(answers.begin(), answers.end(), fenced);
+        it != answers.end()) {
+      return it->reply.status;
+    }
     // Copies may have been lost and made anew meanwhile, see
     // MaintainCollection.
     if (Clock::now() >= deadline) return Status::Unavailable("timed out");
@@ -363,6 +387,7 @@ Status ClusterCatalog::WriteRows(const std::string& name, std::vector<Row> rows,
     }
     // Otherwise again, with a timestamp after `newer`.
     if (newer == 0 || newer > WallMs() * 1000 + kMaxClockSkew) {
+      if (options.timed != nullptr && !timed.empty()) *options.timed = now;
       return Status::Ok();
     }
     ++attempt;
@@ -401,14 +426,17 @@ Status ClusterCatalog::Remove(const std::string& collection, const RowId& id,
 
 Result<std::vector<Row>> ClusterCatalog::FetchRows(
     const KnownRecord& record, const std::string& node,
-    const std::vector<RowId>& ids, Clock::time_point deadline) const {
+    const std::vector<RowId>& ids, Clock::time_point deadline,
+    std::optional<uint32_t> layout) const {
   std::vector<Row> rows;
   for (size_t begin = 0; begin < ids.size();) {
     Writer payload;
     Encode(record, &payload);
+    if (layout) payload.U32(*layout);
     EncodeNames({ids.begin() + static_cast<std::ptrdiff_t>(begin), ids.end()},
                 &payload);
-    const Reply reply = Ask(node, kFetch, payload.str(), deadline);
+    const Reply reply =
+        Ask(node, layout ? kExportFetch : kFetch, payload.str(), deadline);
     if (!reply.ok()) {
       return reply.status.ok() ? Status::Unavailable("the collection moved")
                                : reply.status;
@@ -484,9 +512,9 @@ Status ClusterCatalog::Repair(
   return Status::Ok();
 }
 
-Result<Row> ClusterCatalog::ReadRow(
-    const std::string& name, const RowId& id,
-    std::optional<Consistency> consistency) const {
+Result<Row> ClusterCatalog::ReadRow(const std::string& name, const RowId& id,
+                                    std::optional<Consistency> consistency,
+                                    uint32_t layout) const {
   const Clock::time_point deadline = Deadline();
   Status why = Status::Unavailable("timed out");
   for (int attempt = 0; attempt == 0 || Clock::now() < deadline; ++attempt) {
@@ -510,6 +538,7 @@ Result<Row> ClusterCatalog::ReadRow(
     };
     Writer payload;
     Encode(*record, &payload);
+    payload.U32(layout);
     payload.Bytes(id);
     const auto [nodes, initial] = ReadOrder(*record, need);
     const std::vector<Answer> answers =
@@ -558,8 +587,8 @@ Result<Row> ClusterCatalog::ReadRow(
 
 Result<std::optional<Row>> ClusterCatalog::Read(
     const std::string& collection, const RowId& id,
-    std::optional<Consistency> consistency) const {
-  auto row = ReadRow(collection, id, consistency);
+    std::optional<Consistency> consistency, uint32_t layout) const {
+  auto row = ReadRow(collection, id, consistency, layout);
   if (!row.ok()) return row.status();
   ++gets_;
   if (row.value().dead(WallMs() * 1000)) return std::optional<Row>();
@@ -707,7 +736,7 @@ Result<std::vector<SearchHit>> ClusterCatalog::Find(
     std::optional<Consistency> consistency) const {
   SearchRequest request = requested;
   if (!request.like.empty()) {
-    auto row = ReadRow(collection, request.like, consistency);
+    auto row = ReadRow(collection, request.like, consistency, request.layout);
     if (!row.ok()) return row.status();
     if (row.value().dead(WallMs() * 1000))
       return Status::NotFound("document not found");
@@ -755,6 +784,7 @@ Result<std::vector<SearchHit>> ClusterCatalog::Find(
     };
     Writer payload;
     Encode(*record, &payload);
+    payload.U32(request.layout);
     Encode(request, &payload);
     const auto [nodes, initial] = ReadOrder(*record, need);
     std::vector<Answer> answers =
@@ -849,6 +879,121 @@ Status ClusterCatalog::Flush(const std::string& collection,
 
 Status ClusterCatalog::Compact(const std::string& collection) {
   return AskMembers(collection, kCompact, [](Reader&) {});
+}
+
+Status ClusterCatalog::ConfirmLayout(const std::string& collection,
+                                     uint32_t layout) const {
+  for (int attempt = 0; attempt < kMaxTries; ++attempt) {
+    const auto found = Lookup(collection);
+    if (!found.ok()) return found.status();
+    const RecordPtr& record = found.value();
+    if (record->info.layout < layout) {
+      if (auto st = Refresh(); !st.ok()) return st;
+      continue;
+    }
+    const Need need(*record, Consistency::kQuorum);
+    const auto enough = [&](const std::vector<Answer>& answers) {
+      std::vector<std::string> confirmed;
+      for (const Answer& answer : answers) {
+        if (answer.reply.ok()) confirmed.push_back(answer.node);
+      }
+      return need.Met(confirmed, confirmed);
+    };
+    Writer payload;
+    Encode(*record, &payload);
+    const auto members = record->Members();
+    const auto answers = AskAll(kState, payload.Take(), members, members.size(),
+                                Deadline(), enough);
+    if (LearnFrom(answers)) continue;
+    if (enough(answers)) return Status::Ok();
+    return Failure(answers);
+  }
+  return Status::Unavailable("the collection's layout is changing; try again");
+}
+
+Status ClusterCatalog::Export(const std::string& collection, uint32_t piece,
+                              uint32_t pieces, uint32_t layout,
+                              const RowSink& sink) const {
+  if (piece >= pieces || pieces > kBuckets) {
+    return Status::InvalidArgument("no such piece");
+  }
+  // The buckets by which copies are compared, in as many ranges.
+  std::string bits(kBuckets / 8, '\0');
+  for (size_t bucket = kBuckets * piece / pieces;
+       bucket < kBuckets * (piece + 1) / pieces; ++bucket) {
+    bits[bucket / 8] = static_cast<char>(
+        static_cast<uint8_t>(bits[bucket / 8]) | (1u << (bucket % 8)));
+  }
+  for (int attempt = 0; attempt < kMaxTries; ++attempt) {
+    const auto found = Lookup(collection);
+    if (!found.ok()) return found.status();
+    const RecordPtr record = found.value();
+    if (!record->info.configured()) {
+      return Status::Unavailable("collection not configured");
+    }
+    if (layout != 0 && record->info.layout != layout) {
+      if (record->info.layout > layout) {
+        return Status::Aborted("the collection is not at this generation");
+      }
+      // Replicas learn the export's fence from its record.
+      if (auto st = Refresh(); !st.ok()) return st;
+      continue;
+    }
+    Writer payload;
+    Encode(*record, &payload);
+    payload.U32(layout);
+    payload.Bytes(bits);
+    const std::vector<std::string> members = record->Members();
+    const std::vector<Answer> answers =
+        AskAll(kExport, payload.Take(), members, members.size(),
+               Clock::now() + kExportTime, [&](const std::vector<Answer>& got) {
+                 return got.size() == members.size();
+               });
+    if (LearnFrom(answers)) continue;
+    struct Newest {
+      RowStamp stamp;
+      std::string holder;
+    };
+    std::unordered_map<RowId, Newest> newest;
+    std::vector<std::string> whole;
+    for (const Answer& answer : answers) {
+      if (!answer.reply.ok()) continue;
+      Reader in(answer.reply.body);
+      if (in.Bool()) whole.push_back(answer.node);
+      for (uint32_t n = in.Count(22); n > 0 && in.ok(); --n) {
+        RowId id = in.String();
+        RowStamp stamp;
+        stamp.timestamp = in.U64();
+        stamp.version = in.U64();
+        (void)in.Bool();  // deletes are rows like others here
+        (void)in.Bool();
+        const auto [it, added] = newest.try_emplace(std::move(id));
+        if (added || NewerThan(stamp, it->second.stamp)) {
+          it->second = {stamp, answer.node};
+        }
+      }
+      if (!in.Done()) return Status::Internal("malformed answer");
+    }
+    // Every write that a quorum acknowledged is on one of so many.
+    if (CountOf(record->replicas, whole) < Quota(record->replicas.size())) {
+      return Failure(answers);
+    }
+    std::map<std::string, std::vector<RowId>> wanted;  // holder -> ids
+    for (auto& [id, version] : newest) wanted[version.holder].push_back(id);
+    for (const auto& [holder, ids] : wanted) {
+      for (size_t begin = 0; begin < ids.size(); begin += kExportRows) {
+        const auto first = ids.begin() + static_cast<std::ptrdiff_t>(begin);
+        const auto last = ids.begin() + static_cast<std::ptrdiff_t>(std::min(
+                                            begin + kExportRows, ids.size()));
+        auto rows = FetchRows(*record, holder, {first, last},
+                              Clock::now() + kExportTime, layout);
+        if (!rows.ok()) return rows.status();
+        if (auto st = sink(std::move(rows).value()); !st.ok()) return st;
+      }
+    }
+    return Status::Ok();
+  }
+  return Status::Unavailable("too many changes at the same time; try again");
 }
 
 Result<CollectionStats> ClusterCatalog::Statistics(

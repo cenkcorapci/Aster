@@ -186,6 +186,9 @@ struct SearchRequest {
   // Who asks, for the nodes of a cluster to stop their parts of it as well.
   std::string query_id;
   std::string client;
+  // The generation of the collection's layout that the sender knows; see
+  // WriteOptions::layout in aster/server/collection_store.h.
+  uint32_t layout = 0;
 };
 
 }  // namespace aster

@@ -4,11 +4,13 @@
 // keeps its copies in one. The layers above use it through CollectionStore
 // (collection_store.h).
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -41,7 +43,9 @@ class S3Storage;
 //                      before the metric does the same for every other
 //                      setting from "encoding" on. Last come settings by name:
 //                      \t+name=value (since 1.9; releases before that refuse
-//                      them).
+//                      them). The layout of a split collection is
+//                      +virtual_nodes=number:epoch and, once it has changed,
+//                      +layout=generation:phase:next number:next epoch.
 //   CATALOG.lock     — locked by the process that has the directory open
 //   <name>/          — Db durable directory (MANIFEST, WAL, seg_*.ast). A file
 //                      DROPPED in it marks a drop that is under way.
@@ -103,6 +107,8 @@ class Catalog : public CollectionStore {
   // Both phases in one call, as the HTTP API needs it. Also configures a
   // placeholder that exists.
   Status CreateCollection(const CollectionInfo& info) override;
+  Status CreatePart(const std::string& head,
+                    const CollectionInfo& part) override;
   // Applies the changes to the running collection and persists them. Returns
   // the new configuration.
   Result<CollectionInfo> UpdateCollection(
@@ -119,12 +125,15 @@ class Catalog : public CollectionStore {
                const WriteOptions& options) override;
   Status Remove(const std::string& collection, const RowId& id,
                 Timestamp timestamp, const WriteOptions& options) override;
-  Result<std::optional<Row>> Read(
-      const std::string& collection, const RowId& id,
-      std::optional<Consistency> consistency) const override;
+  Result<std::optional<Row>> Read(const std::string& collection,
+                                  const RowId& id,
+                                  std::optional<Consistency> consistency,
+                                  uint32_t layout = 0) const override;
   Result<std::vector<SearchHit>> Find(
       const std::string& collection, const SearchRequest& request,
       std::optional<Consistency> consistency) const override;
+  Status Export(const std::string& collection, uint32_t piece, uint32_t pieces,
+                uint32_t layout, const RowSink& sink) const override;
   Status FlushAll(size_t* flushed) override;
   Result<CollectionStats> Statistics(
       const std::string& collection) const override;
@@ -154,6 +163,22 @@ class Catalog : public CollectionStore {
   std::optional<CollectionStats> Stats(const std::string& collection) const;
 
  private:
+  // Orders the requests that name a generation of the layout against the
+  // changes of it (WriteOptions::layout): requests share `mu`, a change has it
+  // alone.
+  struct Fence {
+    std::shared_mutex mu;
+    uint32_t layout = 1;  // CollectionInfo::layout; needs `mu`
+    // The collection is being filled with copies of rows, which may be older
+    // than deletes it has: merges must not forget those.
+    std::atomic<bool> filling{false};
+  };
+  // Keeps the generation as it is while it lives.
+  struct Pass {
+    std::shared_ptr<Fence> fence;
+    std::shared_lock<std::shared_mutex> lock;
+  };
+
   explicit Catalog(Options options);
 
   // Takes CATALOG.lock for as long as this lives.
@@ -161,10 +186,16 @@ class Catalog : public CollectionStore {
   Status Load();
   // The two steps of creating a collection. Need mu_.
   Status AddPlaceholder(const std::string& name);
+  Status CreateLocked(const CollectionInfo& info);
   Status Configure(const CollectionInfo& info);
   Status SetShape(const CollectionInfo& info);  // needs mu_ too
-  // Opens the Db of a configured collection.
+  // Opens the Db of a configured collection. Needs mu_.
   Result<std::shared_ptr<Db>> OpenDb(const CollectionInfo& info) const;
+  // The fence of a collection, made if there is none. Needs mu_.
+  std::shared_ptr<Fence> FenceOf(const CollectionInfo& info) const;
+  // Lets a request in that knows the generation `layout`; kAborted if the
+  // collection has a later one. 0 lets everything in.
+  Result<Pass> Enter(const std::string& collection, uint32_t layout) const;
   // Hands changed ef_search and probes to a running Db.
   static void ApplySearchDefaults(const CollectionInfo& info, Db& db);
   // Replaces the CATALOG file by the current state of infos_. Needs mu_.
@@ -176,7 +207,7 @@ class Catalog : public CollectionStore {
   Options options_;
   int lock_fd_ = -1;
   // Serializes UpdateCollection, so that the last change persisted is also the
-  // last one applied. Taken before mu_.
+  // last one applied. Taken before a Fence::mu, and that before mu_.
   std::mutex update_mu_;
   // Guards everything below but queries_. Not held while a Db reads, writes
   // or merges.
@@ -189,6 +220,7 @@ class Catalog : public CollectionStore {
   // Dropped collections whose files are still being removed. Their names
   // cannot be reused yet: a new Db would share the directory with the old one.
   std::unordered_set<std::string> dropping_;
+  mutable std::unordered_map<std::string, std::shared_ptr<Fence>> fences_;
   mutable UsageStats usage_;
   mutable QueryRegistry queries_;
 };

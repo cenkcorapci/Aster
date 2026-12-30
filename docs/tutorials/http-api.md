@@ -70,7 +70,7 @@ fit a 32-bit float; `float16` ends at ±65,504.
 | `replication_factor` | the server's, normally 3 | In a cluster: how many nodes have a copy |
 | `write_consistency` | `quorum` | In a cluster: copies a write waits for, `one`, `quorum` or `all` |
 | `read_consistency` | `quorum` | In a cluster: copies a read or a search asks |
-| `virtual_nodes` | 1 | Parts, 1 to 64, that each find [their own nodes](../cluster.md#virtual-nodes) |
+| `virtual_nodes` | 1 | Parts, 1 to 64, that each find [their own nodes](../cluster.md#virtual-nodes); changed with `PATCH` |
 
 A limit of 0 means unlimited. Requests over a limit get 429.
 
@@ -119,9 +119,11 @@ slightly from what was sent. Details: [vector encoding](../vector-encoding.md).
 
 ### Change a collection
 
-`PATCH /v1/collections/{name}` changes `hnsw_ef_search`, `ivf_probes`, `ttl_seconds` and the four
-limits while the collection is in use. Fields left out keep their value. The change is stored, and the
-answer is the new configuration, as from `GET`. `BASE` and `KEY` are set as in the [example](#example):
+`PATCH /v1/collections/{name}` changes `hnsw_ef_search`, `ivf_probes`, `ttl_seconds`, the four
+limits and `virtual_nodes` (1 to 64) while the collection is in use. Fields left out keep their value.
+The change is stored, and the answer is the new configuration, as from `GET`. A `virtual_nodes`
+change goes on in the background: `GET` shows `"resizing_to"` until it is done, and a second one
+while it runs gets 409 (except back to the number it started from, which cancels it). `BASE` and `KEY` are set as in the [example](#example):
 
 ```bash
 curl -s "${KEY[@]}" -X PATCH "$BASE/v1/collections/products" \
@@ -132,8 +134,7 @@ curl -s "${KEY[@]}" -X PATCH "$BASE/v1/collections/products" \
 ```
 
 Everything else is fixed when a collection is created: vectors, metric, encoding, index, columns,
-and since 1.9.0 also replication, consistency levels and virtual nodes. To change them, create a
-new collection.
+and since 1.9.0 also replication and consistency levels. To change them, create a new collection.
 
 ## Example
 

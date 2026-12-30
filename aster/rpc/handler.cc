@@ -85,6 +85,17 @@ Timestamp NowMicros() {
           .count());
 }
 
+void Describe(const CollectionInfo& info, CollectionDescription* out) {
+  const bool switched = info.resize_phase == ResizePhase::kSwitched ||
+                        info.resize_phase == ResizePhase::kRetiring;
+  out->__set_name(info.name);
+  out->__set_virtualNodes(
+      static_cast<int32_t>(switched ? info.next_nodes : info.virtual_nodes));
+  if (switched || info.resize_phase == ResizePhase::kCopying) {
+    out->__set_resizingTo(static_cast<int32_t>(info.next_nodes));
+  }
+}
+
 }  // namespace
 
 AsterHandler::AsterHandler(CollectionStore* catalog) : catalog_(catalog) {}
@@ -168,6 +179,30 @@ void AsterHandler::configureCollection(const CollectionConfig& config) {
 
 void AsterHandler::dropCollection(const std::string& name) {
   ThrowIfNotOk(catalog_->DropCollection(name));
+}
+
+void AsterHandler::updateCollection(CollectionDescription& _return,
+                                    const std::string& name,
+                                    const CollectionUpdate& changes) {
+  CollectionChanges settings;
+  if (changes.__isset.virtualNodes) {
+    if (changes.virtualNodes < 1) {
+      ThrowStatus(Status::InvalidArgument("virtualNodes must be >= 1"));
+    }
+    settings.virtual_nodes = static_cast<uint32_t>(changes.virtualNodes);
+  } else {
+    ThrowStatus(Status::InvalidArgument("no setting to change"));
+  }
+  const auto updated = catalog_->UpdateCollection(name, settings);
+  if (!updated.ok()) ThrowStatus(updated.status());
+  Describe(updated.value(), &_return);
+}
+
+void AsterHandler::describeCollection(CollectionDescription& _return,
+                                      const std::string& name) {
+  const auto info = catalog_->Describe(name);
+  if (!info.ok()) ThrowStatus(info.status());
+  Describe(info.value(), &_return);
 }
 
 void AsterHandler::upsert(const std::string& collection, const Document& doc,

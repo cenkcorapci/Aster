@@ -111,6 +111,16 @@ A search asks every part and joins what they find, so it costs more in all: many
 take more work than a large one. On a single server that is all it does. Limits such as
 `max_vectors` are shared out among the parts, which are filled a little unevenly.
 
+**Changing the number** is a `PATCH` of the collection with `"virtual_nodes": N`, on a single server
+or in a cluster. The call returns once the change has begun. It goes on in the background, on the
+lowest-numbered node that is up, and survives restarts; if that node fails, another one takes over.
+Quorum reads, writes and searches continue during the change. A `GET`
+shows `"virtual_nodes"`, the number that reads use, and while the change runs `"resizing_to"`.
+Another change while one is under way is refused with 409, except back to the number it started
+from while the copy is running, which cancels it. The collection needs about twice its disk space
+while it changes, and the old parts are removed when it is done. See the quorum guarantees in
+[consistency](consistency.md#why-changing-the-number-of-virtual-nodes-preserves-quorum-writes).
+
 ### Which levels to choose
 
 | Write | Read | You get |
@@ -214,7 +224,8 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
 
 ## Limits of this version
 
-- **Virtual nodes are chosen once.** The number of parts of a collection cannot change later.
+- **The number of virtual nodes belongs to the collection.** You can change it online;
+  each part finds its own replicas.
 - Names of dropped collections are remembered forever, in a few bytes each.
 
 ## Compared with Cassandra

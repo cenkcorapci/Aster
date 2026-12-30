@@ -380,7 +380,7 @@ bool Peer::Exchange(int fd, uint8_t op, std::string_view payload,
       *reply = {Status::Ok(), true, std::move(body)};
     } else if (code == 0) {
       *reply = {Status::Ok(), false, std::move(body)};
-    } else if (code <= static_cast<uint8_t>(StatusCode::kCancelled)) {
+    } else if (code <= static_cast<uint8_t>(StatusCode::kAborted)) {
       *reply = {Status(static_cast<StatusCode>(code), body), false, {}};
     } else {
       *reply = {Status::Internal("malformed answer"), false, {}};

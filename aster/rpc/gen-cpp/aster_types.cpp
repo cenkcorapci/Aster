@@ -882,6 +882,270 @@ void CollectionConfig::printTo(std::ostream& out) const {
 }
 
 
+CollectionUpdate::~CollectionUpdate() noexcept {
+}
+
+CollectionUpdate::CollectionUpdate() noexcept
+   : virtualNodes(0) {
+}
+
+void CollectionUpdate::__set_virtualNodes(const int32_t val) {
+  this->virtualNodes = val;
+__isset.virtualNodes = true;
+}
+std::ostream& operator<<(std::ostream& out, const CollectionUpdate& obj)
+{
+  obj.printTo(out);
+  return out;
+}
+
+
+uint32_t CollectionUpdate::read(::apache::thrift::protocol::TProtocol* iprot) {
+
+  ::apache::thrift::protocol::TInputRecursionTracker tracker(*iprot);
+  uint32_t xfer = 0;
+  std::string fname;
+  ::apache::thrift::protocol::TType ftype;
+  int16_t fid;
+
+  xfer += iprot->readStructBegin(fname);
+
+  using ::apache::thrift::protocol::TProtocolException;
+
+
+  while (true)
+  {
+    xfer += iprot->readFieldBegin(fname, ftype, fid);
+    if (ftype == ::apache::thrift::protocol::T_STOP) {
+      break;
+    }
+    switch (fid)
+    {
+      case 1:
+        if (ftype == ::apache::thrift::protocol::T_I32) {
+          xfer += iprot->readI32(this->virtualNodes);
+          this->__isset.virtualNodes = true;
+        } else {
+          xfer += iprot->skip(ftype);
+        }
+        break;
+      default:
+        xfer += iprot->skip(ftype);
+        break;
+    }
+    xfer += iprot->readFieldEnd();
+  }
+
+  xfer += iprot->readStructEnd();
+
+  return xfer;
+}
+
+uint32_t CollectionUpdate::write(::apache::thrift::protocol::TProtocol* oprot) const {
+  uint32_t xfer = 0;
+  ::apache::thrift::protocol::TOutputRecursionTracker tracker(*oprot);
+  xfer += oprot->writeStructBegin("CollectionUpdate");
+
+  if (this->__isset.virtualNodes) {
+    xfer += oprot->writeFieldBegin("virtualNodes", ::apache::thrift::protocol::T_I32, 1);
+    xfer += oprot->writeI32(this->virtualNodes);
+    xfer += oprot->writeFieldEnd();
+  }
+  xfer += oprot->writeFieldStop();
+  xfer += oprot->writeStructEnd();
+  return xfer;
+}
+
+void swap(CollectionUpdate &a, CollectionUpdate &b) noexcept {
+  using ::std::swap;
+  swap(a.virtualNodes, b.virtualNodes);
+  swap(a.__isset, b.__isset);
+}
+
+bool CollectionUpdate::operator==(const CollectionUpdate & rhs) const
+{
+  if (__isset.virtualNodes != rhs.__isset.virtualNodes)
+    return false;
+  else if (__isset.virtualNodes && !(virtualNodes == rhs.virtualNodes))
+    return false;
+  return true;
+}
+
+CollectionUpdate::CollectionUpdate(const CollectionUpdate& other11) noexcept {
+  virtualNodes = other11.virtualNodes;
+  __isset = other11.__isset;
+}
+CollectionUpdate& CollectionUpdate::operator=(const CollectionUpdate& other12) noexcept {
+  virtualNodes = other12.virtualNodes;
+  __isset = other12.__isset;
+  return *this;
+}
+void CollectionUpdate::printTo(std::ostream& out) const {
+  using ::apache::thrift::to_string;
+  out << "CollectionUpdate(";
+  out << "virtualNodes="; (__isset.virtualNodes ? (out << to_string(virtualNodes)) : (out << "<null>"));
+  out << ")";
+}
+
+
+CollectionDescription::~CollectionDescription() noexcept {
+}
+
+CollectionDescription::CollectionDescription() noexcept
+   : name(),
+     virtualNodes(0),
+     resizingTo(0) {
+}
+
+void CollectionDescription::__set_name(const std::string& val) {
+  this->name = val;
+}
+
+void CollectionDescription::__set_virtualNodes(const int32_t val) {
+  this->virtualNodes = val;
+}
+
+void CollectionDescription::__set_resizingTo(const int32_t val) {
+  this->resizingTo = val;
+__isset.resizingTo = true;
+}
+std::ostream& operator<<(std::ostream& out, const CollectionDescription& obj)
+{
+  obj.printTo(out);
+  return out;
+}
+
+
+uint32_t CollectionDescription::read(::apache::thrift::protocol::TProtocol* iprot) {
+
+  ::apache::thrift::protocol::TInputRecursionTracker tracker(*iprot);
+  uint32_t xfer = 0;
+  std::string fname;
+  ::apache::thrift::protocol::TType ftype;
+  int16_t fid;
+
+  xfer += iprot->readStructBegin(fname);
+
+  using ::apache::thrift::protocol::TProtocolException;
+
+  bool isset_name = false;
+  bool isset_virtualNodes = false;
+
+  while (true)
+  {
+    xfer += iprot->readFieldBegin(fname, ftype, fid);
+    if (ftype == ::apache::thrift::protocol::T_STOP) {
+      break;
+    }
+    switch (fid)
+    {
+      case 1:
+        if (ftype == ::apache::thrift::protocol::T_STRING) {
+          xfer += iprot->readString(this->name);
+          isset_name = true;
+        } else {
+          xfer += iprot->skip(ftype);
+        }
+        break;
+      case 2:
+        if (ftype == ::apache::thrift::protocol::T_I32) {
+          xfer += iprot->readI32(this->virtualNodes);
+          isset_virtualNodes = true;
+        } else {
+          xfer += iprot->skip(ftype);
+        }
+        break;
+      case 3:
+        if (ftype == ::apache::thrift::protocol::T_I32) {
+          xfer += iprot->readI32(this->resizingTo);
+          this->__isset.resizingTo = true;
+        } else {
+          xfer += iprot->skip(ftype);
+        }
+        break;
+      default:
+        xfer += iprot->skip(ftype);
+        break;
+    }
+    xfer += iprot->readFieldEnd();
+  }
+
+  xfer += iprot->readStructEnd();
+
+  if (!isset_name)
+    throw TProtocolException(TProtocolException::INVALID_DATA);
+  if (!isset_virtualNodes)
+    throw TProtocolException(TProtocolException::INVALID_DATA);
+  return xfer;
+}
+
+uint32_t CollectionDescription::write(::apache::thrift::protocol::TProtocol* oprot) const {
+  uint32_t xfer = 0;
+  ::apache::thrift::protocol::TOutputRecursionTracker tracker(*oprot);
+  xfer += oprot->writeStructBegin("CollectionDescription");
+
+  xfer += oprot->writeFieldBegin("name", ::apache::thrift::protocol::T_STRING, 1);
+  xfer += oprot->writeString(this->name);
+  xfer += oprot->writeFieldEnd();
+
+  xfer += oprot->writeFieldBegin("virtualNodes", ::apache::thrift::protocol::T_I32, 2);
+  xfer += oprot->writeI32(this->virtualNodes);
+  xfer += oprot->writeFieldEnd();
+
+  if (this->__isset.resizingTo) {
+    xfer += oprot->writeFieldBegin("resizingTo", ::apache::thrift::protocol::T_I32, 3);
+    xfer += oprot->writeI32(this->resizingTo);
+    xfer += oprot->writeFieldEnd();
+  }
+  xfer += oprot->writeFieldStop();
+  xfer += oprot->writeStructEnd();
+  return xfer;
+}
+
+void swap(CollectionDescription &a, CollectionDescription &b) noexcept {
+  using ::std::swap;
+  swap(a.name, b.name);
+  swap(a.virtualNodes, b.virtualNodes);
+  swap(a.resizingTo, b.resizingTo);
+  swap(a.__isset, b.__isset);
+}
+
+bool CollectionDescription::operator==(const CollectionDescription & rhs) const
+{
+  if (!(name == rhs.name))
+    return false;
+  if (!(virtualNodes == rhs.virtualNodes))
+    return false;
+  if (__isset.resizingTo != rhs.__isset.resizingTo)
+    return false;
+  else if (__isset.resizingTo && !(resizingTo == rhs.resizingTo))
+    return false;
+  return true;
+}
+
+CollectionDescription::CollectionDescription(const CollectionDescription& other13) {
+  name = other13.name;
+  virtualNodes = other13.virtualNodes;
+  resizingTo = other13.resizingTo;
+  __isset = other13.__isset;
+}
+CollectionDescription& CollectionDescription::operator=(const CollectionDescription& other14) {
+  name = other14.name;
+  virtualNodes = other14.virtualNodes;
+  resizingTo = other14.resizingTo;
+  __isset = other14.__isset;
+  return *this;
+}
+void CollectionDescription::printTo(std::ostream& out) const {
+  using ::apache::thrift::to_string;
+  out << "CollectionDescription(";
+  out << "name=" << to_string(name);
+  out << ", " << "virtualNodes=" << to_string(virtualNodes);
+  out << ", " << "resizingTo="; (__isset.resizingTo ? (out << to_string(resizingTo)) : (out << "<null>"));
+  out << ")";
+}
+
+
 Document::~Document() noexcept {
 }
 
@@ -972,15 +1236,15 @@ uint32_t Document::read(::apache::thrift::protocol::TProtocol* iprot) {
         if (ftype == ::apache::thrift::protocol::T_SET) {
           {
             this->tags.clear();
-            uint32_t _size11;
-            ::apache::thrift::protocol::TType _etype14;
-            xfer += iprot->readSetBegin(_etype14, _size11);
-            uint32_t _i15;
-            for (_i15 = 0; _i15 < _size11; ++_i15)
+            uint32_t _size15;
+            ::apache::thrift::protocol::TType _etype18;
+            xfer += iprot->readSetBegin(_etype18, _size15);
+            uint32_t _i19;
+            for (_i19 = 0; _i19 < _size15; ++_i19)
             {
-              std::string _elem16;
-              xfer += iprot->readString(_elem16);
-              this->tags.insert(_elem16);
+              std::string _elem20;
+              xfer += iprot->readString(_elem20);
+              this->tags.insert(_elem20);
             }
             xfer += iprot->readSetEnd();
           }
@@ -1035,10 +1299,10 @@ uint32_t Document::write(::apache::thrift::protocol::TProtocol* oprot) const {
     xfer += oprot->writeFieldBegin("tags", ::apache::thrift::protocol::T_SET, 4);
     {
       xfer += oprot->writeSetBegin(::apache::thrift::protocol::T_STRING, static_cast<uint32_t>(this->tags.size()));
-      std::set<std::string> ::const_iterator _iter17;
-      for (_iter17 = this->tags.begin(); _iter17 != this->tags.end(); ++_iter17)
+      std::set<std::string> ::const_iterator _iter21;
+      for (_iter21 = this->tags.begin(); _iter21 != this->tags.end(); ++_iter21)
       {
-        xfer += oprot->writeString((*_iter17));
+        xfer += oprot->writeString((*_iter21));
       }
       xfer += oprot->writeSetEnd();
     }
@@ -1085,21 +1349,21 @@ bool Document::operator==(const Document & rhs) const
   return true;
 }
 
-Document::Document(const Document& other18) {
-  id = other18.id;
-  vector = other18.vector;
-  metadata = other18.metadata;
-  tags = other18.tags;
-  timestampMicros = other18.timestampMicros;
-  __isset = other18.__isset;
+Document::Document(const Document& other22) {
+  id = other22.id;
+  vector = other22.vector;
+  metadata = other22.metadata;
+  tags = other22.tags;
+  timestampMicros = other22.timestampMicros;
+  __isset = other22.__isset;
 }
-Document& Document::operator=(const Document& other19) {
-  id = other19.id;
-  vector = other19.vector;
-  metadata = other19.metadata;
-  tags = other19.tags;
-  timestampMicros = other19.timestampMicros;
-  __isset = other19.__isset;
+Document& Document::operator=(const Document& other23) {
+  id = other23.id;
+  vector = other23.vector;
+  metadata = other23.metadata;
+  tags = other23.tags;
+  timestampMicros = other23.timestampMicros;
+  __isset = other23.__isset;
   return *this;
 }
 void Document::printTo(std::ostream& out) const {
@@ -1218,15 +1482,15 @@ uint32_t SearchRequest::read(::apache::thrift::protocol::TProtocol* iprot) {
         if (ftype == ::apache::thrift::protocol::T_SET) {
           {
             this->tags.clear();
-            uint32_t _size20;
-            ::apache::thrift::protocol::TType _etype23;
-            xfer += iprot->readSetBegin(_etype23, _size20);
-            uint32_t _i24;
-            for (_i24 = 0; _i24 < _size20; ++_i24)
+            uint32_t _size24;
+            ::apache::thrift::protocol::TType _etype27;
+            xfer += iprot->readSetBegin(_etype27, _size24);
+            uint32_t _i28;
+            for (_i28 = 0; _i28 < _size24; ++_i28)
             {
-              std::string _elem25;
-              xfer += iprot->readString(_elem25);
-              this->tags.insert(_elem25);
+              std::string _elem29;
+              xfer += iprot->readString(_elem29);
+              this->tags.insert(_elem29);
             }
             xfer += iprot->readSetEnd();
           }
@@ -1237,9 +1501,9 @@ uint32_t SearchRequest::read(::apache::thrift::protocol::TProtocol* iprot) {
         break;
       case 6:
         if (ftype == ::apache::thrift::protocol::T_I32) {
-          int32_t ecast26;
-          xfer += iprot->readI32(ecast26);
-          this->consistency = static_cast<ConsistencyLevel::type>(ecast26);
+          int32_t ecast30;
+          xfer += iprot->readI32(ecast30);
+          this->consistency = static_cast<ConsistencyLevel::type>(ecast30);
           this->__isset.consistency = true;
         } else {
           xfer += iprot->skip(ftype);
@@ -1288,10 +1552,10 @@ uint32_t SearchRequest::write(::apache::thrift::protocol::TProtocol* oprot) cons
     xfer += oprot->writeFieldBegin("tags", ::apache::thrift::protocol::T_SET, 5);
     {
       xfer += oprot->writeSetBegin(::apache::thrift::protocol::T_STRING, static_cast<uint32_t>(this->tags.size()));
-      std::set<std::string> ::const_iterator _iter27;
-      for (_iter27 = this->tags.begin(); _iter27 != this->tags.end(); ++_iter27)
+      std::set<std::string> ::const_iterator _iter31;
+      for (_iter31 = this->tags.begin(); _iter31 != this->tags.end(); ++_iter31)
       {
-        xfer += oprot->writeString((*_iter27));
+        xfer += oprot->writeString((*_iter31));
       }
       xfer += oprot->writeSetEnd();
     }
@@ -1343,23 +1607,23 @@ bool SearchRequest::operator==(const SearchRequest & rhs) const
   return true;
 }
 
-SearchRequest::SearchRequest(const SearchRequest& other28) {
-  collection = other28.collection;
-  vector = other28.vector;
-  topK = other28.topK;
-  efSearch = other28.efSearch;
-  tags = other28.tags;
-  consistency = other28.consistency;
-  __isset = other28.__isset;
+SearchRequest::SearchRequest(const SearchRequest& other32) {
+  collection = other32.collection;
+  vector = other32.vector;
+  topK = other32.topK;
+  efSearch = other32.efSearch;
+  tags = other32.tags;
+  consistency = other32.consistency;
+  __isset = other32.__isset;
 }
-SearchRequest& SearchRequest::operator=(const SearchRequest& other29) {
-  collection = other29.collection;
-  vector = other29.vector;
-  topK = other29.topK;
-  efSearch = other29.efSearch;
-  tags = other29.tags;
-  consistency = other29.consistency;
-  __isset = other29.__isset;
+SearchRequest& SearchRequest::operator=(const SearchRequest& other33) {
+  collection = other33.collection;
+  vector = other33.vector;
+  topK = other33.topK;
+  efSearch = other33.efSearch;
+  tags = other33.tags;
+  consistency = other33.consistency;
+  __isset = other33.__isset;
   return *this;
 }
 void SearchRequest::printTo(std::ostream& out) const {
@@ -1510,17 +1774,17 @@ bool SearchHit::operator==(const SearchHit & rhs) const
   return true;
 }
 
-SearchHit::SearchHit(const SearchHit& other30) {
-  id = other30.id;
-  score = other30.score;
-  metadata = other30.metadata;
-  __isset = other30.__isset;
+SearchHit::SearchHit(const SearchHit& other34) {
+  id = other34.id;
+  score = other34.score;
+  metadata = other34.metadata;
+  __isset = other34.__isset;
 }
-SearchHit& SearchHit::operator=(const SearchHit& other31) {
-  id = other31.id;
-  score = other31.score;
-  metadata = other31.metadata;
-  __isset = other31.__isset;
+SearchHit& SearchHit::operator=(const SearchHit& other35) {
+  id = other35.id;
+  score = other35.score;
+  metadata = other35.metadata;
+  __isset = other35.__isset;
   return *this;
 }
 void SearchHit::printTo(std::ostream& out) const {
@@ -1575,14 +1839,14 @@ uint32_t SearchResponse::read(::apache::thrift::protocol::TProtocol* iprot) {
         if (ftype == ::apache::thrift::protocol::T_LIST) {
           {
             this->hits.clear();
-            uint32_t _size32;
-            ::apache::thrift::protocol::TType _etype35;
-            xfer += iprot->readListBegin(_etype35, _size32);
-            this->hits.resize(_size32);
-            uint32_t _i36;
-            for (_i36 = 0; _i36 < _size32; ++_i36)
+            uint32_t _size36;
+            ::apache::thrift::protocol::TType _etype39;
+            xfer += iprot->readListBegin(_etype39, _size36);
+            this->hits.resize(_size36);
+            uint32_t _i40;
+            for (_i40 = 0; _i40 < _size36; ++_i40)
             {
-              xfer += this->hits[_i36].read(iprot);
+              xfer += this->hits[_i40].read(iprot);
             }
             xfer += iprot->readListEnd();
           }
@@ -1613,10 +1877,10 @@ uint32_t SearchResponse::write(::apache::thrift::protocol::TProtocol* oprot) con
   xfer += oprot->writeFieldBegin("hits", ::apache::thrift::protocol::T_LIST, 1);
   {
     xfer += oprot->writeListBegin(::apache::thrift::protocol::T_STRUCT, static_cast<uint32_t>(this->hits.size()));
-    std::vector<SearchHit> ::const_iterator _iter37;
-    for (_iter37 = this->hits.begin(); _iter37 != this->hits.end(); ++_iter37)
+    std::vector<SearchHit> ::const_iterator _iter41;
+    for (_iter41 = this->hits.begin(); _iter41 != this->hits.end(); ++_iter41)
     {
-      xfer += (*_iter37).write(oprot);
+      xfer += (*_iter41).write(oprot);
     }
     xfer += oprot->writeListEnd();
   }
@@ -1639,11 +1903,11 @@ bool SearchResponse::operator==(const SearchResponse & rhs) const
   return true;
 }
 
-SearchResponse::SearchResponse(const SearchResponse& other38) {
-  hits = other38.hits;
+SearchResponse::SearchResponse(const SearchResponse& other42) {
+  hits = other42.hits;
 }
-SearchResponse& SearchResponse::operator=(const SearchResponse& other39) {
-  hits = other39.hits;
+SearchResponse& SearchResponse::operator=(const SearchResponse& other43) {
+  hits = other43.hits;
   return *this;
 }
 void SearchResponse::printTo(std::ostream& out) const {
@@ -1764,13 +2028,13 @@ bool AsterError::operator==(const AsterError & rhs) const
   return true;
 }
 
-AsterError::AsterError(const AsterError& other40) : TException() {
-  code = other40.code;
-  message = other40.message;
+AsterError::AsterError(const AsterError& other44) : TException() {
+  code = other44.code;
+  message = other44.message;
 }
-AsterError& AsterError::operator=(const AsterError& other41) {
-  code = other41.code;
-  message = other41.message;
+AsterError& AsterError::operator=(const AsterError& other45) {
+  code = other45.code;
+  message = other45.message;
   return *this;
 }
 void AsterError::printTo(std::ostream& out) const {

@@ -22,6 +22,10 @@ class AsterHandler : public AsterIf {
   void createCollection(const std::string& name) override;
   void configureCollection(const CollectionConfig& config) override;
   void dropCollection(const std::string& name) override;
+  void updateCollection(CollectionDescription& _return, const std::string& name,
+                        const CollectionUpdate& changes) override;
+  void describeCollection(CollectionDescription& _return,
+                          const std::string& name) override;
   void upsert(const std::string& collection, const Document& doc,
               const ConsistencyLevel::type consistency) override;
   void get(Document& _return, const std::string& collection,

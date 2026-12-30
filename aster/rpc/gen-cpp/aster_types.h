@@ -85,6 +85,10 @@ class ResourceLimits;
 
 class CollectionConfig;
 
+class CollectionUpdate;
+
+class CollectionDescription;
+
 class Document;
 
 class SearchRequest;
@@ -289,6 +293,84 @@ class CollectionConfig : public virtual ::apache::thrift::TBase {
 void swap(CollectionConfig &a, CollectionConfig &b) noexcept;
 
 std::ostream& operator<<(std::ostream& out, const CollectionConfig& obj);
+
+typedef struct _CollectionUpdate__isset {
+  _CollectionUpdate__isset() : virtualNodes(false) {}
+  bool virtualNodes :1;
+} _CollectionUpdate__isset;
+
+class CollectionUpdate : public virtual ::apache::thrift::TBase {
+ public:
+
+  CollectionUpdate(const CollectionUpdate&) noexcept;
+  CollectionUpdate& operator=(const CollectionUpdate&) noexcept;
+  CollectionUpdate() noexcept;
+
+  virtual ~CollectionUpdate() noexcept;
+  int32_t virtualNodes;
+
+  _CollectionUpdate__isset __isset;
+
+  void __set_virtualNodes(const int32_t val);
+
+  bool operator == (const CollectionUpdate & rhs) const;
+  bool operator != (const CollectionUpdate &rhs) const {
+    return !(*this == rhs);
+  }
+
+  bool operator < (const CollectionUpdate & ) const;
+
+  uint32_t read(::apache::thrift::protocol::TProtocol* iprot) override;
+  uint32_t write(::apache::thrift::protocol::TProtocol* oprot) const override;
+
+  virtual void printTo(std::ostream& out) const;
+};
+
+void swap(CollectionUpdate &a, CollectionUpdate &b) noexcept;
+
+std::ostream& operator<<(std::ostream& out, const CollectionUpdate& obj);
+
+typedef struct _CollectionDescription__isset {
+  _CollectionDescription__isset() : resizingTo(false) {}
+  bool resizingTo :1;
+} _CollectionDescription__isset;
+
+class CollectionDescription : public virtual ::apache::thrift::TBase {
+ public:
+
+  CollectionDescription(const CollectionDescription&);
+  CollectionDescription& operator=(const CollectionDescription&);
+  CollectionDescription() noexcept;
+
+  virtual ~CollectionDescription() noexcept;
+  std::string name;
+  int32_t virtualNodes;
+  int32_t resizingTo;
+
+  _CollectionDescription__isset __isset;
+
+  void __set_name(const std::string& val);
+
+  void __set_virtualNodes(const int32_t val);
+
+  void __set_resizingTo(const int32_t val);
+
+  bool operator == (const CollectionDescription & rhs) const;
+  bool operator != (const CollectionDescription &rhs) const {
+    return !(*this == rhs);
+  }
+
+  bool operator < (const CollectionDescription & ) const;
+
+  uint32_t read(::apache::thrift::protocol::TProtocol* iprot) override;
+  uint32_t write(::apache::thrift::protocol::TProtocol* oprot) const override;
+
+  virtual void printTo(std::ostream& out) const;
+};
+
+void swap(CollectionDescription &a, CollectionDescription &b) noexcept;
+
+std::ostream& operator<<(std::ostream& out, const CollectionDescription& obj);
 
 typedef struct _Document__isset {
   _Document__isset() : metadata(false), tags(false), timestampMicros(false) {}

@@ -430,6 +430,43 @@ one node. [Virtual nodes](cluster.md#virtual-nodes) are the choice against that:
 divided by the hash of its ids into parts that are placed, copied and repaired like collections of
 their own. All the guarantees above hold for each part, and so for each document.
 
+### Why changing the number of virtual nodes preserves quorum writes
+
+When the number of virtual nodes changes, Aster copies the collection into a new set of
+parts. Every data request carries the layout generation its coordinator knows. Each
+replica refuses requests older than the generation it knows.
+
+| Generation | Head says | Writes go to | Reads and searches use |
+| --- | --- | --- | --- |
+| g | stable in L1 | L1 | L1 |
+| g+1 | copying to L2 | L1 and L2 | L1 |
+| g+2 | switched to L2 | L2 and L1 | L2 |
+| Extra generation for an unsplit source | retiring its head | L2 and L1 | L2 |
+| Next generation | L1 retired, cleaning up | L2 | L2 |
+| Final generation | stable in L2 | L2 | L2 |
+
+1. Aster creates the new parts and raises the generation of the old parts. This
+   prevents a stale coordinator from completing an old-layout-only write once a quorum
+   of replicas has learned the fence.
+2. The worker exports each old part, teaching the generation to its replicas before
+   they answer. A quorum of complete replica responses contains every quorum write
+   acknowledged before the fence. The worker copies each row with its original
+   timestamp and version, including tombstones. Writes during the copy use the same
+   version in both layouts.
+3. At the switch, coordinators that still read L1 continue to get current results.
+   A write in this phase may skip a copy of L1 after a quorum has either accepted
+   the write or refused it because of the newer generation.
+4. The worker raises L1's fence and waits for a quorum of data replicas to learn it
+   before ending dual writes. For an unsplit source, the head itself holds the old
+   rows and uses an extra generation for this step.
+5. The worker makes L2 the only layout, removes the old parts or cleans the unsplit
+   head, and then marks the resize complete.
+
+Each step changes the head only if its generation still matches, or can be safely
+repeated. After a restart a worker resumes from the current head. Only a resize
+still in the copying phase can be canceled. Requests at weaker consistency levels
+can miss recent writes during a resize, just as they can during a replica move.
+
 ## What was chosen, and what it costs
 
 | Choice | Gives | Costs |

@@ -100,13 +100,21 @@ class ClusterCatalog : public CollectionStore {
                const WriteOptions& options) override;
   Status Remove(const std::string& collection, const RowId& id,
                 Timestamp timestamp, const WriteOptions& options) override;
-  Result<std::optional<Row>> Read(
-      const std::string& collection, const RowId& id,
-      std::optional<Consistency> consistency) const override;
+  Result<std::optional<Row>> Read(const std::string& collection,
+                                  const RowId& id,
+                                  std::optional<Consistency> consistency,
+                                  uint32_t layout = 0) const override;
   Result<std::vector<SearchHit>> Find(
       const std::string& collection, const SearchRequest& request,
       std::optional<Consistency> consistency) const override;
 
+  Status ConfirmLayout(const std::string& collection,
+                       uint32_t layout) const override;
+
+  // From all copies that are up, of which enough must be complete to have
+  // every acknowledged write. They learn of the generation before they answer.
+  Status Export(const std::string& collection, uint32_t piece, uint32_t pieces,
+                uint32_t layout, const RowSink& sink) const override;
   Status Flush(const std::string& collection,
                CatalogFlushStats* stats = nullptr) override;
   Status Compact(const std::string& collection) override;
@@ -243,6 +251,9 @@ class ClusterCatalog : public CollectionStore {
     kList,
     kFetch,
     kDirty,
+    kCopy,         // kMerge of a coordinator, with the generation it knows
+    kExport,       // generation-checked list with copy completeness
+    kExportFetch,  // generation-checked fetch
   };
 
   struct Answer {
@@ -386,7 +397,8 @@ class ClusterCatalog : public CollectionStore {
                    const WriteOptions& options);
   // The newest version, tombstones too, after nodes that lacked it got it.
   Result<Row> ReadRow(const std::string& name, const RowId& id,
-                      std::optional<Consistency> consistency) const;
+                      std::optional<Consistency> consistency,
+                      uint32_t layout) const;
   // Flush and Compact, on every copy.
   Status AskMembers(const std::string& name, Op op,
                     const std::function<void(Reader&)>& each) const;
@@ -394,7 +406,8 @@ class ClusterCatalog : public CollectionStore {
   Result<std::vector<Row>> FetchRows(const KnownRecord& record,
                                      const std::string& node,
                                      const std::vector<RowId>& ids,
-                                     Clock::time_point deadline) const;
+                                     Clock::time_point deadline,
+                                     std::optional<uint32_t> layout = {}) const;
   // Rows that lack in copies.
   using Behind = std::map<std::string, std::vector<RowId>>;  // node -> ids
   // `holders`: which node to get a row from.
