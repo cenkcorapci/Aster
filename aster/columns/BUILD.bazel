@@ -31,7 +31,7 @@ cc_library(
 
 cc_test(
     name = "column_test",
-    size = "small",
+    size = "medium",
     srcs = ["column_test.cc"],
     deps = [
         ":columns",

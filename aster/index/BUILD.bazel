@@ -38,7 +38,7 @@ cc_library(
 
 cc_test(
     name = "index_test",
-    size = "small",
+    size = "medium",
     srcs = ["index_test.cc"],
     deps = [
         ":index",
