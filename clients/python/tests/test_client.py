@@ -516,10 +516,19 @@ class LiveServerTests(unittest.TestCase):
             col.query([1, 0]).run()
         col.drop()
 
+    def test_fast_tags(self):
+        col = self.client.create_collection("py-fast", dimension=2)
+        col.upsert("a", [1, 0], tags=["x"])
+        col.upsert("b", [0, 1])
+        self.assertEqual([h.id for h in col.query([0, 1]).tags("x").fast_tags()], ["a"])
+        self.assertEqual([h.id for h in col.search([0, 1], tags=["x"], fast_tags=True)], ["a"])
+        col.drop()
+
     def test_metrics_indexes_and_encodings(self):
         for metric, index, encoding, best in [
             ("l1", "ivf", "float16", 0),
             ("dot", "flat", "int8", 5),
+            ("l2", "hnsw", "int10", 0),
             ("hamming", "hnsw", None, 0),
             ("jaccard", "flat", None, 1),
         ]:

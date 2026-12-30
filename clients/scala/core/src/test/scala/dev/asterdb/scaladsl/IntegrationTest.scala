@@ -44,7 +44,7 @@ class IntegrationTest {
       stored <- col.get("a b")
       nearest <- col.search(query.top(2).exploring(64))
       tagged <- col.search(query.tagged("x"))
-      both <- col.search(query.tagged("x").tagged("y"))
+      both <- col.search(query.tagged("x").taggedFast("y"))
       _ <- col.flush
       _ <- col.delete("b")
       gone <- col.get("b")
@@ -194,6 +194,7 @@ class IntegrationTest {
       (metric, settings, encoding, best) <- Seq(
         (Metric.L1, ivf.withEncoding(Encoding.Float16), Encoding.Float16, 0.0),
         (Metric.Dot, flat.withEncoding(Encoding.Int8), Encoding.Int8, 2.0),
+        (Metric.L2, Settings().withEncoding(Encoding.Int10), Encoding.Int10, 0.0),
         (Metric.Cosine, Settings().withEncoding(Encoding.Binary), Encoding.Binary, 1.0),
         (Metric.Hamming, Settings(), Encoding.Bits, 0.0),
         (Metric.Jaccard, flat, Encoding.Bits, 1.0)

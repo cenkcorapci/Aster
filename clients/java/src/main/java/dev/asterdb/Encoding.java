@@ -6,6 +6,8 @@ public enum Encoding {
   FLOAT32,
   /** 2 bytes per value, practically exact. */
   FLOAT16,
+  /** 1.25 bytes per value, between the two around it (server 1.10.0 or newer). */
+  INT10,
   /** 1 byte per value, with a small loss. */
   INT8,
   /** 1 bit per value, with a large loss. */

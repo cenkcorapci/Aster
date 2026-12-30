@@ -34,7 +34,7 @@ export type Index = "hnsw" | "ivf" | "flat";
  * How vectors are stored: `float32` is exact, the next three are each smaller and
  * less precise. `hamming` and `jaccard` always use `bits`.
  */
-export type Encoding = "float32" | "float16" | "int8" | "binary" | "bits";
+export type Encoding = "float32" | "float16" | "int10" | "int8" | "binary" | "bits";
 
 /**
  * How the scores of several vectors become one: `rank` by the position in each,
@@ -148,6 +148,7 @@ interface SearchOptions {
   readonly offset?: number;
   readonly minScore?: number;
   readonly tags: readonly string[];
+  readonly fastTags?: boolean;
   readonly fusion?: Fusion;
   readonly matches?: readonly Match[];
   /** The columns that hits have. */
@@ -638,6 +639,12 @@ export const topK = searchOption("topK");
 export const offset = searchOption("offset");
 /** Only documents that score at least this much. */
 export const minScore = searchOption("minScore");
+/**
+ * With `tagged`: whether the `hnsw` index may be used where that is faster (server 1.10.0
+ * or newer). That is when many documents carry the tags. Like a search without tags it may
+ * then miss one; the default is exact.
+ */
+export const fastTags = (on = true): SearchChange => searchOption("fastTags")(on);
 /** Same as `efSearch` for `ivf` indexes: how many lists to read. */
 export const probes = searchOption("probes");
 
@@ -1019,6 +1026,7 @@ const encodeSearch = ({
   efSearch,
   minScore,
   tags,
+  fastTags,
   matches,
   candidates,
   where,
@@ -1045,6 +1053,7 @@ const encodeSearch = ({
     ef_search: efSearch,
     min_score: minScore,
     tags: tags.length ? tags : undefined,
+    fast_tags: fastTags,
     refine: Object.keys(refine).length ? refine : undefined,
   };
 };

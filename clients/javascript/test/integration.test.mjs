@@ -10,6 +10,7 @@ import {
   connect,
   document,
   efSearch,
+  fastTags,
   encoding,
   fields,
   fusion,
@@ -70,7 +71,7 @@ test("round trip", live, () =>
     assert.deepEqual([doc.vector, doc.tags, doc.metadata], [[1, 0], ["x"], 'say "hi"\n😀']);
     assert.deepEqual(ids(await col.search([0, 0.9], topK(2), efSearch(64))), ["b", "a b"]);
     assert.deepEqual(ids(await col.search([0, 1], tagged("x"))), ["a b", "c"]);
-    assert.deepEqual(ids(await col.search([0, 1], tagged("x"), tagged("y"))), ["c"]);
+    assert.deepEqual(ids(await col.search([0, 1], tagged("x"), tagged("y"), fastTags())), ["c"]);
 
     await col.flush();
     await col.remove("b");
@@ -207,6 +208,7 @@ test("named vectors", live, async () => {
 for (const [metric, settings, best] of [
   ["l1", [index("ivf"), encoding("float16"), ivfLists(2), ivfProbes(2)], 0],
   ["dot", [index("flat"), encoding("int8")], 5],
+  ["l2", [encoding("int10")], 0],
   ["cosine", [index("flat"), encoding("binary")], 0.67],
   ["hamming", [], 0],
   ["jaccard", [index("flat")], 1],

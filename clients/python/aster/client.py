@@ -319,6 +319,12 @@ class Query:
         """Only documents that carry all of these tags."""
         return replace(self, filter_tags=self.filter_tags + tags)
 
+    def fast_tags(self, on: bool = True) -> "Query":
+        """With :meth:`tags`: may use the ``hnsw`` index where that is faster
+        (server 1.10.0 or newer). That is when many documents carry the tags. Like
+        a search without tags it may then miss one; the default is exact."""
+        return self._with(fast_tags=bool(on))
+
     def offset(self, count: int) -> "Query":
         """Leaves out this many of the best, to get the next page."""
         return self._with(offset=int(count))
@@ -654,8 +660,10 @@ class Collection:
         tags: Iterable[str] = (),
         include_metadata: bool = False,
         consistency: Optional[str] = None,
+        fast_tags: bool = False,
     ) -> List[Hit]:
-        """ANN search. ``tags`` restricts to documents carrying the tags.
+        """ANN search. ``tags`` restricts to documents carrying the tags, see also
+        :meth:`Query.fast_tags`.
 
         With ``include_metadata`` each hit costs one extra ``get`` round-trip
         (the server's search response carries only id + score)."""
@@ -665,6 +673,8 @@ class Collection:
         tag_list = list(tags)
         if tag_list:
             body["tags"] = tag_list
+        if fast_tags:
+            body["fast_tags"] = True
         hits = self._search(body, consistency)
         if include_metadata:
             enriched = []
@@ -823,7 +833,8 @@ class CollectionBuilder:
 
     def encoding(self, encoding: str) -> "CollectionBuilder":
         """How vectors are stored: ``float32`` (default, exact), ``float16``,
-        ``int8`` or ``binary``, each smaller and less precise."""
+        ``int10`` (server 1.10.0 or newer), ``int8`` or ``binary``, each smaller
+        and less precise."""
         return self.option("encoding", encoding)
 
     def vector(

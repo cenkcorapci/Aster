@@ -70,6 +70,7 @@ func TestRoundTrip(t *testing.T) {
 	wantHits(t, q.TopK(2).EfSearch(64), "b", "a b")
 	tagged := q.Tagged("x")
 	wantHits(t, tagged.Tagged("y"), "c")
+	wantHits(t, tagged.Tagged("y").FastTags(), "c")
 	wantHits(t, tagged, "a b", "c") // not changed by the line above
 
 	must(t, col.Flush(ctx))
@@ -315,6 +316,7 @@ func TestMetricsIndexesAndEncodings(t *testing.T) {
 		{aster.L1, aster.IVF, aster.Float16, []aster.Setting{aster.Index(aster.IVF), aster.Encoding(aster.Float16),
 			aster.IVFLists(2), aster.IVFProbes(2)}, numbers, 0},
 		{aster.Dot, aster.Flat, aster.Int8, []aster.Setting{aster.Index(aster.Flat), aster.Encoding(aster.Int8)}, numbers, 5},
+		{aster.L2, aster.HNSW, aster.Int10, []aster.Setting{aster.Encoding(aster.Int10)}, numbers, 0},
 		// Only the signs are stored.
 		{aster.Cosine, aster.HNSW, aster.Binary, []aster.Setting{aster.Encoding(aster.Binary)}, numbers, 0.67},
 		{aster.Hamming, aster.HNSW, aster.Bits, nil, bits, 0},

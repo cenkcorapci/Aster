@@ -80,7 +80,7 @@ fn round_trip() -> Result<()> {
         let search = col.search([0.0, 0.9]);
         assert_eq!(ids(search.clone().top_k(2).ef_search(64).send()?), ["b", "a b"]);
         assert_eq!(ids(search.clone().tag("x").send()?), ["a b", "c"]);
-        assert_eq!(ids(search.tag("x").tag("y").send()?), ["c"]);
+        assert_eq!(ids(search.tag("x").tag("y").fast_tags().send()?), ["c"]);
 
         col.flush().send()?;
         col.delete("b").send()?;
@@ -242,6 +242,7 @@ fn metrics_indexes_and_encodings() -> Result<()> {
         (Metric::L2, Index::Hnsw, Some(Encoding::Binary), 0.0),
         (Metric::L1, Index::Ivf, Some(Encoding::Float16), 0.0),
         (Metric::Dot, Index::Flat, Some(Encoding::Int8), 5.0),
+        (Metric::L2, Index::Hnsw, Some(Encoding::Int10), 0.0),
         (Metric::Hamming, Index::Hnsw, None, 0.0),
         (Metric::Jaccard, Index::Flat, None, 1.0),
     ]

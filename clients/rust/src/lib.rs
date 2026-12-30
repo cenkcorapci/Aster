@@ -151,6 +151,8 @@ pub enum Encoding {
     #[default]
     Float32,
     Float16,
+    /// Between the two, 1.25 bytes per value (server 1.10.0 or newer).
+    Int10,
     Int8,
     /// One bit per value.
     Binary,
@@ -198,6 +200,7 @@ names!(Index { Hnsw = "hnsw", Ivf = "ivf", Flat = "flat" });
 names!(Encoding {
     Float32 = "float32",
     Float16 = "float16",
+    Int10 = "int10",
     Int8 = "int8",
     Binary = "binary",
     Bits = "bits"
@@ -1295,6 +1298,7 @@ struct Query {
     ef_search: Option<u32>,
     probes: Option<u32>,
     tags: Vec<String>,
+    fast_tags: bool,
     vector_weight: Option<f64>,
     weights: BTreeMap<String, f64>,
     fusion: Option<Fusion>,
@@ -1360,6 +1364,9 @@ impl Query {
                 body.push_str(&format!(",\"{key}\":"));
                 json::strings(&mut body, names);
             }
+        }
+        if self.fast_tags {
+            body.push_str(",\"fast_tags\":true");
         }
         if !self.weights.is_empty() {
             body.push_str(",\"weights\":");
@@ -1448,6 +1455,14 @@ impl<T> Search<T> {
     /// Only documents with this tag, and all others given.
     pub fn tag(mut self, tag: impl Into<String>) -> Self {
         self.query.tags.push(tag.into());
+        self
+    }
+
+    /// With [`Search::tag`]: may use the [`Index::Hnsw`] where that is faster (server
+    /// 1.10.0 or newer). That is when many documents carry the tags. Like a search
+    /// without tags it may then miss one; the default is exact.
+    pub fn fast_tags(mut self) -> Self {
+        self.query.fast_tags = true;
         self
     }
 

@@ -137,7 +137,7 @@ TEST_F(ClientTest, BuildersAndFutures) {
   for (const Document& d : docs) found.push_back(col.Query(d.vector).TopK(1).RunAsync());
   for (size_t i = 0; i < docs.size(); ++i) EXPECT_EQ(found[i].get().at(0).id, docs[i].id);
 
-  const auto odd = col.Query({0, 0}).Tag("all").Tag("odd").TopK(2).EfSearch(64).Run();
+  const auto odd = col.Query({0, 0}).Tag("all").Tag("odd").FastTags().TopK(2).EfSearch(64).Run();
   ASSERT_EQ(odd.size(), 2u);
   EXPECT_EQ(odd[0].id, "d1");
   EXPECT_EQ(odd[1].id, "d3");
@@ -457,11 +457,12 @@ TEST_F(ClientTest, MetricsIndexesAndEncodings) {
     std::string metric, index, encoding;
     double best;
   } kinds[] = {{"cosine", "hnsw", "float32", 1}, {"l2", "hnsw", "binary", 0},
-               {"l1", "ivf", "float16", 0},      {"dot", "flat", "int8", 5},
+               {"l1", "ivf", "float16", 0},      {"l2", "flat", "int10", 0},
+               {"dot", "flat", "int8", 5},
                {"hamming", "hnsw", "", 0},       {"jaccard", "flat", "", 1}};
   for (const auto& [metric, index, encoding, best] : kinds) {
     SCOPED_TRACE(metric);
-    CollectionBuilder builder = client.NewCollection("cpp-" + metric).Dimension(4);
+    CollectionBuilder builder = client.NewCollection("cpp-" + metric + encoding).Dimension(4);
     builder.Metric(metric).Index(index);
     const bool bits = encoding.empty();
     if (!bits) builder.Encoding(encoding);

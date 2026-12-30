@@ -300,6 +300,7 @@ private object ToJava {
   def encoding(e: Encoding): java.Encoding = e match {
     case Encoding.Float32 => java.Encoding.FLOAT32
     case Encoding.Float16 => java.Encoding.FLOAT16
+    case Encoding.Int10 => java.Encoding.INT10
     case Encoding.Int8 => java.Encoding.INT8
     case Encoding.Binary => java.Encoding.BINARY
     case Encoding.Bits => java.Encoding.BITS
@@ -377,6 +378,7 @@ private object ToJava {
     }
     query.topK(q.topK).tags(q.tags.asJava).fields(q.fields: _*)
     q.efSearch.foreach(query.efSearch(_))
+    if (q.fastTags) query.fastTags()
     q.probes.foreach(query.probes(_))
     q.offset.foreach(query.offset(_))
     q.minScore.foreach(query.minScore(_))
@@ -415,6 +417,7 @@ private object FromJava {
   private def encoding(e: java.Encoding): Encoding = e match {
     case java.Encoding.FLOAT32 => Encoding.Float32
     case java.Encoding.FLOAT16 => Encoding.Float16
+    case java.Encoding.INT10 => Encoding.Int10
     case java.Encoding.INT8 => Encoding.Int8
     case java.Encoding.BINARY => Encoding.Binary
     case java.Encoding.BITS => Encoding.Bits

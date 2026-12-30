@@ -202,6 +202,7 @@ struct SearchOptions {
   uint32_t offset = 0;                   // how many of the best to leave out
   std::optional<double> min_score = {};  // leaves out hits that score lower
   uint32_t probes = 0;                   // of an "ivf" index; 0 = collection default
+  bool fast_tags = false;                // see Query::FastTags
 };
 
 struct Hit {
@@ -1406,6 +1407,7 @@ class Collection {
       body += ",\"tags\":";
       detail::AppendTags(body, options.tags);
     }
+    if (options.fast_tags) body += ",\"fast_tags\":true";
     return transport_->Call("POST", path_ + "/search" + query_, body + '}');
   }
   static std::vector<Hit> Hits(const detail::Json& answer) {
@@ -1548,6 +1550,14 @@ class Query {
   // Only documents with this tag, and all others given.
   Query& Tag(std::string tag) {
     options_.tags.push_back(std::move(tag));
+    return *this;
+  }
+
+  // With Tag: may use the "hnsw" index where that is faster (server 1.10.0 or
+  // newer). That is when many documents carry the tags. Like a search without
+  // tags it may then miss one; the default is exact.
+  Query& FastTags(bool on = true) {
+    options_.fast_tags = on;
     return *this;
   }
 
@@ -1827,8 +1837,8 @@ class CollectionBuilder : public detail::SettingsBuilder<CollectionBuilder> {
     index_ = std::move(index);
     return *this;
   }
-  // How vectors are stored: "float32" (default, exact), "float16", "int8" or
-  // "binary", each smaller and less precise.
+  // How vectors are stored: "float32" (default, exact), "float16", "int10"
+  // (server 1.10.0 or newer), "int8" or "binary", each smaller and less precise.
   CollectionBuilder& Encoding(std::string encoding) {
     encoding_ = std::move(encoding);
     return *this;

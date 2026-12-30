@@ -81,7 +81,7 @@ class IntegrationTest {
 
           assertEquals(List.of("b", "a b"), ids(col.query(0, 0.9f).topK(2).efSearch(64).run()));
           assertEquals(List.of("a b", "c"), ids(col.query(0, 1).tag("x").run()));
-          assertEquals(List.of("c"), ids(col.query(0, 1).tag("x").tag("y").run()));
+          assertEquals(List.of("c"), ids(col.query(0, 1).tag("x").tag("y").fastTags().run()));
 
           col.flush();
           col.delete("b");
@@ -287,6 +287,7 @@ class IntegrationTest {
         List.of(
             new Kind(Metric.L1, Index.IVF, Encoding.FLOAT16, 0),
             new Kind(Metric.DOT, Index.FLAT, Encoding.INT8, 5),
+            new Kind(Metric.L2, Index.HNSW, Encoding.INT10, 0),
             new Kind(Metric.COSINE, Index.HNSW, Encoding.BINARY, 0.67),
             new Kind(Metric.HAMMING, Index.HNSW, Encoding.BITS, 0),
             new Kind(Metric.JACCARD, Index.FLAT, Encoding.BITS, 1))) {

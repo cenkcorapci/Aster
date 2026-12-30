@@ -70,7 +70,7 @@ class IntegrationTest {
             col.search(floatArrayOf(0f, 1f), build).map { it.id }
         assertEquals(listOf("a b", "b"), ids { topK = 2; efSearch = 64 })
         assertEquals(listOf("a b", "c"), ids { tag("x") })
-        assertEquals(listOf("c"), ids { tag("x", "y") })
+        assertEquals(listOf("c"), ids { tag("x", "y"); fastTags = true })
         assertEquals(3, col.search(floatArrayOf(0f, 1f)).size)
 
         col.flush()
@@ -216,7 +216,7 @@ class IntegrationTest {
         val col =
             aster.createCollection("kotlin-ivf", dimension = 2, metric = Metric.L1) {
                 index = Index.IVF
-                encoding = Encoding.FLOAT16
+                encoding = Encoding.INT10
                 ivfLists = 2
                 ivfProbes = 1
             }
@@ -224,7 +224,7 @@ class IntegrationTest {
             col.upsert("a", floatArrayOf(1f, 2f))
             val info = col.info()
             assertEquals(
-                listOf(Metric.L1, Index.IVF, Encoding.FLOAT16, 2, 1),
+                listOf(Metric.L1, Index.IVF, Encoding.INT10, 2, 1),
                 listOf(info.metric, info.index, info.encoding, info.ivfLists, info.ivfProbes))
             assertEquals(2, col.configure { ivfProbes = 2 }.ivfProbes)
             assertEquals(-1.0, col.search(floatArrayOf(1f, 1f)).single().score)

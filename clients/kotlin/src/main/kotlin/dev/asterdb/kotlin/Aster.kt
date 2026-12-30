@@ -699,6 +699,13 @@ public class SearchBuilder internal constructor() {
     /** Higher finds more of the true neighbours and takes longer. Null: the collection's default. */
     public var efSearch: Int? = null
 
+    /**
+     * With [tag]: may use the [Index.HNSW] index where that is faster (server 1.10.0 or newer).
+     * That is when many documents carry the tags. Like a search without tags it may then miss
+     * one; the default is exact.
+     */
+    public var fastTags: Boolean = false
+
     /** Same as [efSearch] for an [Index.IVF] index: how many lists to read. */
     public var probes: Int? = null
 
@@ -822,6 +829,7 @@ public class SearchBuilder internal constructor() {
     internal fun applyTo(query: Query) {
         query.topK(topK).tags(tags).fields(*fields.toTypedArray())
         efSearch?.let(query::efSearch)
+        if (fastTags) query.fastTags()
         probes?.let(query::probes)
         offset?.let(query::offset)
         minScore?.let(query::minScore)

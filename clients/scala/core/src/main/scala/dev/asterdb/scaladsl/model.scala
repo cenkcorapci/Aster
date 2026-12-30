@@ -53,6 +53,9 @@ object Encoding {
   /** 2 bytes per value, practically exact. */
   case object Float16 extends Encoding
 
+  /** 1.25 bytes per value, between the two around it (server 1.10.0 or newer). */
+  case object Int10 extends Encoding
+
   /** 1 byte per value, with a small loss. */
   case object Int8 extends Encoding
 
@@ -186,7 +189,8 @@ final case class Query(
     sort: Seq[String] = Nil,
     groupBy: Option[String] = None,
     groupSize: Int = 1,
-    aggregates: Map[String, Aggregate] = Map.empty
+    aggregates: Map[String, Aggregate] = Map.empty,
+    fastTags: Boolean = false
 ) {
 
   /** Also searches columns (server 1.9.0 or newer). Several searches in one are
@@ -238,6 +242,13 @@ final case class Query(
 
   /** Only documents that carry all of these tags. */
   def tagged(more: String*): Query = copy(tags = tags ++ more)
+
+  /** Only documents that carry all of these tags, found through the `Hnsw` index
+    * where that is faster (server 1.10.0 or newer). That is when many documents
+    * carry them. Like a search without tags it may then miss one; `tagged` is
+    * exact.
+    */
+  def taggedFast(more: String*): Query = copy(tags = tags ++ more, fastTags = true)
 
   /** Leaves out this many of the best, to get the next page (server 1.7.0 or
     * newer).

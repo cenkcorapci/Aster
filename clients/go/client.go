@@ -62,11 +62,12 @@ const (
 	Flat = "flat"
 )
 
-// Encodings: Float32 is exact, the next three are each smaller and less precise.
+// Encodings: Float32 is exact, the next four are each smaller and less precise.
 // Hamming and Jaccard always use Bits.
 const (
 	Float32 = "float32"
 	Float16 = "float16"
+	Int10   = "int10" // server 1.10.0 or newer
 	Int8    = "int8"
 	Binary  = "binary"
 	Bits    = "bits"
@@ -199,8 +200,8 @@ func (s fixed) setting() (string, any) { return s.name, s.value }
 // fixed once the collection exists.
 func Index(kind string) Setting { return fixed{"index", kind} }
 
-// Encoding sets how vectors are stored: Float32 (the default), Float16, Int8 or
-// Binary. It is fixed once the collection exists.
+// Encoding sets how vectors are stored: Float32 (the default), Float16, Int10,
+// Int8 or Binary. It is fixed once the collection exists.
 func Encoding(kind string) Setting { return fixed{"encoding", kind} }
 
 // HNSWM sets the links per node of the search graph. The default is 16. It is
@@ -618,6 +619,7 @@ type SearchOptions struct {
 	Offset   int      `json:"offset,omitempty"`
 	MinScore *float64 `json:"min_score,omitempty"`
 	Probes   int      `json:"probes,omitempty"`
+	FastTags bool     `json:"fast_tags,omitempty"` // see Query.FastTags
 }
 
 func (c *Collection) doc(id string) string { return c.path + "/docs/" + url.PathEscape(id) + c.query }
@@ -715,6 +717,14 @@ func (q Query) EfSearch(ef int) Query {
 func (q Query) Tagged(tags ...string) Query {
 	t := q.in.Tags
 	q.in.Tags = append(t[:len(t):len(t)], tags...)
+	return q
+}
+
+// FastTags, with Tagged, allows to use the HNSW index where that is faster (server
+// 1.10.0 or newer). That is when many documents carry the tags. Like a search without
+// tags it may then miss one; the default is exact.
+func (q Query) FastTags() Query {
+	q.in.FastTags = true
 	return q
 }
 

@@ -77,6 +77,15 @@ public final class Query {
     return this;
   }
 
+  /**
+   * With {@link #tags}: may use the {@link Index#HNSW} index where that is faster (server 1.10.0
+   * or newer). That is when many documents carry the tags. Like a search without tags it may then
+   * miss one; the default is exact.
+   */
+  public Query fastTags() {
+    return set("fast_tags", true);
+  }
+
   /** Same as {@link #efSearch} for an {@link Index#IVF} index: how many lists to read. */
   public Query probes(int lists) {
     return set("probes", lists);
