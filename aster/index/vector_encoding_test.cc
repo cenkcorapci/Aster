@@ -47,7 +47,8 @@ TEST(VectorEncoding, NamesAndKnown) {
   EXPECT_TRUE(IsKnownVectorEncoding(3));
   EXPECT_STREQ(VectorEncodingName(VectorEncoding::kBits), "bits");
   EXPECT_TRUE(IsKnownVectorEncoding(4));
-  EXPECT_FALSE(IsKnownVectorEncoding(5));
+  EXPECT_TRUE(IsKnownVectorEncoding(5));
+  EXPECT_FALSE(IsKnownVectorEncoding(6));
   EXPECT_FALSE(IsKnownVectorEncoding(255));
 }
 
@@ -267,6 +268,38 @@ TEST(VectorEncoding, BitsHoldZerosAndOnes) {
   std::vector<float> back(11);
   ASSERT_TRUE(DecodeVector(VectorEncoding::kBits, 11, codes, back).ok());
   EXPECT_EQ(back, v);
+}
+
+TEST(VectorEncoding, Int10KeepsTwoMoreBitsThanInt8) {
+  std::mt19937 rng(11);
+  for (const uint32_t dim : {1u, 2u, 5u, 64u, 67u, 768u}) {
+    std::vector<float> v(dim);
+    for (float& x : v) x = std::uniform_real_distribution<float>(-3, 3)(rng);
+    float largest = 0;
+    for (float x : v) largest = std::max(largest, std::fabs(x));
+    const size_t bytes = BytesPerVector(VectorEncoding::kInt10, dim);
+    EXPECT_EQ(bytes, 4 + dim + (dim + 3) / 4);
+    std::vector<uint8_t> codes(bytes), again(bytes);
+    ASSERT_TRUE(EncodeVector(VectorEncoding::kInt10, v, codes).ok());
+    std::vector<float> back(dim);
+    ASSERT_TRUE(DecodeVector(VectorEncoding::kInt10, dim, codes, back).ok());
+    const float step = largest / 127 / 4;
+    for (uint32_t i = 0; i < dim; ++i) {
+      EXPECT_NEAR(back[i], v[i], step * 0.501f) << dim << ' ' << i;
+    }
+    // Rows are decoded and encoded again when segments are merged by hand.
+    ASSERT_TRUE(EncodeVector(VectorEncoding::kInt10, back, again).ok());
+    std::vector<float> twice(dim);
+    ASSERT_TRUE(DecodeVector(VectorEncoding::kInt10, dim, again, twice).ok());
+    for (uint32_t i = 0; i < dim; ++i) {
+      EXPECT_NEAR(twice[i], back[i], step * 1e-3f);
+    }
+  }
+  std::vector<float> zero(9, 0.0f), back(9, 1.0f);
+  std::vector<uint8_t> codes(BytesPerVector(VectorEncoding::kInt10, 9));
+  ASSERT_TRUE(EncodeVector(VectorEncoding::kInt10, zero, codes).ok());
+  ASSERT_TRUE(DecodeVector(VectorEncoding::kInt10, 9, codes, back).ok());
+  EXPECT_EQ(back, zero);
 }
 
 TEST(VectorLayout, PacksPartsAndRemembersMissingOnes) {

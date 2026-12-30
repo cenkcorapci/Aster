@@ -531,6 +531,13 @@ Status ParseSearch(const json::Object& body, SearchRequest* out) {
     if (!tags) return bad("tags must be strings");
     out->tags.insert(tags->begin(), tags->end());
   }
+  if (body.Has("fast_tags")) {
+    const std::string_view fast = body.Raw("fast_tags");
+    if (fast != "true" && fast != "false") {
+      return bad("fast_tags must be true or false");
+    }
+    out->fast_tags = fast == "true";
+  }
 
   if (body.Has("match")) {
     if (auto st = ParseMatch(body.Raw("match"), &out->match); !st.ok()) {

@@ -27,6 +27,11 @@ float Int8L2Squared(const float* query, float scale, const int8_t* codes,
                     size_t n);
 float Int8FloatDot(const float* query, const int8_t* codes, size_t n);
 
+// int10 codes to float32: out[i] = scale / 4 * (4 * codes[i] + e - 2), where e
+// are the 2 bits in extras, 4 dimensions per byte, lowest bits first.
+void Int10Decode(float scale, const int8_t* codes, const uint8_t* extras,
+                 size_t n, float* out);
+
 // Query in float32 against little-endian IEEE binary16 codes (any alignment).
 float Float16L2Squared(const float* query, const uint8_t* codes, size_t n);
 float Float16Dot(const float* query, const uint8_t* codes, size_t n);

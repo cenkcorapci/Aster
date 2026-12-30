@@ -10,6 +10,7 @@ cc_library(
         "crc32.cc",
         "hash.cc",
         "memory.cc",
+        "resources.cc",
         "thread_pool.cc",
     ],
     hdrs = [
@@ -18,6 +19,7 @@ cc_library(
         "features.h",
         "hash.h",
         "memory.h",
+        "resources.h",
         "status.h",
         "stop.h",
         "thread_pool.h",
@@ -33,6 +35,7 @@ cc_test(
         "core_test.cc",
         "memory_test.cc",
         "primitives_test.cc",
+        "resources_test.cc",
     ],
     deps = [
         ":core",

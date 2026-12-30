@@ -253,6 +253,8 @@ std::string Catalog::EncodingToString(VectorEncoding e) {
       return "binary";
     case VectorEncoding::kBits:
       return "bits";
+    case VectorEncoding::kInt10:
+      return "int10";
   }
   return "float32";
 }
@@ -261,7 +263,7 @@ Result<VectorEncoding> Catalog::EncodingFromString(const std::string& s) {
   for (const auto e :
        {VectorEncoding::kFloat32, VectorEncoding::kFloat16,
         VectorEncoding::kInt8Sq, VectorEncoding::kBinaryRabitq,
-        VectorEncoding::kBits}) {
+        VectorEncoding::kBits, VectorEncoding::kInt10}) {
     if (EncodingToString(e) == s) return e;
   }
   return Status::InvalidArgument("unknown encoding");

@@ -136,6 +136,9 @@ struct Int8Scorer {
   float inverse_query_norm;
   float residual;  // |e|, rounded up
   float rounding;  // relative float32 error of either score, generously
+  // int10: how far a stored vector is from its int8 codes at most, as a multiple
+  // of its scale. Otherwise 0.
+  float beyond_codes;
 
   float operator()(uint32_t slot) const {
     const uint8_t* p = base + slot * stride;
@@ -151,17 +154,26 @@ struct Int8Scorer {
     const Int8DotResult r =
         Int8DotNorm(query, reinterpret_cast<const int8_t*>(p + 4), dim);
     const float norm2 = scale * scale * static_cast<float>(r.norm2);
+    // The true score is that of query + e and code vector + d, |d| <= off.
+    const float off = beyond_codes * scale;
     switch (metric) {
       case Metric::kL2:
         *slack = 2.0f * residual * std::sqrt(norm2) +
                  rounding * (query_norm2 + norm2);
+        if (off > 0.0f) {
+          *slack += off * (2.0f * (std::sqrt(query_norm2) + std::sqrt(norm2)) +
+                           off);
+        }
         break;
       case Metric::kDot:
         *slack = (residual + rounding * std::sqrt(query_norm2)) *
                  std::sqrt(norm2);
+        if (off > 0.0f) *slack += off * std::sqrt(query_norm2);
         break;
       case Metric::kCosine:
         *slack = residual * inverse_query_norm + rounding;
+        // Turning a vector by moving its tip.
+        if (off > 0.0f) *slack += 2.0f * off / std::sqrt(norm2);
         break;
       default:
         *slack = 0.0f;
@@ -226,6 +238,22 @@ struct Int8FloatScorer {
     }
     return 0.0f;
   }
+  void Prefetch(uint32_t slot) const {
+    PrefetchBytes(base + slot * stride, stride);
+  }
+};
+
+// Float query against int10 codes with all of their bits.
+struct Int10Scorer {
+  static constexpr bool kApproximate = false;
+  const float* query;
+  const uint8_t* base;
+  size_t stride;
+  size_t dim;
+  Metric metric;
+  float inverse_query_norm;
+
+  float operator()(uint32_t slot) const;
   void Prefetch(uint32_t slot) const {
     PrefetchBytes(base + slot * stride, stride);
   }
@@ -335,9 +363,10 @@ class PackedQuery {
   // Score of one slot without the rounding described at approximate().
   float Precise(uint32_t slot) const;
 
-  // True when Visit()'s scorer rounds the query to int8, so the caller should
-  // rescore what it returns with Precise(). Queries that would lose too much
-  // to rounding (a few huge components) are scored in float instead.
+  // True when Visit()'s scorer rounds the query to int8, or reads only the
+  // first 8 bits of int10 codes, so the caller should rescore what it returns
+  // with Precise(). Queries that would lose too much to rounding (a few huge
+  // components) are scored in float instead.
   bool approximate() const { return round_query_; }
 
   // Calls fn(scorer) with the scorer for this encoding; scorer(slot) is the
@@ -358,13 +387,17 @@ class PackedQuery {
         return fn(Float16Scorer{query_.data(), store_->data(),
                                 store_->stride(), store_->dimension(), metric_,
                                 inverse_});
+      case VectorEncoding::kInt10:
+        if (!round_query_) return fn(ScorerForInt10());
+        [[fallthrough]];
       case VectorEncoding::kInt8Sq:
         if (!round_query_) return fn(FloatScorerForInt8());
         return fn(Int8Scorer{codes_.data(), store_->data(), store_->stride(),
                              store_->dimension(), metric_, query_scale_,
                              query_norm2_, inverse_query_norm_, residual_,
                              1.2e-7f * static_cast<float>(
-                                           store_->dimension() + 8)});
+                                           store_->dimension() + 8),
+                             beyond_codes_});
       case VectorEncoding::kBinaryRabitq:
         return fn(BinaryScorer{table_.data(), store_->data(),
                                store_->stride(), store_->code_bytes() - 4,
@@ -380,6 +413,10 @@ class PackedQuery {
 
  private:
   packed_internal::Int8FloatScorer FloatScorerForInt8() const {
+    return {original_.data(),    store_->data(), store_->stride(),
+            store_->dimension(), metric_,        inverse_query_norm_};
+  }
+  packed_internal::Int10Scorer ScorerForInt10() const {
     return {original_.data(),    store_->data(), store_->stride(),
             store_->dimension(), metric_,        inverse_query_norm_};
   }
@@ -401,6 +438,7 @@ class PackedQuery {
   float query_norm2_ = 0.0f;
   float inverse_query_norm_ = 0.0f;
   float residual_ = 0.0f;
+  float beyond_codes_ = 0.0f;
 };
 
 // Scores stored vectors against each other for HNSW construction, as if both

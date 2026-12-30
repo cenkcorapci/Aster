@@ -126,12 +126,26 @@ class HnswIndex final : public VectorIndex {
       nodes = Nearest(prepared, top_k, ef, hidden);
     }
 
-    std::vector<RowHit> hits;
-    hits.reserve(nodes.size());
-    for (const ScoredNode& n : nodes) {
-      hits.push_back({graph_.RowOrdinal(n.id), n.score});
+    return Hits(nodes);
+  }
+
+  std::optional<std::vector<RowHit>> SearchAdmitted(
+      VectorView query, uint32_t top_k, uint32_t beam, uint32_t enough,
+      const std::function<bool(uint32_t)>& admit) const override {
+    const PackedQuery prepared(metric_, *vectors_, query);
+    if (top_k == 0 || !prepared.ok()) return std::nullopt;
+    beam = std::min(beam, graph_.node_count());
+    const uint32_t keep = Spare(prepared, top_k);
+    enough = std::max(enough, keep);
+    std::vector<ScoredNode> nodes = Walk(prepared, beam, beam);
+    size_t accepted = 0;
+    for (size_t i = 0; i < nodes.size() && accepted < enough; ++i) {
+      if (admit(graph_.RowOrdinal(nodes[i].id))) nodes[accepted++] = nodes[i];
     }
-    return hits;
+    if (accepted < enough) return std::nullopt;
+    nodes.resize(keep);
+    Refine(prepared, top_k, nodes);
+    return Hits(nodes);
   }
 
   std::vector<SearchHit> Search(VectorView query, uint32_t top_k,
@@ -144,31 +158,56 @@ class HnswIndex final : public VectorIndex {
   }
 
  private:
+  std::vector<RowHit> Hits(const std::vector<ScoredNode>& nodes) const {
+    std::vector<RowHit> hits;
+    hits.reserve(nodes.size());
+    for (const ScoredNode& n : nodes) {
+      hits.push_back({graph_.RowOrdinal(n.id), n.score});
+    }
+    return hits;
+  }
+
+  // With a rounded query the order of near-ties is uncertain, so rescore a few
+  // more candidates than requested.
+  static uint32_t Spare(const PackedQuery& prepared, uint32_t top_k) {
+    return prepared.approximate() ? top_k + top_k / 2 + 8 : top_k;
+  }
+
+  uint32_t SlotOf(uint32_t node) const {
+    return node_slots_.empty() ? node : node_slots_[node];
+  }
+
+  std::vector<ScoredNode> Walk(const PackedQuery& prepared, uint32_t keep,
+                               uint32_t ef) const {
+    const uint32_t* slots = node_slots_.empty() ? nullptr : node_slots_.data();
+    return prepared.Visit([&](const auto& scorer) {
+      return SearchGraph(
+          graph_, NodeScorer<std::decay_t<decltype(scorer)>>{scorer, slots},
+          keep, ef);
+    });
+  }
+
+  // Exact scores for approximate ones, and the best top_k by them.
+  void Refine(const PackedQuery& prepared, uint32_t top_k,
+              std::vector<ScoredNode>& nodes) const {
+    if (!prepared.approximate()) return;
+    for (ScoredNode& n : nodes) n.score = prepared.Precise(SlotOf(n.id));
+    std::sort(nodes.begin(), nodes.end(), hnsw_internal::Better);
+    if (nodes.size() > top_k) nodes.resize(top_k);
+  }
+
   std::vector<ScoredNode> Nearest(const PackedQuery& prepared, uint32_t top_k,
                                   uint32_t ef, const RowMask* hidden) const {
-    // With a rounded query the order of near-ties is uncertain, so rescore a
-    // few more candidates than requested.
-    const uint32_t keep =
-        prepared.approximate() ? top_k + top_k / 2 + 8 : top_k;
-    const uint32_t* slots = node_slots_.empty() ? nullptr : node_slots_.data();
-    std::vector<ScoredNode> nodes = prepared.Visit([&](const auto& scorer) {
-      return SearchGraph(graph_, NodeScorer<std::decay_t<decltype(scorer)>>{
-                                     scorer, slots},
-                         hidden == nullptr ? keep : ef, ef);
-    });
+    const uint32_t keep = Spare(prepared, top_k);
+    std::vector<ScoredNode> nodes =
+        Walk(prepared, hidden == nullptr ? keep : ef, ef);
     if (hidden != nullptr) {
       std::erase_if(nodes, [&](const ScoredNode& n) {
         return hidden->Contains(graph_.RowOrdinal(n.id));
       });
       if (nodes.size() > keep) nodes.resize(keep);
     }
-    if (prepared.approximate()) {
-      for (ScoredNode& n : nodes) {
-        n.score = prepared.Precise(slots == nullptr ? n.id : slots[n.id]);
-      }
-      std::sort(nodes.begin(), nodes.end(), hnsw_internal::Better);
-      if (nodes.size() > top_k) nodes.resize(top_k);
-    }
+    Refine(prepared, top_k, nodes);
     return nodes;
   }
 

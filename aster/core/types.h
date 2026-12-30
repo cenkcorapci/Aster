@@ -148,7 +148,11 @@ struct SearchRequest {
   // Per-query recall/latency knob.
   // 0 means "collection/index default" (HNSW uses HnswParams::ef_search_default).
   uint32_t ef_search = 0;
-  std::set<std::string> tags;          // post-filter; empty = no filter
+  std::set<std::string> tags;  // only rows that have all of them
+  // By default the search among rows with `tags` is exact, and its time grows
+  // with their number. This allows to use the HNSW graph where that is faster,
+  // which like a search without tags may miss a row.
+  bool fast_tags = false;
   std::vector<FieldQuery> fields;
   Fusion fusion = Fusion::kRank;
   RowId like;

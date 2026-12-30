@@ -1,6 +1,7 @@
 #include "aster/index/code_kernels.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 
 #include "aster/index/vector_encoding.h"
@@ -714,6 +715,35 @@ void Float16L2Squared4(const float* query, const uint8_t* const* codes,
 void Float16Dot4(const float* query, const uint8_t* const* codes, size_t n,
                  float* out) {
   Active().f16_dot_4(query, codes, n, out);
+}
+
+void Int10Decode(float scale, const int8_t* codes, const uint8_t* extras,
+                 size_t n, float* out) {
+  // The 4 extras of a byte, one per output byte.
+  static const std::array<uint32_t, 256> kSpread = [] {
+    std::array<uint32_t, 256> spread{};
+    for (uint32_t b = 0; b < 256; ++b) {
+      uint8_t e[4];
+      for (uint32_t j = 0; j < 4; ++j) e[j] = b >> (2 * j) & 3;
+      std::memcpy(&spread[b], e, sizeof(e));
+    }
+    return spread;
+  }();
+  const float step = scale / 4.0f;
+  // Blocks that the compiler turns into SIMD code.
+  constexpr size_t kBlock = 64;
+  for (size_t at = 0; at < n; at += kBlock) {
+    const size_t count = std::min(kBlock, n - at);
+    int8_t extra[kBlock];
+    for (size_t j = 0; j < (count + 3) / 4; ++j) {
+      std::memcpy(extra + 4 * j, &kSpread[extras[at / 4 + j]], 4);
+    }
+    const int8_t* const code = codes + at;
+    float* const to = out + at;
+    for (size_t j = 0; j < count; ++j) {
+      to[j] = step * static_cast<float>(4 * code[j] + extra[j] - 2);
+    }
+  }
 }
 
 void Float16Decode(const uint8_t* codes, size_t n, float* out) {

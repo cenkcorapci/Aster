@@ -10,6 +10,7 @@
 #include "aster/core/features.h"
 #include "aster/core/hash.h"
 #include "aster/core/memory.h"
+#include "aster/core/resources.h"
 #include "aster/core/thread_pool.h"
 #include "aster/db/db_impl.h"
 #include "aster/storage/compaction.h"
@@ -777,6 +778,21 @@ Result<std::unique_ptr<VectorIndex>> Db::Impl::MakeIndex(
   const auto vectors = segment.FieldVectors(index);
   const auto slots = segment.FieldSlots(index);
   std::unique_ptr<VectorIndex> built;
+
+  // Working memory: the lists, and next to codes that cannot be compared as
+  // they are, a decoded copy.
+  const uint64_t rows_to_index = segment.live_row_count();
+  uint64_t bytes = rows_to_index * 16;
+  if (field.index == IndexKind::kHnsw) {
+    bytes = rows_to_index * (HnswLayer0MaxDegree(field.hnsw) + 5) *
+            sizeof(uint32_t);
+    if (field.metric == Metric::kL1 &&
+        field.encoding != VectorEncoding::kFloat32) {
+      bytes += rows_to_index * field.dimension * sizeof(float);
+    }
+  }
+  const BuildPermit permit(bytes, cancel);
+  if (!permit.granted()) return Status::Unavailable("index build cancelled");
 
   if (field.index == IndexKind::kIvf) {
     if (vectors == nullptr) return built;  // vectors of several sizes

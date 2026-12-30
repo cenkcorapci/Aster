@@ -77,7 +77,8 @@ class VectorsHttp : public testing::Test {
 TEST_F(VectorsHttp, EveryMetricEncodingAndIndex) {
   int n = 0;
   for (const std::string metric : {"l2", "dot", "cosine", "l1"}) {
-    for (const std::string encoding : {"float32", "float16", "int8", "binary"}) {
+    for (const std::string encoding : {"float32", "float16", "int10", "int8",
+                                       "binary"}) {
       for (const std::string index : {"hnsw", "ivf", "flat"}) {
         const std::string c = "c" + std::to_string(n++);
         Ok("PUT", c,
@@ -100,6 +101,23 @@ TEST_F(VectorsHttp, EveryMetricEncodingAndIndex) {
   Restart();
   for (int i = 0; i < n; ++i) {
     EXPECT_EQ(Hits("c" + std::to_string(i), R"({"vector":[1,2,3,4]})"), "a,b");
+  }
+}
+
+TEST_F(VectorsHttp, FastTags) {
+  Ok("PUT", "c", R"({"dimension":2,"metric":"l2"})");
+  Ok("PUT", "c/docs/a", R"({"vector":[1,1],"tags":["x"]})");
+  Ok("PUT", "c/docs/b", R"({"vector":[1,2]})");
+  for (const std::string fast : {"true", "false"}) {
+    EXPECT_EQ(Hits("c", R"({"vector":[1,2],"tags":["x"],"fast_tags":)" + fast +
+                            "}"),
+              "a");
+  }
+  for (const std::string bad : {"1", "\"true\"", "[]"}) {
+    EXPECT_EQ(
+        Call("POST", "c/search", R"({"vector":[1,2],"fast_tags":)" + bad + "}")
+            .status,
+        400);
   }
 }
 

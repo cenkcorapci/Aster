@@ -163,7 +163,8 @@ TEST(PackedQuery, PreciseMatchesScorePacked) {
 
   for (VectorEncoding enc :
        {VectorEncoding::kFloat32, VectorEncoding::kFloat16,
-        VectorEncoding::kInt8Sq, VectorEncoding::kBinaryRabitq}) {
+        VectorEncoding::kInt8Sq, VectorEncoding::kInt10,
+        VectorEncoding::kBinaryRabitq}) {
     auto store = CompactVectorStore::Encode(enc, kDim, rows.data(), 4);
     ASSERT_TRUE(store.ok()) << store.status().message();
     for (Metric metric : {Metric::kL2, Metric::kDot, Metric::kCosine}) {
@@ -205,6 +206,42 @@ TEST(PackedQuery, Int8SlackCoversQuantizationError) {
         }
       }
     });
+  }
+}
+
+TEST(PackedQuery, Int10SlackCoversWhatTheScanLeavesOut) {
+  std::mt19937 rng(7);
+  for (const uint32_t dim : {1u, 3u, 13u, 64u, 130u, 768u}) {
+    constexpr size_t kRows = 50;
+    std::vector<float> rows(kRows * dim);
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const float size = std::pow(10.0f, static_cast<float>(i / dim % 5) - 2);
+      rows[i] = size * std::normal_distribution<float>()(rng);
+    }
+    std::fill(rows.begin(), rows.begin() + dim, 0.0f);
+    auto store = CompactVectorStore::Encode(VectorEncoding::kInt10, dim,
+                                            rows.data(), kRows);
+    ASSERT_TRUE(store.ok());
+    const auto query = RandomFloat(dim, rng);
+    for (Metric metric : {Metric::kL2, Metric::kDot, Metric::kCosine}) {
+      PackedQuery packed(metric, store.value(), query);
+      ASSERT_TRUE(packed.ok());
+      packed.Visit([&](const auto& scorer) {
+        if constexpr (std::is_same_v<std::decay_t<decltype(scorer)>,
+                                     packed_internal::Int8Scorer>) {
+          for (uint32_t slot = 0; slot < kRows; ++slot) {
+            float slack = 0.0f;
+            const float fast = scorer.WithSlack(slot, &slack);
+            const float precise = packed.Precise(slot);
+            // Written so that NaN fails.
+            EXPECT_TRUE(std::fabs(fast - precise) <=
+                        slack + 1e-5f * std::fabs(precise))
+                << dim << ' ' << static_cast<int>(metric) << ' ' << slot << ' '
+                << fast << ' ' << precise << ' ' << slack;
+          }
+        }
+      });
+    }
   }
 }
 

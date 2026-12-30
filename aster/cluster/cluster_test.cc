@@ -238,6 +238,25 @@ TEST(ClusterConfigTest, RefusesOptionsThatCannotWork) {
   EXPECT_TRUE(with([](auto& o) { o.request_timeout_ms = 61'000; }));
 }
 
+TEST(ClusterWireTest, SearchesCarryFastTagsOnlyWhenSet) {
+  SearchRequest request;
+  request.vector = {1, 2};
+  request.tags = {"x"};
+  Writer plain;
+  Encode(request, &plain);
+  request.fast_tags = true;
+  Writer fast;
+  Encode(request, &fast);
+  EXPECT_LT(plain.size(), fast.size());
+  Reader first(plain.str()), second(fast.str());
+  EXPECT_FALSE(DecodeSearch(&first).fast_tags);
+  const SearchRequest got = DecodeSearch(&second);
+  EXPECT_TRUE(got.fast_tags);
+  EXPECT_EQ(got.tags, request.tags);
+  EXPECT_TRUE(first.Done());
+  EXPECT_TRUE(second.Done());
+}
+
 TEST(ClusterWireTest, RecordsSurviveAndGarbageIsRefused) {
   Record record;
   record.name = "c";

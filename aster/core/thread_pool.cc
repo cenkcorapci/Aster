@@ -1,5 +1,7 @@
 #include "aster/core/thread_pool.h"
 
+#include "aster/core/resources.h"
+
 #include <algorithm>
 
 #if !defined(ASTER_BAREMETAL)
@@ -140,7 +142,7 @@ unsigned ThreadPool::helpers() const {
 }
 
 unsigned ThreadPool::HardwareThreads() {
-  return std::max(1u, std::thread::hardware_concurrency());
+  return UsableCpus();
 }
 
 namespace {

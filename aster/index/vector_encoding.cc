@@ -47,11 +47,6 @@ float ReadF32LE(const uint8_t* p) {
   return v;
 }
 
-uint16_t ReadU16LE(const uint8_t* p) {
-  return static_cast<uint16_t>(p[0]) |
-         static_cast<uint16_t>(static_cast<uint16_t>(p[1]) << 8);
-}
-
 // Deterministic ±1 from (seed, index) — cheap JL-style preconditioner for
 // binary RaBitQ (docs/vector-encoding.md).
 inline float RabitqSign(uint32_t index) {
@@ -98,6 +93,30 @@ Status EncodeOne(VectorEncoding enc, VectorView src, uint8_t* out) {
           q = std::clamp(q, -127, 127);
         }
         out[4 + i] = static_cast<uint8_t>(static_cast<int8_t>(q));
+      }
+      return Status::Ok();
+    }
+    case VectorEncoding::kInt10: {
+      // A step is a quarter of the int8 one, so value = scale / 4 * n with
+      // n = 4 * code + extra, and extra in [-2, 1].
+      float max_abs = 0.0f;
+      for (uint32_t i = 0; i < dim; ++i) {
+        max_abs = std::max(max_abs, std::fabs(src[i]));
+      }
+      const float scale = max_abs > 0.0f ? max_abs / 127.0f : 0.0f;
+      const float step = scale / 4.0f;
+      WriteF32LE(out, scale);
+      uint8_t* const extras = out + 4 + dim;
+      std::memset(extras, 0, (dim + 3) / 4);
+      for (uint32_t i = 0; i < dim; ++i) {
+        int32_t n = 0;
+        if (step > 0.0f) {
+          n = std::clamp(static_cast<int32_t>(std::lround(src[i] / step)), -508,
+                         508);
+        }
+        const int32_t code = (n + 2 + 512) / 4 - 128;  // rounds down
+        out[4 + i] = static_cast<uint8_t>(static_cast<int8_t>(code));
+        extras[i / 4] |= static_cast<uint8_t>((n - 4 * code + 2) << (i % 4 * 2));
       }
       return Status::Ok();
     }
@@ -154,6 +173,10 @@ Status DecodeOne(VectorEncoding enc, uint32_t dim, const uint8_t* packed,
       }
       return Status::Ok();
     }
+    case VectorEncoding::kInt10:
+      Int10Decode(ReadF32LE(packed), reinterpret_cast<const int8_t*>(packed + 4),
+                  packed + 4 + dim, dim, out);
+      return Status::Ok();
     case VectorEncoding::kBinaryRabitq: {
       const float scale = ReadF32LE(packed);
       for (uint32_t i = 0; i < dim; ++i) {
@@ -183,6 +206,8 @@ const char* VectorEncodingName(VectorEncoding enc) {
       return "float16";
     case VectorEncoding::kInt8Sq:
       return "int8_sq";
+    case VectorEncoding::kInt10:
+      return "int10";
     case VectorEncoding::kBinaryRabitq:
       return "binary_rabitq";
     case VectorEncoding::kBits:
@@ -192,7 +217,7 @@ const char* VectorEncodingName(VectorEncoding enc) {
 }
 
 bool IsKnownVectorEncoding(uint8_t raw) {
-  return raw <= static_cast<uint8_t>(VectorEncoding::kBits);
+  return raw <= static_cast<uint8_t>(VectorEncoding::kInt10);
 }
 
 uint64_t BytesPerVector(VectorEncoding enc, uint32_t dim) {
@@ -203,6 +228,9 @@ uint64_t BytesPerVector(VectorEncoding enc, uint32_t dim) {
       return static_cast<uint64_t>(dim) * 2u;
     case VectorEncoding::kInt8Sq:
       return static_cast<uint64_t>(dim) + 4u;
+    case VectorEncoding::kInt10:
+      return static_cast<uint64_t>(dim) + (static_cast<uint64_t>(dim) + 3u) / 4u +
+             4u;
     case VectorEncoding::kBinaryRabitq:
       return static_cast<uint64_t>((dim + 7u) / 8u) + 4u;
     case VectorEncoding::kBits:
@@ -553,6 +581,7 @@ float ScorePacked(Metric metric, VectorEncoding enc, uint32_t dim,
       return Score(metric, query, scratch);
     }
     case VectorEncoding::kFloat16:
+    case VectorEncoding::kInt10:
     case VectorEncoding::kBits:
       break;
   }

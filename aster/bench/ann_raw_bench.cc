@@ -74,6 +74,7 @@ aster::Metric ParseMetric(const char* s) {
 
 aster::VectorEncoding ParseEnc(const char* s) {
   if (std::strcmp(s, "float16") == 0) return aster::VectorEncoding::kFloat16;
+  if (std::strcmp(s, "int10") == 0) return aster::VectorEncoding::kInt10;
   if (std::strcmp(s, "int8_sq") == 0) return aster::VectorEncoding::kInt8Sq;
   if (std::strcmp(s, "binary_rabitq") == 0) {
     return aster::VectorEncoding::kBinaryRabitq;
@@ -93,6 +94,7 @@ int main(int argc, char** argv) {
   uint32_t m = 16, ef_construction = 200;
   bool exact = false;
   bool single_upsert = false;
+  double tagged = 0;  // percent of the rows
   size_t self = 0;  // rows to search by their own vector
 
   for (int i = 1; i < argc; ++i) {
@@ -144,6 +146,8 @@ int main(int argc, char** argv) {
       self = static_cast<size_t>(std::strtoull(need("--self"), nullptr, 10));
     } else if (std::strcmp(argv[i], "--exact") == 0) {
       exact = true;
+    } else if (std::strcmp(argv[i], "--tagged") == 0) {
+      tagged = std::strtod(need("--tagged"), nullptr);
     } else if (std::strcmp(argv[i], "--single-upsert") == 0) {
       single_upsert = true;
     } else {
@@ -193,6 +197,9 @@ int main(int argc, char** argv) {
       row.vector.assign(train.begin() + static_cast<std::ptrdiff_t>(j * dim),
                         train.begin() + static_cast<std::ptrdiff_t>((j + 1) * dim));
       row.timestamp = static_cast<aster::Timestamp>(j + 1);
+      if (static_cast<double>(j * 2654435761u % 1000000) < tagged * 1e4) {
+        row.tags.insert("t");
+      }
       rows.push_back(std::move(row));
     }
     if (single_upsert) {
@@ -229,6 +236,47 @@ int main(int argc, char** argv) {
     req.ef_search = ef;
     return db.Search(req);
   };
+  if (tagged > 0) {
+    // Exact and fast search among the rows with the tag.
+    std::vector<std::vector<aster::SearchHit>> exact_hits(nq);
+    for (const uint32_t ef : efs) {
+      double seconds[2] = {0, 0};
+      double kth_ok = 0;
+      size_t returned = 0;
+      for (int fast = 0; fast < 2; ++fast) {
+        for (size_t qi = 0; qi < nq; ++qi) {
+          aster::SearchRequest req;
+          req.vector.assign(
+              queries.begin() + static_cast<std::ptrdiff_t>(qi * dim),
+              queries.begin() + static_cast<std::ptrdiff_t>((qi + 1) * dim));
+          req.top_k = top_k;
+          req.ef_search = ef;
+          req.tags = {"t"};
+          req.fast_tags = fast != 0;
+          const auto a = Clock::now();
+          auto hits = db.Search(req);
+          seconds[fast] +=
+              std::chrono::duration<double>(Clock::now() - a).count();
+          if (fast == 0) {
+            exact_hits[qi] = std::move(hits);
+            continue;
+          }
+          returned += hits.size();
+          for (const auto& h : hits) {
+            for (const auto& e : exact_hits[qi]) kth_ok += e.id == h.id;
+          }
+        }
+      }
+      std::printf(
+          "tagged=%.2f%% ef=%u exact_ms=%.4f fast_ms=%.4f recall=%.4f "
+          "returned=%.4f\n",
+          tagged, ef, seconds[0] * 1e3 / static_cast<double>(nq),
+          seconds[1] * 1e3 / static_cast<double>(nq),
+          kth_ok / static_cast<double>(nq * top_k),
+          static_cast<double>(returned) / static_cast<double>(nq * top_k));
+    }
+    return 0;
+  }
   uint64_t errors = 0;
   for (const uint32_t ef : efs) {
     for (size_t qi = 0; qi < std::min<size_t>(nq, 200); ++qi) {

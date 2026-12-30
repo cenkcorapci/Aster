@@ -21,6 +21,7 @@ enum class VectorEncoding : uint8_t {
   kInt8Sq = 2,        // per-vector scalar int8 + f32 scale
   kBinaryRabitq = 3,  // 1-bit RaBitQ-style codes + f32 scale
   kBits = 4,          // vectors of 0 and 1, one bit each; set when above 0
+  kInt10 = 5,         // as kInt8Sq, then 2 more bits per dimension
 };
 
 const char* VectorEncodingName(VectorEncoding enc);

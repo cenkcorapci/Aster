@@ -164,6 +164,43 @@ const TagBitmap* TagIndex::Find(std::string_view tag) const {
   return &it->second;
 }
 
+TagIndex::Filter::Filter(const TagIndex& index,
+                         const std::set<std::string>& wanted)
+    : index_(index) {
+  const std::vector<uint32_t>* rarest = nullptr;
+  for (const std::string& tag : wanted) {
+    const TagBitmap* rows = index.Find(tag);
+    if (rows == nullptr) return;  // an estimate of 0
+    const auto at = std::partition_point(
+        index.tags_.begin(), index.tags_.end(),
+        [&](const Tag& t) { return t.first < tag; });
+    tags_.push_back(static_cast<uint32_t>(at - index.tags_.begin()));
+    if (rarest == nullptr || rows->Cardinality() < rarest->size()) {
+      rarest = &rows->ordinals();
+    }
+  }
+  if (rarest == nullptr) {
+    estimate_ = index.row_count_;
+    return;
+  }
+  estimate_ = static_cast<uint32_t>(rarest->size());
+  if (tags_.size() == 1) return;
+  constexpr size_t kSample = 512;
+  const size_t step = std::max<size_t>(1, rarest->size() / kSample);
+  uint64_t seen = 0, match = 0;
+  for (size_t i = 0; i < rarest->size(); i += step, ++seen) {
+    match += Matches((*rarest)[i]);
+  }
+  estimate_ = static_cast<uint32_t>(rarest->size() * match / seen);
+}
+
+bool TagIndex::Filter::Matches(uint32_t row) const {
+  const auto begin = index_.row_tags_.begin();
+  return std::includes(begin + index_.row_begin_[row],
+                       begin + index_.row_begin_[row + 1], tags_.begin(),
+                       tags_.end());
+}
+
 TagBitmap TagIndex::Matching(const std::set<std::string>& wanted) const {
   if (wanted.empty()) {
     TagBitmap all;

@@ -195,12 +195,14 @@ class Segment {
 
   // Same search returning positions in rows(). Rows in `hidden` are neither
   // returned nor counted. `ef_search` is the number of lists to read when the
-  // field has an IVF index.
+  // field has an IVF index. With `fast_tags`, rows with many matches are
+  // searched through the HNSW graph, which may miss some.
   std::vector<RowHit> SearchRows(VectorView query, uint32_t top_k,
                                  uint32_t ef_search,
                                  const std::set<std::string>& tags = {},
                                  const RowMask* hidden = nullptr,
-                                 size_t field = 0) const;
+                                 size_t field = 0,
+                                 bool fast_tags = false) const;
 
  private:
   struct Field {

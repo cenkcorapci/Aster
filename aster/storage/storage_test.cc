@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <random>
 #include <set>
 #include <string>
 #include <vector>
@@ -471,7 +473,8 @@ TEST_P(SstableEncodingTest, WriteReadPreservesNeighbors) {
 INSTANTIATE_TEST_SUITE_P(
     AllEncodings, SstableEncodingTest,
     ::testing::Values(VectorEncoding::kFloat32, VectorEncoding::kFloat16,
-                      VectorEncoding::kInt8Sq, VectorEncoding::kBinaryRabitq));
+                      VectorEncoding::kInt8Sq, VectorEncoding::kInt10,
+                      VectorEncoding::kBinaryRabitq));
 
 TEST(Segment, PackedInt8SavesMemoryAndSearches) {
   constexpr uint32_t kDim = 512;
@@ -931,6 +934,79 @@ TEST(Compaction, InsertIntoLargestWhenGhostFractionLow) {
   EXPECT_FALSE(hits.empty());
 }
 #endif
+
+#if ASTER_ENABLE_HNSW
+TEST(Segment, FastTagsUseTheGraphAndMissLittle) {
+  constexpr uint32_t kDim = 8, kRows = 6000, kTop = 5, kEf = 16;
+  std::mt19937 rng(3);
+  std::normal_distribution<float> normal;
+  std::vector<Row> rows;
+  for (uint32_t i = 0; i < kRows; ++i) {
+    std::vector<float> v(kDim);
+    for (float& x : v) x = normal(rng);
+    std::set<std::string> tags = {i % 2 == 0 ? "even" : "odd"};
+    if (i % 10 != 0) tags.insert("most");
+    if (i % 500 == 0) tags.insert("rare");
+    // Many rows, none of them near a query on the other side.
+    if (v[0] > 0) tags.insert("right");
+    char id[16];
+    std::snprintf(id, sizeof(id), "%05u", i);
+    rows.push_back(MakeRow(id, std::move(v), 1 + i, false, std::move(tags)));
+  }
+  for (const auto encoding :
+       {VectorEncoding::kFloat32, VectorEncoding::kInt10}) {
+    auto made = Segment::Build(
+        4, Metric::kL2, std::make_shared<std::vector<Row>>(rows), encoding);
+    ASSERT_TRUE(made.ok());
+    const auto segment = made.value();
+    ASSERT_TRUE(segment->TryBeginIndexBuild());
+    segment->CompleteIndexBuild(RebuildHnswFromLiveRows(
+        Metric::kL2, HnswParams{}, segment->MaterializedRows(), 1));
+    RowMask hidden(kRows);
+    for (uint32_t i = 0; i < kRows; i += 7) (void)hidden.Insert(i);
+
+    size_t found = 0, asked = 0, differs = 0;
+    for (int q = 0; q < 100; ++q) {
+      std::vector<float> query(kDim);
+      for (float& x : query) x = normal(rng);
+      for (const std::set<std::string>& tags :
+           std::vector<std::set<std::string>>{{"even"},
+                                              {"most"},
+                                              {"even", "most"},
+                                              {"rare"},
+                                              {"right"},
+                                              {"even", "none"}}) {
+        const auto exact =
+            segment->SearchRows(query, kTop, kEf, tags, &hidden);
+        const auto fast = segment->SearchRows(query, kTop, kEf, tags, &hidden,
+                                              0, /*fast_tags=*/true);
+        ASSERT_EQ(fast.size(), exact.size());
+        std::set<uint32_t> truth;
+        for (const RowHit& hit : exact) truth.insert(hit.ordinal);
+        for (size_t i = 0; i < fast.size(); ++i) {
+          const uint32_t row = fast[i].ordinal;
+          EXPECT_FALSE(hidden.Contains(row));
+          const TagIndex::Filter filter(segment->tag_index(), tags);
+          EXPECT_TRUE(filter.Matches(row));
+          if (i > 0) {
+            EXPECT_GE(fast[i - 1].score, fast[i].score);
+          }
+          found += truth.count(row);
+          ++asked;
+          differs += truth.count(row) == 0;
+        }
+        if (tags.contains("rare")) {
+          for (size_t i = 0; i < fast.size(); ++i) {
+            EXPECT_EQ(fast[i].ordinal, exact[i].ordinal);
+          }
+        }
+      }
+    }
+    EXPECT_GE(static_cast<double>(found), 0.95 * static_cast<double>(asked));
+    EXPECT_GT(differs, 0u) << "the graph was not used";
+  }
+}
+#endif  // ASTER_ENABLE_HNSW
 
 TEST(Segment, TaggedSearchFiltersNonMatches) {
   std::vector<Row> rows = {

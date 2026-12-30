@@ -74,6 +74,21 @@ class TagIndex {
     return Matching(wanted).Cardinality();
   }
 
+  // Tells for single rows whether they have all of some tags, without listing
+  // the rows that do. The index must outlive it.
+  class Filter {
+   public:
+    Filter(const TagIndex& index, const std::set<std::string>& wanted);
+    bool Matches(uint32_t row) const;
+    // Matching rows: exact for one tag, from a sample for several.
+    uint32_t estimate() const { return estimate_; }
+
+   private:
+    const TagIndex& index_;
+    std::vector<uint32_t> tags_;  // positions, sorted
+    uint32_t estimate_ = 0;
+  };
+
   // σ = |matching| / row_count. Returns 1.0 when no filter or empty segment.
   double Selectivity(const std::set<std::string>& wanted) const;
 

@@ -131,7 +131,7 @@ void Encode(const SearchRequest& request, Writer* out) {
   out->F32(request.min_score.value_or(0.0f));
   // Since 1.9. Left out if there is nothing to say, for nodes before that.
   if (request.match.empty() && request.columns.empty() &&
-      request.query_id.empty()) {
+      request.query_id.empty() && !request.fast_tags) {
     return;
   }
   out->F32(request.weight);
@@ -149,6 +149,8 @@ void Encode(const SearchRequest& request, Writer* out) {
   out->U64(request.max_column_bytes);
   out->Bytes(request.query_id);
   out->Bytes(request.client);
+  // Since 1.10, which older nodes reject.
+  if (request.fast_tags) out->Bool(true);
 }
 
 SearchRequest DecodeSearch(Reader* in) {
@@ -187,6 +189,7 @@ SearchRequest DecodeSearch(Reader* in) {
   request.max_column_bytes = in->U64();
   request.query_id = in->String();
   request.client = in->String();
+  if (in->More()) request.fast_tags = in->Bool();
   return request;
 }
 

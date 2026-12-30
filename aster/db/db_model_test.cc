@@ -231,6 +231,8 @@ INSTANTIATE_TEST_SUITE_P(
                true},
         Config{"DurableDot", true, Metric::kDot, VectorEncoding::kFloat32,
                false},
+        Config{"DurableInt10L2", true, Metric::kL2, VectorEncoding::kInt10,
+               true},
         Config{"DurableInt8Cosine", true, Metric::kCosine,
                VectorEncoding::kInt8Sq, true}),
     [](const auto& info) { return info.param.name; });

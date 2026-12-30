@@ -47,6 +47,20 @@ float packed_internal::DecodeScorer::operator()(uint32_t slot) const {
   return Score(metric, VectorView(query, scratch.size()), scratch);
 }
 
+float packed_internal::Int10Scorer::operator()(uint32_t slot) const {
+  thread_local std::vector<float> row;
+  row.resize(dim);
+  const uint8_t* p = base + slot * stride;
+  Int10Decode(LoadF32(p), reinterpret_cast<const int8_t*>(p + 4), p + 4 + dim,
+              dim, row.data());
+  if (metric == Metric::kL2) return -KernelFor(metric)(query, row.data(), dim);
+  static const FloatKernel dot = DotKernel();
+  const float product = dot(query, row.data(), dim);
+  if (metric != Metric::kCosine) return product;
+  const float norm2 = dot(row.data(), row.data(), dim);
+  return norm2 > 0.0f ? product * inverse_query_norm / std::sqrt(norm2) : 0.0f;
+}
+
 PackedQuery::PackedQuery(Metric metric, const CompactVectorStore& store,
                          VectorView query)
     : metric_(metric), store_(&store), original_(query), query_(query) {
@@ -73,6 +87,10 @@ PackedQuery::PackedQuery(Metric metric, const CompactVectorStore& store,
         inverse_ = store.InverseNorms().data();
       }
       break;
+    case VectorEncoding::kInt10:
+      // Half an int8 step in every dimension.
+      beyond_codes_ = 0.5f * std::sqrt(static_cast<float>(dim)) * 1.001f;
+      [[fallthrough]];
     case VectorEncoding::kInt8Sq: {
       std::vector<uint8_t> packed(BytesPerVector(VectorEncoding::kInt8Sq, dim));
       (void)EncodeVector(VectorEncoding::kInt8Sq, query, packed);
@@ -120,6 +138,9 @@ PackedQuery::PackedQuery(Metric metric, const CompactVectorStore& store,
 float PackedQuery::Precise(uint32_t slot) const {
   if (store_->encoding() == VectorEncoding::kInt8Sq && !decode_) {
     return FloatScorerForInt8()(slot);
+  }
+  if (store_->encoding() == VectorEncoding::kInt10 && !decode_) {
+    return ScorerForInt10()(slot);
   }
   return Visit([slot](const auto& scorer) { return scorer(slot); });
 }
@@ -203,7 +224,8 @@ PackedPairs::PackedPairs(Metric metric, const CompactVectorStore& store)
     decode_ = true;
     return;
   }
-  bytes_ = store.code_bytes() - 4;
+  // Of int10 codes, the first 8 bits: enough to link neighbors.
+  bytes_ = enc == VectorEncoding::kInt10 ? dim_ : store.code_bytes() - 4;
   binary_ = enc == VectorEncoding::kBinaryRabitq;
   weight_.resize(count);
   if (metric == Metric::kL2) norm2_.resize(count);

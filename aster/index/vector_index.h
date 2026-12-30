@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -37,6 +39,17 @@ class VectorIndex {
   virtual std::vector<RowHit> SearchRows(
       VectorView query, uint32_t top_k, uint32_t ef_search,
       const RowMask* hidden = nullptr) const = 0;
+
+  // Best top_k of the rows that `admit` accepts, found by exploring the
+  // `beam` closest rows of any kind. Nothing when fewer than `enough` of those
+  // are accepted, as then others may be missing, and for indexes that cannot
+  // do this.
+  virtual std::optional<std::vector<RowHit>> SearchAdmitted(
+      VectorView /*query*/, uint32_t /*top_k*/, uint32_t /*beam*/,
+      uint32_t /*enough*/,
+      const std::function<bool(uint32_t row)>& /*admit*/) const {
+    return std::nullopt;
+  }
 
 #if ASTER_ENABLE_HNSW
   // The graph behind an HNSW index; null for other kinds.

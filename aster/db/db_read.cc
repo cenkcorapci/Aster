@@ -825,7 +825,8 @@ std::vector<SearchHit> Db::Impl::SearchTarget(
                  ? s.memtable->Search(query, want, request.tags, s.snapshot,
                                       target.field)
                  : s.segment->SearchRows(query, want, effort, request.tags,
-                                         s.hidden.get(), target.field);
+                                         s.hidden.get(), target.field,
+                                         request.fast_tags);
   };
 
   // Extra hits stand in for ones replaced in a memtable, and keep the HNSW

@@ -187,6 +187,10 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values(
         Kind{Metric::kCosine, VectorEncoding::kFloat32, IndexKind::kIvf},
         Kind{Metric::kL2, VectorEncoding::kInt8Sq, IndexKind::kIvf},
+        Kind{Metric::kCosine, VectorEncoding::kInt10, IndexKind::kIvf},
+        Kind{Metric::kL2, VectorEncoding::kInt10, IndexKind::kHnsw},
+        Kind{Metric::kL1, VectorEncoding::kInt10, IndexKind::kHnsw},
+        Kind{Metric::kDot, VectorEncoding::kInt10, IndexKind::kFlat},
         Kind{Metric::kDot, VectorEncoding::kFloat16, IndexKind::kIvf},
         Kind{Metric::kL1, VectorEncoding::kFloat32, IndexKind::kIvf},
         Kind{Metric::kHamming, VectorEncoding::kFloat32, IndexKind::kIvf},

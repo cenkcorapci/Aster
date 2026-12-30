@@ -345,10 +345,33 @@ std::vector<RowHit> Segment::SearchRows(VectorView query, uint32_t top_k,
                                         uint32_t ef_search,
                                         const std::set<std::string>& tags,
                                         const RowMask* hidden,
-                                        size_t field) const {
+                                        size_t field, bool fast_tags) const {
   if (field >= fields_.size()) return {};  // nothing but tombstones
   const Field& searched = fields_[field];
   if (!tags.empty()) {
+    const VectorIndex* index = fast_tags ? hnsw_index(field) : nullptr;
+    if (index != nullptr && index->graph() != nullptr) {
+      // Of the closest rows only a share has the tags, so look at that many
+      // more. Worth it as long as this costs less than a scan of the matches.
+      const uint64_t rows = rows_->size();
+      const uint64_t wanted = std::max(top_k, ef_search);
+      const TagIndex::Filter filter(tag_index(), tags);
+      const uint64_t matches = filter.estimate();
+      if (matches > 0) {
+        const uint64_t beam = (wanted * rows + matches - 1) / matches;
+        if (beam * kScanPerCandidate < matches) {
+          // Matches that are rare among the rows close to the query are likely
+          // to be missed: that is left to the scan.
+          auto hits = index->SearchAdmitted(
+              query, top_k, static_cast<uint32_t>(beam),
+              static_cast<uint32_t>(wanted / 2), [&](uint32_t row) {
+                return filter.Matches(row) &&
+                       (hidden == nullptr || !hidden->Contains(row));
+              });
+          if (hits.has_value()) return *std::move(hits);
+        }
+      }
+    }
     // Tag predicate: score only bitmap-matching ordinals so non-matches never
     // consume fetch_k slots (docs/indexing.md §7).
     return ExactSearchOrdinals(searched.metric, *rows_, searched.vectors.get(),

@@ -34,6 +34,35 @@ TEST(TagBitmap, AddContainsAnd) {
   EXPECT_TRUE(both.Contains(3));
 }
 
+TEST(TagIndex, FilterAgreesWithMatching) {
+  std::vector<Row> rows;
+  for (int i = 0; i < 3000; ++i) {
+    std::vector<std::string> tags;
+    if (i % 2 == 0) tags.push_back("a");
+    if (i % 3 == 0) tags.push_back("b");
+    if (i % 700 == 0) tags.push_back("c");
+    rows.push_back(MakeRow(std::to_string(i), {}));
+    rows.back().tags.insert(tags.begin(), tags.end());
+  }
+  const TagIndex index = TagIndex::Build(rows);
+  for (const std::set<std::string>& wanted :
+       std::vector<std::set<std::string>>{
+           {"a"}, {"b"}, {"a", "b"}, {"a", "c"}, {"a", "b", "c"}, {"x"},
+           {"a", "x"}}) {
+    const TagIndex::Filter filter(index, wanted);
+    const TagBitmap matching = index.Matching(wanted);
+    if (index.Find(*wanted.rbegin()) == nullptr) {
+      EXPECT_EQ(filter.estimate(), 0u);
+      continue;
+    }
+    for (uint32_t row = 0; row < rows.size(); ++row) {
+      ASSERT_EQ(filter.Matches(row), matching.Contains(row)) << row;
+    }
+    EXPECT_NEAR(filter.estimate(), matching.Cardinality(),
+                2 + 0.2 * matching.Cardinality());
+  }
+}
+
 TEST(TagBitmap, DenseSerializeRoundTrip) {
   TagBitmap bm;
   bm.Add(0);
