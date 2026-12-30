@@ -326,8 +326,11 @@ class ClusterCatalog : public CollectionStore {
                                         uint64_t topology_seq) const;
   // The two votes of a round of agreement, and what this node knows. The
   // formats are at the definitions.
-  Reply Prepare(std::string_view payload) const;
-  Reply Accept(std::string_view payload) const;
+  Reply Prepare(std::string_view payload, const std::string& from) const;
+  Reply Accept(std::string_view payload, const std::string& from) const;
+  // Collection votes are for members. The ballot must name the sender.
+  Status AllowVote(const std::string& name, const std::string& ballot_node,
+                   const std::string& from) const;
   Reply Records(std::string_view payload) const;
   // The same on two nodes that know the same records. Needs mu_.
   uint64_t RecordsDigestLocked() const;

@@ -404,7 +404,23 @@ std::optional<Reply> ClusterCatalog::RefuseVoteLocked(
 //    [accepted round][accepted node][bool value][record]
 // or, if this node may not vote in that epoch (R3), [false][0][u8 Vote], or
 // its topology as a stale reply.
-Reply ClusterCatalog::Prepare(std::string_view payload) const {
+Status ClusterCatalog::AllowVote(const std::string& name,
+                                 const std::string& ballot_node,
+                                 const std::string& from) const {
+  if (from.empty() || ballot_node != from) {
+    return Status::InvalidArgument("malformed request");
+  }
+  if (name == kTopologyName) return Status::Ok();
+  const RecordPtr topology = Topology();
+  if (from != self_ && FindMember(*topology, from) == nullptr) {
+    return Status::Unavailable("node " + from +
+                               " is not a member of the cluster");
+  }
+  return Status::Ok();
+}
+
+Reply ClusterCatalog::Prepare(std::string_view payload,
+                              const std::string& from) const {
   Reader in(payload);
   const std::string name = in.String();
   Ballot ballot;
@@ -415,6 +431,9 @@ Reply ClusterCatalog::Prepare(std::string_view payload) const {
   if (!in.Done() ||
       (name != kTopologyName && !Catalog::ValidateName(name).ok())) {
     return {Status::InvalidArgument("malformed request"), false, {}};
+  }
+  if (auto st = AllowVote(name, ballot.node, from); !st.ok()) {
+    return {st, false, {}};
   }
   const EntryPtr entry = GetEntry(name);
   Writer out;
@@ -443,7 +462,8 @@ Reply ClusterCatalog::Prepare(std::string_view payload) const {
 
 // [round][node][epoch of the proposer][topology seq][record]
 // -> [bool accepted][promised round], or a refusal as for Prepare
-Reply ClusterCatalog::Accept(std::string_view payload) const {
+Reply ClusterCatalog::Accept(std::string_view payload,
+                             const std::string& from) const {
   Reader in(payload);
   Ballot ballot;
   ballot.round = in.U64();
@@ -454,12 +474,28 @@ Reply ClusterCatalog::Accept(std::string_view payload) const {
   if (!record.ok() || !in.Done()) {
     return {Status::InvalidArgument("malformed request"), false, {}};
   }
+  if (auto st = AllowVote(record.value().name, ballot.node, from); !st.ok()) {
+    return {st, false, {}};
+  }
   const EntryPtr entry = GetEntry(record.value().name);
   Writer out;
   {
     std::lock_guard lock(mu_);
     if (!joined_) return {Joining(), false, {}};
     if (auto refused = RefuseVoteLocked(epoch, topology_seq)) return *refused;
+    if (record.value().is_topology()) {
+      const Record& known = *topology_->known;
+      const Record& next = record.value();
+      const bool same =
+          next.seq == known.seq && next.topology == known.topology &&
+          next.previous_voters == known.previous_voters &&
+          next.settled == known.settled && next.stage == known.stage;
+      const bool step = known.seq > 0 && next.seq == known.seq + 1 &&
+                        CheckTopologyChange(known, next).ok();
+      if (VotersOf(next).empty() || (!same && !step)) {
+        return {Status::InvalidArgument("malformed request"), false, {}};
+      }
+    }
     if (ballot < entry->promised) {
       out.Bool(false);
       out.U64(entry->promised.round);

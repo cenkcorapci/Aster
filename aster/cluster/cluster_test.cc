@@ -1433,6 +1433,68 @@ TEST_F(ClusterTest, StrangersCannotPushRecords) {
   EXPECT_EQ(SeenBy(At(0)).size(), 3u);
 }
 
+TEST_F(ClusterTest, VotesBindTheSenderAndRefuseIllegalTopology) {
+  StartAll(3);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
+  const NodeAddress node = ParseAddress(addresses_[0]).value();
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  const uint64_t epoch = At(0).Cluster()->epoch;
+  const uint64_t seq = [&] {
+    Writer payload;
+    payload.U64(0);
+    payload.Bool(false);
+    Peer peer({"n2", "n1", node.host, node.port, "secret"});
+    const Reply records = peer.Call(2, payload.str(), deadline, true);
+    Reader in(records.body);
+    (void)in.Bool();
+    (void)in.U64();
+    const uint32_t n = in.U32();
+    for (uint32_t i = 0; i < n; ++i) {
+      auto known = DecodeRecord(&in);
+      for (int vote = 0; vote < 2; ++vote) {
+        (void)in.U64();
+        (void)in.String();
+      }
+      if (in.Bool()) (void)DecodeRecord(&in);
+      if (known.ok() && known.value().is_topology()) return known.value().seq;
+    }
+    return uint64_t{0};
+  }();
+  ASSERT_GT(seq, 0u);
+
+  auto prepare = [&](const std::string& name, const std::string& ballot) {
+    Writer out;
+    out.Bytes(name);
+    out.U64(1);
+    out.Bytes(ballot);
+    out.U64(epoch);
+    out.U64(seq);
+    return out.Take();
+  };
+  Peer stranger({"n4", "n1", node.host, node.port, "secret"});
+  EXPECT_EQ(stranger.Call(3, prepare("c", "n4"), deadline, true).status.code(),
+            StatusCode::kUnavailable);
+  Peer member({"n2", "n1", node.host, node.port, "secret"});
+  EXPECT_EQ(member.Call(3, prepare("c", "n1"), deadline, true).status.code(),
+            StatusCode::kInvalidArgument);
+  EXPECT_TRUE(member.Call(3, prepare("c", "n2"), deadline, true).status.ok());
+
+  Record illegal = FirstTopology({"n1", "dc1", "rack1"}, 1);
+  illegal.seq = seq + 1;
+  illegal.stage = epoch;
+  illegal.settled = true;
+  illegal.topology = {{"n1", "dc1", "rack1", MemberState::kNormal, true}};
+  Writer accept;
+  accept.U64(2);
+  accept.Bytes("n2");
+  accept.U64(epoch);
+  accept.U64(seq);
+  Encode(illegal, &accept);
+  EXPECT_EQ(member.Call(4, accept.str(), deadline, true).status.code(),
+            StatusCode::kInvalidArgument);
+  EXPECT_EQ(SeenBy(At(0)).size(), 3u);
+}
+
 TEST(ClusterTransport, DownNoAnswerAndOverload) {
   std::mutex mu;
   std::condition_variable cv;

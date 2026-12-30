@@ -84,9 +84,9 @@ Reply ClusterCatalog::Handle(uint8_t op, std::string_view payload,
     case kRecords:
       return Records(payload);
     case kPrepare:
-      return Prepare(payload);
+      return Prepare(payload, from);
     case kAccept:
-      return Accept(payload);
+      return Accept(payload, from);
     case kLearn: {
       Reader in(payload);
       const auto record = DecodeRecord(&in);
