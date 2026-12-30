@@ -155,9 +155,11 @@ In a `CollectionInfo`, a metric, index or encoding is `UNKNOWN` if each named ve
 
 ## Clusters
 
-In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
-newer), replication and consistency (`one`, `quorum`, `all`) are set when a collection is
-created:
+Set the default consistency when creating a collection. In a cluster, virtual nodes split
+a collection into parts with their own replica placement. Aster 1.10.3 supports resizing
+those parts, changing replication or consistency defaults, and checking membership.
+
+[Cluster documentation](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md)
 
 ```kotlin
 val products = aster.createCollection("products", dimension = 384) {
@@ -167,6 +169,28 @@ val products = aster.createCollection("products", dimension = 384) {
 }
 products.withConsistency(Consistency.QUORUM).get("sku-1") // for one request
 val nodes = aster.cluster().nodes() // and their state
+```
+
+To change the number of parts of a running collection, configure the new count. Collection info
+reports the target in `resizingTo()` while the resize is in progress.
+
+```kotlin
+val info = products.configure { virtualNodes = 32 }
+```
+
+A collection can specify a copy count for each data center. Cluster state reports each
+node's data center, rack and membership state. Request consistency also accepts
+`local_one`, `local_quorum` and `each_quorum`.
+
+```kotlin
+products.configure { datacenters = mapOf("west" to 1, "east" to 1) }
+products.withConsistency(Consistency.LOCAL_QUORUM).get("sku-1")
+```
+
+Start draining a node before taking it offline. Poll cluster state until the node leaves.
+
+```kotlin
+aster.removeNode("node-3")
 ```
 
 ## API key and errors

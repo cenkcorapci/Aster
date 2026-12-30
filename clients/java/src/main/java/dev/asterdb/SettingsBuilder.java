@@ -35,6 +35,31 @@ public abstract sealed class SettingsBuilder<T extends SettingsBuilder<T>>
     return set("ivf_probes", lists);
   }
 
+  /** Parts of a collection. Changing this on a running collection starts a resize. */
+  public T virtualNodes(int parts) {
+    return set("virtual_nodes", parts);
+  }
+
+  /** How many nodes of a cluster have a copy. */
+  public T replicationFactor(int copies) {
+    return set("replication_factor", copies);
+  }
+
+  /** Copy counts by data center. An empty map clears the policy. */
+  public T datacenters(Map<String, Integer> copies) {
+    return set("datacenters", Map.copyOf(copies));
+  }
+
+  /** How many copies in a cluster a write waits for. Default {@link Consistency#QUORUM}. */
+  public T writeConsistency(Consistency level) {
+    return set("write_consistency", level);
+  }
+
+  /** How many copies in a cluster a read or search asks. Default {@link Consistency#QUORUM}. */
+  public T readConsistency(Consistency level) {
+    return set("read_consistency", level);
+  }
+
   /** Most documents the collection may hold. */
   public T maxVectors(long count) {
     return set("max_vectors", count);

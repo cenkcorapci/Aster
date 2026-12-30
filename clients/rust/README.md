@@ -161,8 +161,11 @@ Changing a collection needs server 1.6.0 or newer; indexes, encodings, several v
 
 ## Clusters
 
-In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
-newer), replication and consistency (`one`, `quorum`, `all`) are set when a collection is created:
+Set the default consistency when creating a collection. In a cluster, virtual nodes split
+a collection into parts with their own replica placement. Aster 1.10.3 supports resizing
+those parts, changing replication or consistency defaults, and checking membership.
+
+[Cluster documentation](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md)
 
 ```rust
 use aster_client::{Consistency, Settings};
@@ -174,6 +177,29 @@ let settings = Settings::new()
 let products = aster.create_collection("products", 384).settings(settings).send()?;
 products.with_consistency(Consistency::Quorum).get("sku-1").send()?; // for one request
 let nodes = aster.cluster().send()?.nodes; // and their state
+```
+
+To change the number of parts of a running collection, configure the new count. Collection info
+reports the target in `resizing_to` while the resize is in progress.
+
+```rust
+let info = products.configure(Settings::new().virtual_nodes(32)).send()?;
+```
+
+A collection can specify a copy count for each data center. Cluster state reports each
+node's data center, rack and membership state. Request consistency also accepts
+`local_one`, `local_quorum` and `each_quorum`.
+
+```rust
+let copies = [("west".into(), 1), ("east".into(), 1)].into();
+products.configure(Settings::new().datacenters(&copies)).send()?;
+products.with_consistency(Consistency::LocalQuorum).get("sku-1").send()?;
+```
+
+Start draining a node before taking it offline. Poll cluster state until the node leaves.
+
+```rust
+aster.remove_node("node-3", false).send()?;
 ```
 
 ## API key and errors

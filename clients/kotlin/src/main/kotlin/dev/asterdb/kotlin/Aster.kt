@@ -219,6 +219,11 @@ public class Aster internal constructor(private val client: AsterClient) {
     /** The nodes of the cluster and their state (server 1.8.0 or newer). */
     public suspend fun cluster(): Cluster = client.clusterAsync().await()
 
+    /** Starts removing a node. Force skips draining the node first. */
+    public suspend fun removeNode(id: String, force: Boolean = false) {
+        client.removeNodeAsync(id, force).await()
+    }
+
     /**
      * The searches that are running, the longest first (server 1.9.0 or newer). With [client] only
      * those of clients with that [AsterConfig.name].
@@ -348,7 +353,7 @@ internal constructor(private val collection: dev.asterdb.Collection) {
     /**
      * Changes settings of the running collection and returns the new configuration (server 1.6.0 or
      * newer): `configure { maxVectors = 2_000_000; hnswEfSearch = 128 }`. Everything else, such as
-     * columns and replication, is fixed when a collection is created.
+     * columns and the index type, is fixed when a collection is created.
      */
     public suspend fun configure(change: ChangeableSettings.() -> Unit): CollectionInfo {
         val changes = ChangeableSettings().apply(change)
@@ -411,7 +416,27 @@ public open class ChangeableSettings internal constructor() {
      */
     public var ttl: Duration? = null
 
+    /** Parts of a collection. Changing this on a running collection starts a resize. */
+    public var virtualNodes: Int? = null
+
+    /** How many nodes of a cluster have a copy. */
+    public var replicationFactor: Int? = null
+
+    /** Copy counts by data center. An empty map clears the policy. */
+    public var datacenters: Map<String, Int>? = null
+
+    /** How many copies in a cluster a write waits for. Default [Consistency.QUORUM]. */
+    public var writeConsistency: Consistency? = null
+
+    /** How many copies in a cluster a read or search asks. Default [Consistency.QUORUM]. */
+    public var readConsistency: Consistency? = null
+
     internal fun applyTo(builder: SettingsBuilder<*>) {
+        writeConsistency?.let(builder::writeConsistency)
+        readConsistency?.let(builder::readConsistency)
+        replicationFactor?.let(builder::replicationFactor)
+        datacenters?.let(builder::datacenters)
+        virtualNodes?.let(builder::virtualNodes)
         hnswEfSearch?.let(builder::hnswEfSearch)
         ivfProbes?.let(builder::ivfProbes)
         maxVectors?.let(builder::maxVectors)
@@ -442,30 +467,6 @@ public class CollectionSettings internal constructor() : ChangeableSettings() {
      * vectors. Fixed once the collection exists.
      */
     public var ivfLists: Int? = null
-
-    /**
-     * How many nodes of a cluster have a copy (server 1.8.0 or newer). Default that of the server,
-     * normally 3. Fixed once the collection exists.
-     */
-    public var replicationFactor: Int? = null
-
-    /**
-     * How many copies in a cluster a write waits for. Default [Consistency.QUORUM]. Fixed once the
-     * collection exists; [AsterCollection.withConsistency] is for some requests.
-     */
-    public var writeConsistency: Consistency? = null
-
-    /**
-     * How many copies a read or a search asks. Default [Consistency.QUORUM]. Fixed once the
-     * collection exists; [AsterCollection.withConsistency] is for some requests.
-     */
-    public var readConsistency: Consistency? = null
-
-    /**
-     * Splits the collection into this many parts, 1 to 64, that each find their own nodes in a
-     * cluster (server 1.9.0 or newer). Default 1. Fixed once the collection exists.
-     */
-    public var virtualNodes: Int? = null
 
     private val vectors = mutableListOf<(CollectionBuilder) -> Unit>()
     private val columns = mutableListOf<(CollectionBuilder) -> Unit>()
@@ -502,10 +503,6 @@ public class CollectionSettings internal constructor() : ChangeableSettings() {
         index?.let(builder::index)
         encoding?.let(builder::encoding)
         ivfLists?.let(builder::ivfLists)
-        replicationFactor?.let(builder::replicationFactor)
-        writeConsistency?.let(builder::writeConsistency)
-        readConsistency?.let(builder::readConsistency)
-        virtualNodes?.let(builder::virtualNodes)
         vectors.forEach { it(builder) }
         columns.forEach { it(builder) }
     }

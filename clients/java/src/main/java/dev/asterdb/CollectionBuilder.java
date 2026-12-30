@@ -78,34 +78,30 @@ public final class CollectionBuilder extends SettingsBuilder<CollectionBuilder> 
 
   /**
    * How many nodes of a cluster have a copy (server 1.8.0 or newer). Default that of the server,
-   * normally 3. Fixed once the collection exists.
+   * normally 3.
    */
+  @Override
   public CollectionBuilder replicationFactor(int copies) {
-    return set("replication_factor", copies);
+    return super.replicationFactor(copies);
   }
 
-  /**
-   * How many copies in a cluster a write waits for. Default {@link Consistency#QUORUM}. Fixed once
-   * the collection exists; {@link Collection#withConsistency} is for some requests.
-   */
+  @Override
   public CollectionBuilder writeConsistency(Consistency level) {
-    return set("write_consistency", level);
+    return super.writeConsistency(level);
   }
 
-  /**
-   * How many copies a read or a search asks. Default {@link Consistency#QUORUM}. Fixed once the
-   * collection exists; {@link Collection#withConsistency} is for some requests.
-   */
+  @Override
   public CollectionBuilder readConsistency(Consistency level) {
-    return set("read_consistency", level);
+    return super.readConsistency(level);
   }
 
   /**
    * Splits the collection into this many parts, 1 to 64, that each find their own nodes in a
-   * cluster (server 1.9.0 or newer). Default 1. Fixed once the collection exists.
+   * cluster. Default 1.
    */
+  @Override
   public CollectionBuilder virtualNodes(int parts) {
-    return set("virtual_nodes", parts);
+    return super.virtualNodes(parts);
   }
 
   /** Links per node of the search graph. Default 16. Fixed once the collection exists. */

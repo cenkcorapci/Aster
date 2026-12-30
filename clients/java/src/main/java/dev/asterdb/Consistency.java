@@ -8,6 +8,12 @@ public enum Consistency {
   QUORUM,
   /** Every replica: fails while one of them is down. */
   ALL,
+  /** One replica in the coordinator's data center. */
+  LOCAL_ONE,
+  /** More than half the replicas in the coordinator's data center. */
+  LOCAL_QUORUM,
+  /** A quorum in every data center that has replicas. */
+  EACH_QUORUM,
   /** Only in a {@link CollectionInfo}: the server is not in a cluster. */
   UNKNOWN
 }

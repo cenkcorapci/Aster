@@ -65,9 +65,9 @@ Other ways to run it: [install from source](#install), [embed it in C++](#embed-
 - **One engine, two shapes.** The same C++ core runs as an HTTP service or inside
   your process, on Linux and macOS, x86-64 and arm64.
 
-- **Replicated, if you want.** [Several servers](docs/cluster.md) keep copies of each
-  collection and survive the loss of a node, with replication factor and consistency per
-  collection.
+- **Replication across nodes and data centers.** [Cluster nodes](docs/cluster.md) discover
+  their peers from seed addresses and place each collection's replicas across racks and
+  data centers. Change a collection's virtual-node count online as it grows.
 
 The [status table](#feature-status) says what is missing.
 

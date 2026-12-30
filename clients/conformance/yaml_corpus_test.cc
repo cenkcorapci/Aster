@@ -30,6 +30,7 @@
 #include "aster/rpc/handler.h"
 #include "aster/rpc/server.h"
 #include "aster/server/catalog.h"
+#include "aster/server/partitioned_store.h"
 
 namespace aster {
 namespace rpc {
@@ -65,6 +66,8 @@ DistanceMetric::type ParseMetric(const std::string& s) {
 ConsistencyLevel::type ParseConsistency(const std::string& s) {
   if (s == "ONE") return ConsistencyLevel::ONE;
   if (s == "LOCAL_ONE") return ConsistencyLevel::LOCAL_ONE;
+  if (s == "LOCAL_QUORUM") return ConsistencyLevel::LOCAL_QUORUM;
+  if (s == "EACH_QUORUM") return ConsistencyLevel::EACH_QUORUM;
   if (s == "QUORUM") return ConsistencyLevel::QUORUM;
   if (s == "ALL") return ConsistencyLevel::ALL;
   throw std::runtime_error("unknown consistency: " + s);
@@ -118,7 +121,8 @@ class ServerFixture {
       throw std::runtime_error(std::string("Catalog::Open failed: ") +
                                cat.status().message());
     }
-    catalog_ = std::move(cat.value());
+    catalog_ = std::make_unique<PartitionedStore>(
+        std::move(cat).value(), PartitionedStore::Options{.background = false});
     handler_ = std::make_shared<AsterHandler>(catalog_.get());
 
     ThriftServer::Options sop;
@@ -141,7 +145,7 @@ class ServerFixture {
   uint16_t port() const { return server_->port(); }
 
  private:
-  std::unique_ptr<Catalog> catalog_;
+  std::unique_ptr<PartitionedStore> catalog_;
   std::shared_ptr<AsterHandler> handler_;
   std::unique_ptr<ThriftServer> server_;
   std::thread serve_thread_;
@@ -172,6 +176,31 @@ void RunStep(ThriftClient& client, const YAML::Node& step, int index) {
       vc.__set_metric(ParseMetric(step["metric"].as<std::string>()));
       cfg.__set_vector(vc);
       client->configureCollection(cfg);
+    } else if (op == "updateCollection" || op == "describeCollection") {
+      CollectionDescription description;
+      const std::string name = step["name"].as<std::string>();
+      if (op == "updateCollection") {
+        CollectionUpdate changes;
+        if (step["virtualNodes"]) {
+          changes.__set_virtualNodes(step["virtualNodes"].as<int32_t>());
+        }
+        client->updateCollection(description, name, changes);
+      } else {
+        client->describeCollection(description, name);
+      }
+      EXPECT_EQ(description.name, name);
+      if (const auto& exp = step["expect"]; exp) {
+        if (exp["virtualNodes"]) {
+          EXPECT_EQ(description.virtualNodes,
+                    exp["virtualNodes"].as<int32_t>());
+        }
+        if (exp["resizingTo"]) {
+          ASSERT_TRUE(description.__isset.resizingTo);
+          EXPECT_EQ(description.resizingTo, exp["resizingTo"].as<int32_t>());
+        } else {
+          EXPECT_FALSE(description.__isset.resizingTo);
+        }
+      }
     } else if (op == "dropCollection") {
       client->dropCollection(step["name"].as<std::string>());
     } else if (op == "upsert") {
@@ -313,7 +342,8 @@ TEST_P(YamlCorpusTest, RunsAgainstThriftFixture) {
 INSTANTIATE_TEST_SUITE_P(Corpus, YamlCorpusTest,
                          ::testing::Values("basic_lifecycle.yaml",
                                            "upsert_requires_configure.yaml",
-                                           "search_and_remove.yaml"),
+                                           "search_and_remove.yaml",
+                                           "resize_collection.yaml"),
                          [](const ::testing::TestParamInfo<const char*>& info) {
                            return StemName(info.param);
                          });
@@ -323,6 +353,7 @@ TEST(YamlCorpusDiscovery, KnownCasesExist) {
   EXPECT_TRUE(FileExists(JoinPath(dir, "basic_lifecycle.yaml")));
   EXPECT_TRUE(FileExists(JoinPath(dir, "upsert_requires_configure.yaml")));
   EXPECT_TRUE(FileExists(JoinPath(dir, "search_and_remove.yaml")));
+  EXPECT_TRUE(FileExists(JoinPath(dir, "resize_collection.yaml")));
 }
 
 }  // namespace

@@ -144,6 +144,22 @@ public final class AsterClient {
     return send("GET", "/v1/cluster", () -> "").thenApply(Cluster::of);
   }
 
+  /** Starts removing a node. */
+  public void removeNode(String id) {
+    removeNode(id, false);
+  }
+
+  /** Starts removing a node. Force skips draining the node first. */
+  public void removeNode(String id, boolean force) {
+    await(removeNodeAsync(id, force));
+  }
+
+  /** Completes once the server accepts the removal request. */
+  public CompletableFuture<Void> removeNodeAsync(String id, boolean force) {
+    String path = "/v1/cluster/nodes/" + escape(id) + (force ? "?force=true" : "");
+    return send("DELETE", path, () -> "").thenApply(answer -> null);
+  }
+
   /** The searches that are running, the longest first (server 1.9.0 or newer). */
   public List<RunningQuery> queries() {
     return await(queriesAsync());

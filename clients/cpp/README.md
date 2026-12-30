@@ -148,14 +148,39 @@ Changing a collection needs server 1.6.0 or newer; indexes, encodings, several v
 
 ## Clusters
 
-In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
-newer), replication and consistency (`one`, `quorum`, `all`) are set when a collection is created:
+Set the default consistency when creating a collection. In a cluster, virtual nodes split
+a collection into parts with their own replica placement. Aster 1.10.3 supports resizing
+those parts, changing replication or consistency defaults, and checking membership.
+
+[Cluster documentation](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md)
 
 ```cpp
 Collection products = client.NewCollection("products").Dimension(384)
                           .ReplicationFactor(3).ReadConsistency("one").VirtualNodes(16).Create();
 products.WithConsistency("quorum").Get("sku-1");  // for one request
 for (const ClusterNode& node : client.Cluster().nodes) { /* node.up, node.ready */ }
+```
+
+To change the number of parts of a running collection, configure the new count. Collection info
+reports the target in `resizing_to` while the resize is in progress.
+
+```cpp
+products.Configure().VirtualNodes(32).Apply();
+```
+
+A collection can specify a copy count for each data center. Cluster state reports each
+node's data center, rack and membership state. Request consistency also accepts
+`local_one`, `local_quorum` and `each_quorum`.
+
+```cpp
+products.Configure().Datacenters({{"west", 1}, {"east", 1}}).Apply();
+products.WithConsistency("local_quorum").Get("sku-1");
+```
+
+Start draining a node before taking it offline. Poll cluster state until the node leaves.
+
+```cpp
+client.RemoveNode("node-3");
 ```
 
 ## API key and errors

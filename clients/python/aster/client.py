@@ -734,11 +734,20 @@ class Collection:
         max_qps: Optional[int] = None,
         storage_quota_bytes: Optional[int] = None,
         ttl: Union[int, timedelta, None] = None,
+        virtual_nodes: Optional[int] = None,
+        replication_factor: Optional[int] = None,
+        datacenters: Optional[Mapping[str, int]] = None,
+        write_consistency: Optional[str] = None,
+        read_consistency: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Changes settings of the running collection (server 1.6.0 or newer).
         What you leave out stays as it is; a limit of 0 means unlimited. ``ttl`` is
-        for documents written from now on. Everything else, such as columns and
-        replication, is fixed when a collection is created. Returns the new
+        for documents written from now on. Set ``virtual_nodes`` to start a resize.
+        The returned info includes ``resizing_to`` while a resize is in progress.
+        In a cluster, ``datacenters`` gives the copy count per data center and
+        ``write_consistency`` and ``read_consistency`` set request defaults.
+        Pass an empty map to clear that policy and set ``replication_factor``
+        to choose the total number of copies. Returns the new
         :meth:`info`."""
         settings = {
             "hnsw_ef_search": hnsw_ef_search,
@@ -748,8 +757,13 @@ class Collection:
             "max_qps": max_qps,
             "storage_quota_bytes": storage_quota_bytes,
             "ttl_seconds": None if ttl is None else _seconds(ttl),
+            "virtual_nodes": virtual_nodes,
+            "replication_factor": replication_factor,
         }
         body: Dict[str, Any] = {k: int(v) for k, v in settings.items() if v is not None}
+        if datacenters is not None:
+            body["datacenters"] = dict(datacenters)
+        body.update(_levels(write_consistency, read_consistency))
         return self._c()._request("PATCH", self._path(), body)
 
     def stats(self) -> Dict[str, Any]:
@@ -927,6 +941,10 @@ class CollectionBuilder:
             storage_quota_bytes=storage_quota_bytes,
         )
 
+    def datacenters(self, copies: Mapping[str, int]) -> "CollectionBuilder":
+        """Set the number of copies in each data center."""
+        return self.option("datacenters", dict(copies))
+
     def replication(
         self,
         factor: Optional[int] = None,
@@ -1087,8 +1105,15 @@ class Client:
     def cluster(self) -> Dict[str, Any]:
         """The cluster as the answering node sees it (server 1.8.0 or newer):
         ``enabled``, and if so ``node_id`` and ``nodes``, each with ``id``,
-        ``address``, ``up``, ``ready`` and, if something is wrong, ``error``."""
+        ``address``, ``datacenter``, ``rack``, ``state``, ``voter``, ``up``, ``ready``
+        and, if something is wrong, ``error``. Clusters also report the voter set's
+        ``epoch`` and whether it is ``settled``."""
         return self._request("GET", "/v1/cluster")
+
+    def remove_node(self, id: str, *, force: bool = False) -> None:
+        """Start removing a node. Force skips draining the node first."""
+        path = "/v1/cluster/nodes/" + _quote(id)
+        self._request("DELETE", path + ("?force=true" if force else ""))
 
     def queries(self, name: Optional[str] = None) -> List[Dict[str, Any]]:
         """The searches that are running, longest first (server 1.9.0 or newer):

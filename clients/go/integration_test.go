@@ -393,16 +393,24 @@ func TestCluster(t *testing.T) {
 	if !cluster.Enabled || cluster.NodeID != "n1" || len(cluster.Nodes) != 3 || cluster.Nodes[2].ID != "n3" {
 		t.Fatalf("unexpected %+v", cluster)
 	}
-	col, err := client.CreateCollection(ctx, "go-cluster", 2, aster.L2, aster.ReplicationFactor(2),
-		aster.WriteConsistency(aster.ConsistencyAll), aster.ReadConsistency(aster.ConsistencyOne))
+	if !cluster.Settled || cluster.Nodes[2].Datacenter != "east" || cluster.Nodes[2].Rack != "rack3" {
+		t.Fatalf("unexpected topology %+v", cluster)
+	}
+	if err := client.RemoveNode(ctx, "missing", true); !aster.IsNotFound(err) {
+		t.Fatalf("want 404, got %v", err)
+	}
+	col, err := client.CreateCollection(ctx, "go-cluster", 2, aster.L2, aster.Datacenters(map[string]int{"east": 1, "west": 1}),
+		aster.WriteConsistency(aster.ConsistencyEachQuorum), aster.ReadConsistency(aster.ConsistencyLocalQuorum))
 	must(t, err)
 	defer func() { must(t, col.Drop(ctx)) }()
 	info, err := col.Info(ctx)
 	must(t, err)
-	if info.ReplicationFactor != 2 || len(*info.Replicas) != 2 || info.WriteConsistency != "all" || info.ReadConsistency != "one" {
+	if info.ReplicationFactor != 2 || len(*info.Replicas) != 2 ||
+		info.WriteConsistency != "each_quorum" || info.ReadConsistency != "local_quorum" ||
+		info.Datacenters == nil || (*info.Datacenters)["east"] != 1 || (*info.Datacenters)["west"] != 1 {
 		t.Fatalf("unexpected %+v", info)
 	}
-	careful := col.WithConsistency(aster.ConsistencyAll)
+	careful := col.WithConsistency(aster.ConsistencyEachQuorum)
 	must(t, careful.Upsert(ctx, aster.Doc("a", 1, 0)))
 	must(t, careful.UpsertBatch(ctx, []aster.Document{aster.Doc("b", 0, 1)}))
 	wantHits(t, careful.Query(1, 0), "a", "b")
@@ -410,9 +418,10 @@ func TestCluster(t *testing.T) {
 	if _, err := careful.Get(ctx, "b"); !aster.IsNotFound(err) {
 		t.Fatalf("want 404, got %v", err)
 	}
-	info, err = col.Configure(ctx, aster.MaxVectors(100)) // replication is fixed
+	info, err = col.Configure(ctx, aster.MaxVectors(100), aster.VirtualNodes(2), aster.ReadConsistency(aster.ConsistencyLocalOne))
 	must(t, err)
-	if info.MaxVectors != 100 || info.ReplicationFactor != 2 || info.ReadConsistency != "one" {
+	if info.MaxVectors != 100 || info.ReplicationFactor != 2 || info.ReadConsistency != "local_one" ||
+		(info.ResizingTo != 2 && info.VirtualNodes != 2) {
 		t.Fatalf("unexpected %+v", info)
 	}
 

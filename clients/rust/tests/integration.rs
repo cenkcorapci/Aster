@@ -349,34 +349,37 @@ fn cluster() -> Result<()> {
     assert!(cluster.enabled);
     assert_eq!((cluster.node_id.as_str(), cluster.nodes.len()), ("n1", 3));
     assert_eq!(cluster.nodes[2].id, "n3");
+    assert_eq!(cluster.nodes[2].datacenter, "east");
+    assert_eq!(cluster.nodes[2].rack, "rack3");
+    assert!(cluster.settled);
+    assert_eq!(status(client.remove_node("missing", true).send()), 404);
     // Tests with and without TLS may run at the same time.
     let name = format!("rust-cluster-{}", std::process::id());
     let settings = Settings::new()
-        .replication_factor(2)
-        .write_consistency(Consistency::All)
-        .read_consistency(Consistency::One);
+        .datacenters(&[("east".to_owned(), 1), ("west".to_owned(), 1)].into())
+        .write_consistency(Consistency::EachQuorum)
+        .read_consistency(Consistency::LocalQuorum);
     let col = client.create_collection(&name, 2).metric(Metric::L2).settings(settings).send()?;
     let info = col.info().send()?;
     assert_eq!((info.replication_factor, info.replicas.len()), (2, 2));
-    assert_eq!(info.write_consistency, Consistency::All);
-    assert_eq!(info.read_consistency, Consistency::One);
-    let careful = col.with_consistency(Consistency::All);
+    assert_eq!(info.datacenters.get("east"), Some(&1));
+    assert_eq!(info.write_consistency, Consistency::EachQuorum);
+    assert_eq!(info.read_consistency, Consistency::LocalQuorum);
+    let careful = col.with_consistency(Consistency::EachQuorum);
     careful.upsert(&Document::new("a", [1.0, 0.0])).send()?;
     careful.upsert_all(&[Document::new("b", [0.0, 1.0])]).send()?;
     let hits = careful.search([1.0, 0.0]).send()?;
     assert_eq!(hits.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     careful.delete("b").send()?;
     assert!(careful.get("b").send()?.is_none());
-    // Fixed since 1.9.0.
-    for changes in [
-        Settings::new().replication_factor(3),
-        Settings::new().write_consistency(Consistency::One),
-        Settings::new().read_consistency(Consistency::Quorum),
-        Settings::new().virtual_nodes(2),
-    ] {
-        assert_eq!(status(col.configure(changes).send()), 400);
-    }
-    assert_eq!(col.info().send()?.virtual_nodes, 1);
+    let changes = Settings::new()
+        .read_consistency(Consistency::LocalOne)
+        .write_consistency(Consistency::Quorum)
+        .virtual_nodes(2);
+    let resized = col.configure(changes).send()?;
+    assert_eq!(resized.read_consistency, Consistency::LocalOne);
+    assert_eq!(resized.write_consistency, Consistency::Quorum);
+    assert_eq!(resized.resizing_to.unwrap_or(resized.virtual_nodes), 2);
     col.delete_collection().send()?;
 
     let settings = Settings::new().virtual_nodes(8);

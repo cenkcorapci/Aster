@@ -1,0 +1,48 @@
+name: resize_collection
+description: Check the published layout and target exposed by the resize RPCs.
+steps:
+  - op: createCollection
+    name: resize
+
+  - op: configureCollection
+    name: resize
+    dimension: 2
+    metric: L2
+
+  - op: describeCollection
+    name: resize
+    expect: {virtualNodes: 1}
+
+  - op: updateCollection
+    name: resize
+    virtualNodes: 0
+    expect_error: true
+
+  - op: updateCollection
+    name: resize
+    virtualNodes: 65
+    expect_error: true
+
+  - op: upsert
+    collection: resize
+    id: before
+    vector: [1, 0]
+    consistency: EACH_QUORUM
+
+  - op: updateCollection
+    name: resize
+    virtualNodes: 2
+    expect: {virtualNodes: 1, resizingTo: 2}
+
+  - op: describeCollection
+    name: resize
+    expect: {virtualNodes: 1, resizingTo: 2}
+
+  - op: get
+    collection: resize
+    id: before
+    consistency: LOCAL_QUORUM
+    expect: {id: before}
+
+  - op: dropCollection
+    name: resize

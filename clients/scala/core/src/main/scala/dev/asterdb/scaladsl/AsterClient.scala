@@ -140,10 +140,16 @@ final class AsterClient[F[_]] private (underlying: java.AsterClient)(implicit F:
   /** The nodes of the cluster and their state (server 1.8.0 or newer). */
   def cluster: F[Cluster] = F.async { () =>
     underlying.clusterAsync().thenApply { c =>
-      val nodes = c.nodes.asScala.map(n => ClusterNode(n.id, n.address, n.up, n.ready, n.error))
-      Cluster(c.enabled, c.nodeId, nodes.toList)
+      val nodes = c.nodes.asScala.map { n =>
+        ClusterNode(n.id, n.address, n.up, n.ready, n.error, n.datacenter, n.rack, n.state, n.voter)
+      }
+      Cluster(c.enabled, c.nodeId, nodes.toList, c.epoch, c.settled)
     }
   }
+
+  /** Starts removing a node. Force skips draining the node first. */
+  def removeNode(id: String, force: Boolean = false): F[Unit] =
+    F.async(() => underlying.removeNodeAsync(id, force).thenApply(_ => ()))
 
   /** The searches that are running, the longest first (server 1.9.0 or newer). */
   def queries: F[Seq[RunningQuery]] =
@@ -311,6 +317,9 @@ private object ToJava {
     case Consistency.One => java.Consistency.ONE
     case Consistency.Quorum => java.Consistency.QUORUM
     case Consistency.All => java.Consistency.ALL
+    case Consistency.LocalOne => java.Consistency.LOCAL_ONE
+    case Consistency.LocalQuorum => java.Consistency.LOCAL_QUORUM
+    case Consistency.EachQuorum => java.Consistency.EACH_QUORUM
   }
 
   def fusion(f: Fusion): java.Fusion = f match {
@@ -326,6 +335,11 @@ private object ToJava {
     settings.maxQps.foreach(builder.maxQps(_))
     settings.storageQuotaBytes.foreach(builder.storageQuotaBytes(_))
     settings.ttl.foreach(time => builder.ttl(duration(time)))
+    settings.virtualNodes.foreach(builder.virtualNodes(_))
+    settings.replicationFactor.foreach(builder.replicationFactor(_))
+    settings.writeConsistency.foreach(c => builder.writeConsistency(consistency(c)))
+    settings.readConsistency.foreach(c => builder.readConsistency(consistency(c)))
+    settings.datacenters.foreach(copies => builder.datacenters(copies.view.mapValues(Int.box).toMap.asJava))
   }
 
   def all(settings: Settings, builder: java.CollectionBuilder): Unit = {
@@ -334,10 +348,6 @@ private object ToJava {
     settings.hnswM.foreach(builder.hnswM(_))
     settings.hnswEfConstruction.foreach(builder.hnswEfConstruction(_))
     settings.ivfLists.foreach(builder.ivfLists(_))
-    settings.replicationFactor.foreach(builder.replicationFactor(_))
-    settings.writeConsistency.foreach(c => builder.writeConsistency(consistency(c)))
-    settings.readConsistency.foreach(c => builder.readConsistency(consistency(c)))
-    settings.virtualNodes.foreach(builder.virtualNodes(_))
     settings.columns.foreach { case (name, chosen) => column(name, chosen, builder) }
     changeable(settings, builder)
   }
@@ -428,6 +438,9 @@ private object FromJava {
     case java.Consistency.ONE => Some(Consistency.One)
     case java.Consistency.QUORUM => Some(Consistency.Quorum)
     case java.Consistency.ALL => Some(Consistency.All)
+    case java.Consistency.LOCAL_ONE => Some(Consistency.LocalOne)
+    case java.Consistency.LOCAL_QUORUM => Some(Consistency.LocalQuorum)
+    case java.Consistency.EACH_QUORUM => Some(Consistency.EachQuorum)
     case java.Consistency.UNKNOWN => None
   }
 
@@ -524,7 +537,8 @@ private object FromJava {
         ivfProbes = positive(i.ivfProbes),
         replicationFactor = positive(i.replicationFactor),
         writeConsistency = consistency(i.writeConsistency),
-        readConsistency = consistency(i.readConsistency)
+        readConsistency = consistency(i.readConsistency),
+        datacenters = Option.when(!i.datacenters.isEmpty)(i.datacenters.asScala.view.mapValues(_.intValue).toMap)
       ),
       index(i.index),
       encoding(i.encoding),
@@ -533,7 +547,8 @@ private object FromJava {
       i.moving,
       i.columns.asScala.map { case (name, c) => name -> column(c) }.toMap,
       Some(i.ttl.getSeconds).filter(_ > 0).map(_.seconds),
-      i.virtualNodes
+      i.virtualNodes,
+      Option.when(i.resizingTo > 0)(i.resizingTo)
     )
   }
 
@@ -672,11 +687,7 @@ final class Collection[F[_]] private[scaladsl] (underlying: java.Collection)(imp
       "hnswM" -> hnswM,
       "hnswEfConstruction" -> hnswEfConstruction,
       "ivfLists" -> ivfLists,
-      "replicationFactor" -> replicationFactor,
-      "writeConsistency" -> writeConsistency,
-      "readConsistency" -> readConsistency,
-      "columns" -> columns.headOption,
-      "virtualNodes" -> virtualNodes
+      "columns" -> columns.headOption
     ).collect { case (name, Some(_)) => name }
     if (fixed.isEmpty) ToJava.attempt {
       val configuration = underlying.configure()

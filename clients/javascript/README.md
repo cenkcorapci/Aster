@@ -147,10 +147,11 @@ Changing a collection needs server 1.6.0 or newer; indexes, encodings, several v
 
 ## Clusters
 
-In a [cluster](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md) (server 1.8.0 or
-newer), replication and consistency (`one`, `quorum`, `all`) are set when a collection is created,
-and fixed after that. `virtualNodes` splits a large one into parts that each find their own nodes
-(1.9.0 or newer):
+Set the default consistency when creating a collection. In a cluster, virtual nodes split
+a collection into parts with their own replica placement. Aster 1.10.3 supports resizing
+those parts, changing replication or consistency defaults, and checking membership.
+
+[Cluster documentation](https://github.com/cenkcorapci/Aster/blob/main/docs/cluster.md)
 
 ```ts
 const products = await aster.createCollection(
@@ -158,6 +159,28 @@ const products = await aster.createCollection(
   replicationFactor(3), writeConsistency("quorum"), readConsistency("one"), virtualNodes(16));
 await products.withConsistency("quorum").get("sku-1"); // for one request
 const { nodes } = await aster.cluster(); // and their state
+```
+
+To change the number of parts of a running collection, configure the new count. Collection info
+reports the target in `resizingTo` while the resize is in progress.
+
+```ts
+const info = await products.configure(virtualNodes(32));
+```
+
+A collection can specify a copy count for each data center. Cluster state reports each
+node's data center, rack and membership state. Request consistency also accepts
+`local_one`, `local_quorum` and `each_quorum`.
+
+```ts
+await products.configure(datacenters({ west: 1, east: 1 }));
+await products.withConsistency("local_quorum").get("sku-1");
+```
+
+Start draining a node before taking it offline. Poll cluster state until the node leaves.
+
+```ts
+await aster.removeNode("node-3");
 ```
 
 ## API key and errors

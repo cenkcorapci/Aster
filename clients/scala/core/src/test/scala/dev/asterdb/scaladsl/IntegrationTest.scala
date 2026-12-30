@@ -461,20 +461,22 @@ class IntegrationTest {
   @EnabledIfEnvironmentVariable(named = "ASTER_CLUSTER_URL", matches = ".+")
   def cluster(): Unit = {
     val client = AsterClient(sys.env("ASTER_CLUSTER_URL"), apiKey = sys.env.get("ASTER_AUTH_KEY"))
+    val copies = Map("west" -> 1, "east" -> 1)
     val settings = Settings()
-      .withReplicationFactor(2)
-      .withWriteConsistency(Consistency.All)
-      .withReadConsistency(Consistency.One)
+      .withDatacenters(copies)
+      .withWriteConsistency(Consistency.EachQuorum)
+      .withReadConsistency(Consistency.LocalQuorum)
     await(for {
       cluster <- client.cluster
+      missing <- client.removeNode("missing", force = true).failed
       col <- client.createCollection("scala-cluster", 2, Metric.L2, settings)
-      careful = col.withConsistency(Consistency.All)
+      careful = col.withConsistency(Consistency.EachQuorum)
       result <- (for {
         info <- col.info
         _ <- careful.upsert(Document("a", Seq(1f, 0f)))
         stored <- careful.get("a")
         hits <- careful.search(Query(Seq(1f, 0f)))
-        fixed <- col.configure(Settings().withReplicationFactor(3)).failed
+        changed <- col.configure(Settings().withVirtualNodes(2).withReadConsistency(Consistency.LocalOne))
         split <- client.createCollection(
           "scala-parts", 2, Metric.L2, Settings().withVirtualNodes(8))
         near <- (for {
@@ -486,12 +488,17 @@ class IntegrationTest {
       } yield {
         assertEquals((true, "n1"), (cluster.enabled, cluster.nodeId))
         assertEquals(Seq("n1", "n2", "n3"), cluster.nodes.map(_.id))
+        assertEquals(("east", "rack3"), (cluster.nodes.last.datacenter, cluster.nodes.last.rack))
+        assertEquals(true, cluster.settled)
+        assertEquals(404, missing.asInstanceOf[AsterException].status)
         assertEquals(2, info.replicas.size)
         assertEquals(Some(2), info.settings.replicationFactor)
-        assertEquals(Some(Consistency.All), info.settings.writeConsistency)
-        assertEquals(Some(Consistency.One), info.settings.readConsistency)
+        assertEquals(Some(copies), info.settings.datacenters)
+        assertEquals(Some(Consistency.EachQuorum), info.settings.writeConsistency)
+        assertEquals(Some(Consistency.LocalQuorum), info.settings.readConsistency)
+        assertEquals(2, changed.resizingTo.getOrElse(changed.virtualNodes))
+        assertEquals(Some(Consistency.LocalOne), changed.settings.readConsistency)
         assertEquals((Some("a"), Seq("a")), (stored.map(_.id), hits.map(_.id)))
-        assertEquals(0, fixed.asInstanceOf[AsterException].status)
         assertEquals((8, Seq("0", "1", "2")), near.get)
       }).transform(Try(_))
       _ <- col.drop

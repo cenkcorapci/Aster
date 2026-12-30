@@ -20,7 +20,8 @@ All share the version of the server. How they are released is in
 
 ## Integration tests
 
-Each client has tests that run against real servers, with and without an API key.
+The integration suite starts standalone servers and a three-node cluster with two data
+centers. It checks API-key handling, node discovery, scoped consistency and resizing.
 
 ```bash
 bazel build //aster/cli:aster

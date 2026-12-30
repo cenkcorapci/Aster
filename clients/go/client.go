@@ -82,9 +82,12 @@ const (
 
 // Consistencies: how many replicas in a cluster a request waits for.
 const (
-	ConsistencyOne    = "one"
-	ConsistencyQuorum = "quorum"
-	ConsistencyAll    = "all"
+	ConsistencyOne         = "one"
+	ConsistencyQuorum      = "quorum"
+	ConsistencyAll         = "all"
+	ConsistencyLocalOne    = "local_one"
+	ConsistencyLocalQuorum = "local_quorum"
+	ConsistencyEachQuorum  = "each_quorum"
 )
 
 // Client is safe for concurrent use and reuses its connections.
@@ -236,21 +239,28 @@ func MaxQPS(n int64) LiveSetting { return LiveSetting{"max_qps", n} }
 func StorageQuotaBytes(n int64) LiveSetting { return LiveSetting{"storage_quota_bytes", n} }
 
 // ReplicationFactor sets how many nodes of a cluster have a copy (server 1.8.0 or
-// newer). The default is that of the server, normally 3. It is fixed once the
-// collection exists, and so are the consistencies.
-func ReplicationFactor(n int) Setting { return fixed{"replication_factor", n} }
+// newer). The default is that of the server, normally 3.
+func ReplicationFactor(n int) LiveSetting { return LiveSetting{"replication_factor", n} }
 
-// WriteConsistency sets how many copies a write waits for: ConsistencyOne,
-// ConsistencyQuorum (the default) or ConsistencyAll.
-func WriteConsistency(level string) Setting { return fixed{"write_consistency", level} }
+// Datacenters sets the number of copies in each data center. Configure with an
+// empty map to clear the placement policy.
+func Datacenters(copies map[string]int) LiveSetting {
+	placement := make(map[string]int, len(copies))
+	for datacenter, count := range copies {
+		placement[datacenter] = count
+	}
+	return LiveSetting{"datacenters", placement}
+}
 
-// ReadConsistency sets how many copies a read or a search asks, as WriteConsistency.
-func ReadConsistency(level string) Setting { return fixed{"read_consistency", level} }
+// WriteConsistency sets how many copies a write waits for in a cluster.
+func WriteConsistency(level string) LiveSetting { return LiveSetting{"write_consistency", level} }
+
+// ReadConsistency sets how many copies a read or a search asks in a cluster.
+func ReadConsistency(level string) LiveSetting { return LiveSetting{"read_consistency", level} }
 
 // VirtualNodes splits the collection into so many parts, 1 to 64, that each find
-// their own nodes in a cluster (server 1.9.0 or newer). The default is 1. It is fixed
-// once the collection exists.
-func VirtualNodes(n int) Setting { return fixed{"virtual_nodes", n} }
+// their own nodes in a cluster. The default is 1. Configure starts a resize.
+func VirtualNodes(n int) LiveSetting { return LiveSetting{"virtual_nodes", n} }
 
 // TTL makes documents vanish after this time, rounded up to seconds, unless they say
 // otherwise (server 1.9.0 or newer). 0, the default, is never. A change is for
@@ -327,13 +337,16 @@ type CollectionInfo struct {
 	// TTLSeconds is how long documents stay that do not say. 0 is forever.
 	TTLSeconds   int64 `json:"ttl_seconds,omitempty"`
 	VirtualNodes int   `json:"virtual_nodes,omitempty"`
+	// ResizingTo is the target part count during a resize, or zero.
+	ResizingTo int `json:"resizing_to,omitempty"`
 	// The rest is reported by clusters only. Replicas are the nodes that have a copy
 	// (a pointer so that == works), and Moving tells whether copies are being moved.
-	ReplicationFactor int       `json:"replication_factor,omitempty"`
-	WriteConsistency  string    `json:"write_consistency,omitempty"`
-	ReadConsistency   string    `json:"read_consistency,omitempty"`
-	Replicas          *[]string `json:"replicas,omitempty"`
-	Moving            bool      `json:"moving,omitempty"`
+	ReplicationFactor int             `json:"replication_factor,omitempty"`
+	WriteConsistency  string          `json:"write_consistency,omitempty"`
+	ReadConsistency   string          `json:"read_consistency,omitempty"`
+	Replicas          *[]string       `json:"replicas,omitempty"`
+	Moving            bool            `json:"moving,omitempty"`
+	Datacenters       *map[string]int `json:"datacenters,omitempty"`
 }
 
 // CollectionStats are live numbers of a collection. Aster Cloud reports only
@@ -369,15 +382,21 @@ type ClusterNode struct {
 	// Ready tells whether the node takes requests.
 	Ready bool `json:"ready"`
 	// Error is what is wrong, or empty.
-	Error string `json:"error"`
+	Error      string `json:"error"`
+	Datacenter string `json:"datacenter"`
+	Rack       string `json:"rack"`
+	State      string `json:"state"`
+	Voter      bool   `json:"voter"`
 }
 
 // Cluster is the state of a cluster. A single server is not Enabled and has no Nodes.
 type Cluster struct {
 	Enabled bool `json:"enabled"`
 	// NodeID is the node that answered.
-	NodeID string        `json:"node_id"`
-	Nodes  []ClusterNode `json:"nodes"`
+	NodeID  string        `json:"node_id"`
+	Nodes   []ClusterNode `json:"nodes"`
+	Epoch   uint64        `json:"epoch"`
+	Settled bool          `json:"settled"`
 }
 
 // Cluster returns the nodes of the cluster and their state (server 1.8.0 or newer).
@@ -385,6 +404,15 @@ func (c *Client) Cluster(ctx context.Context) (Cluster, error) {
 	var out Cluster
 	err := c.do(ctx, http.MethodGet, "/v1/cluster", nil, &out)
 	return out, err
+}
+
+// RemoveNode starts removing a node. Force skips draining the node first.
+func (c *Client) RemoveNode(ctx context.Context, id string, force bool) error {
+	path := "/v1/cluster/nodes/" + url.PathEscape(id)
+	if force {
+		path += "?force=true"
+	}
+	return c.do(ctx, http.MethodDelete, path, nil, nil)
 }
 
 // RunningQuery is a search that the server is working on.
@@ -865,7 +893,7 @@ func (c *Collection) Info(ctx context.Context) (CollectionInfo, error) {
 
 // Configure changes settings of the running collection and returns the new
 // configuration (server 1.6.0 or newer). Settings not given stay as they are. The
-// others, such as columns and replication, are fixed when a collection is created.
+// others, such as columns and the index type, are fixed when a collection is created.
 //
 //	products.Configure(ctx, aster.MaxVectors(2_000_000), aster.HNSWEfSearch(128))
 func (c *Collection) Configure(ctx context.Context, settings ...LiveSetting) (CollectionInfo, error) {

@@ -1134,14 +1134,15 @@ each language's style.
 | `memory_budget_bytes` | 0 | Most memory for writes that are not on disk yet | yes |
 | `max_qps` | 0 | Most searches per second | yes |
 | `storage_quota_bytes` | 0 | Largest size of the vectors (count × dimension × 4 bytes) and the stored columns | yes |
-| `replication_factor` | the server's, normally 3 | [In a cluster](#clusters): how many nodes have a copy | no |
-| `write_consistency` | `quorum` | In a cluster: how many copies a write waits for | no |
-| `read_consistency` | `quorum` | In a cluster: how many copies a read or a search asks | no |
-| `virtual_nodes` | 1 | [Parts](../cluster.md#virtual-nodes) that each find their own nodes | no |
+| `replication_factor` | the server's, normally 3 | Number of replicas | yes, in a cluster since 1.10.3 |
+| `datacenters` | automatic placement | Replica counts by data center | yes, in a cluster since 1.10.3 |
+| `write_consistency` | `quorum` | How many copies a write waits for | yes, in a cluster since 1.10.3 |
+| `read_consistency` | `quorum` | How many copies a read or a search asks | yes, in a cluster since 1.10.3 |
+| `virtual_nodes` | 1 | [Parts](../cluster.md#virtual-nodes) with independent replica placement | yes, since 1.10.3 |
 
 - A limit of 0 means unlimited. A request over a limit fails with HTTP status 429.
-- `configure` needs server 1.6.0 or newer. It takes effect at once, survives a
-  restart, and leaves the settings you do not name as they are.
+- `configure` needs server 1.6.0 or newer. Settings survive a restart and omitted
+  settings retain their values. Replica moves and resizes continue in the background.
 - Creating a collection that exists changes nothing, whatever settings you give. Use
   `configure`. For another dimension, metric, index or encoding, create a new
   collection.
@@ -1153,9 +1154,11 @@ each language's style.
 
 ## Clusters
 
-In a [cluster](../cluster.md) (client and server 1.8.0 or newer), each collection has its own
-replication factor and consistency levels, given when you create it. For single requests, take
-a handle with another level: everything done with it waits for that many copies.
+Each collection in a cluster has its own replication factor and consistency defaults.
+A handle with a consistency override applies that level to requests made through the handle.
+Since 1.10.3, the clients also accept `local_one`, `local_quorum` and `each_quorum`.
+
+[Cluster documentation](../cluster.md)
 
 | Language | Create a collection on 3 nodes | Another level for one request |
 | --- | --- | --- |
@@ -1181,9 +1184,30 @@ products.with_consistency("one").query(vector).run()   # only here
 client.cluster()["nodes"]                              # who is up
 ```
 
-[Which levels to choose](../cluster.md#which-levels-to-choose) compares them. A request that not
-enough copies answer fails with status 503. A single server takes the levels without effect and
-refuses a replication factor above 1.
+Use a separate configuration call to start changing the number of virtual nodes.
+Collection info reports `resizing_to` while the new layout is being prepared. The
+resize is complete when `virtual_nodes` reports the target and `resizing_to` is absent.
+
+| Language | Resize a collection to 32 parts | Start draining `node-3` |
+| --- | --- | --- |
+| Python | `products.configure(virtual_nodes=32)` | `client.remove_node("node-3")` |
+| JavaScript | `await products.configure(virtualNodes(32))` | `await client.removeNode("node-3")` |
+| Rust | `products.configure(Settings::new().virtual_nodes(32)).send()?` | `client.remove_node("node-3", false).send()?` |
+| Go | `products.Configure(ctx, aster.VirtualNodes(32))` | `client.RemoveNode(ctx, "node-3", false)` |
+| Java | `products.configure().virtualNodes(32).apply()` | `client.removeNode("node-3")` |
+| Kotlin | `products.configure { virtualNodes = 32 }` | `client.removeNode("node-3")` |
+| Scala | `products.configure(Settings().withVirtualNodes(32))` | `client.removeNode("node-3")` |
+| C++ | `products.Configure().VirtualNodes(32).Apply()` | `client.RemoveNode("node-3")` |
+
+For multi-zone placement, pass a map of data-center names to replica counts. Use
+`datacenters` on create or configure, `Datacenters` in Go and C++, or
+`withDatacenters` in Scala. The total replica count is the sum of the map.
+
+Poll cluster state from a remaining node while a node drains. Its membership
+state is `leaving` until it disappears from the member list.
+
+Requests fail with status 503 if too few copies respond for the selected level.
+[Consistency guarantees](../consistency.md)
 
 ## Thrift
 

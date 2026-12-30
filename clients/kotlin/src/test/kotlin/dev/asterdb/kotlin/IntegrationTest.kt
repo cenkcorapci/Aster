@@ -475,24 +475,37 @@ class IntegrationTest {
     fun cluster() = runBlocking {
         val client =
             Aster(System.getenv("ASTER_CLUSTER_URL")) { apiKey = System.getenv("ASTER_AUTH_KEY") }
-        assertEquals(listOf("n1", "n2", "n3"), client.cluster().nodes().map { it.id() })
+        val cluster = client.cluster()
+        assertEquals(listOf("n1", "n2", "n3"), cluster.nodes().map { it.id() })
+        assertEquals("east", cluster.nodes().last().datacenter())
+        assertEquals("rack3", cluster.nodes().last().rack())
+        assertTrue(cluster.settled())
+        assertStatus(404) { client.removeNode("missing", force = true) }
+        val copies = mapOf("west" to 1, "east" to 1)
         val col =
             client.createCollection("kotlin-cluster", dimension = 2, metric = Metric.L2) {
-                replicationFactor = 2
-                writeConsistency = Consistency.ALL
-                readConsistency = Consistency.ONE
+                datacenters = copies
+                writeConsistency = Consistency.EACH_QUORUM
+                readConsistency = Consistency.LOCAL_QUORUM
             }
         try {
             val info = col.info()
             assertEquals(listOf(2, 2), listOf(info.replicationFactor(), info.replicas().size))
-            assertEquals(Consistency.ALL, info.writeConsistency())
-            assertEquals(Consistency.ONE, info.readConsistency())
-            val careful = col.withConsistency(Consistency.ALL)
+            assertEquals(copies, info.datacenters())
+            assertEquals(Consistency.EACH_QUORUM, info.writeConsistency())
+            assertEquals(Consistency.LOCAL_QUORUM, info.readConsistency())
+            val careful = col.withConsistency(Consistency.EACH_QUORUM)
             careful.upsert("a", floatArrayOf(1f, 0f))
             assertEquals("a", careful.search(floatArrayOf(1f, 0f)).single().id)
             assertEquals("a", careful.get("a")?.id)
-            val changed = col.configure { maxVectors = 100 }
-            assertEquals(2 to 1, changed.replicationFactor to changed.virtualNodes)
+            val changed = col.configure {
+                maxVectors = 100
+                virtualNodes = 2
+                readConsistency = Consistency.LOCAL_ONE
+            }
+            assertEquals(2, changed.replicationFactor)
+            assertEquals(Consistency.LOCAL_ONE, changed.readConsistency)
+            assertEquals(2, if (changed.resizingTo == 0) changed.virtualNodes else changed.resizingTo)
             val split =
                 client.createCollection("kotlin-parts", dimension = 2, metric = Metric.L2) {
                     virtualNodes = 8

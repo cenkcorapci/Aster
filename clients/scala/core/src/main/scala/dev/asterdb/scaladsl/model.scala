@@ -83,6 +83,10 @@ object Consistency {
 
   /** Every replica: fails while one of them is down. */
   case object All extends Consistency
+
+  case object LocalOne extends Consistency
+  case object LocalQuorum extends Consistency
+  case object EachQuorum extends Consistency
 }
 
 /** How a search over several named vectors combines their scores. */
@@ -383,7 +387,8 @@ final case class Settings(
     readConsistency: Option[Consistency] = None,
     columns: Map[String, ColumnSettings] = Map.empty,
     ttl: Option[FiniteDuration] = None,
-    virtualNodes: Option[Int] = None
+    virtualNodes: Option[Int] = None,
+    datacenters: Option[Map[String, Int]] = None
 ) {
 
   /** Adds a column that documents can have a value in (server 1.9.0 or newer).
@@ -409,24 +414,24 @@ final case class Settings(
   def withTtl(time: FiniteDuration): Settings = copy(ttl = Some(time))
 
   /** Splits the collection into this many parts, 1 to 64, that each find their
-    * own nodes in a cluster (server 1.9.0 or newer). Default 1. Fixed once the
-    * collection exists.
+    * own nodes in a cluster. Default 1. Changing this starts a resize.
     */
   def withVirtualNodes(parts: Int): Settings = copy(virtualNodes = Some(parts))
 
-  /** How many nodes of a cluster have a copy (server 1.8.0 or newer). Default
-    * that of the server, normally 3. Fixed once the collection exists.
+  /** Copies by data center. An empty map clears the policy. */
+  def withDatacenters(copies: Map[String, Int]): Settings = copy(datacenters = Some(copies))
+
+  /** How many nodes of a cluster have a copy. Default that of the server, normally 3.
     */
   def withReplicationFactor(copies: Int): Settings = copy(replicationFactor = Some(copies))
 
-  /** How many copies in a cluster a write waits for. Default `Quorum`. Fixed
-    * once the collection exists; `Collection.withConsistency` is for some
-    * requests.
+  /** How many copies in a cluster a write waits for. Default `Quorum`.
+    * Use `Collection.withConsistency` for individual requests.
     */
   def withWriteConsistency(level: Consistency): Settings = copy(writeConsistency = Some(level))
 
-  /** How many copies a read or a search asks. Default `Quorum`. Fixed once the
-    * collection exists; `Collection.withConsistency` is for some requests.
+  /** How many copies a read or a search asks. Default `Quorum`.
+    * Use `Collection.withConsistency` for individual requests.
     */
   def withReadConsistency(level: Consistency): Settings = copy(readConsistency = Some(level))
 
@@ -517,6 +522,7 @@ object Settings {
   * @param ttl after this time new documents vanish that do not say otherwise;
   *   None: never
   * @param virtualNodes the parts that each find their own nodes
+  * @param resizingTo target part count during a resize
   */
 final case class CollectionInfo(
     name: String,
@@ -530,7 +536,8 @@ final case class CollectionInfo(
     moving: Boolean = false,
     columns: Map[String, ColumnSettings] = Map.empty,
     ttl: Option[FiniteDuration] = None,
-    virtualNodes: Int = 1
+    virtualNodes: Int = 1,
+    resizingTo: Option[Int] = None
 )
 
 object CollectionInfo {
@@ -567,14 +574,24 @@ final case class ClusterNode(
     address: String,
     up: Boolean,
     ready: Boolean,
-    error: String
+    error: String,
+    datacenter: String = "",
+    rack: String = "",
+    state: String = "",
+    voter: Boolean = false
 )
 
 /** The state of a cluster. A single server is not `enabled` and has no nodes.
   *
   * @param nodeId the node that answered
   */
-final case class Cluster(enabled: Boolean, nodeId: String, nodes: Seq[ClusterNode])
+final case class Cluster(
+    enabled: Boolean,
+    nodeId: String,
+    nodes: Seq[ClusterNode],
+    epoch: Long = 0L,
+    settled: Boolean = false
+)
 
 /** A search that is running.
   *

@@ -19,6 +19,7 @@
 #include "aster/server/catalog.h"
 #include "aster/server/http_api.h"
 #include "aster/server/http_server.h"
+#include "aster/server/partitioned_store.h"
 
 namespace aster::client {
 namespace {
@@ -587,11 +588,14 @@ TEST(ClusterTest, SetsReplicationAndConsistency) {
   options.node_id = "n1";
   options.host = "127.0.0.1";
   options.address = "127.0.0.1:" + std::to_string(20000 + ::getpid() % 10000);
+  options.datacenter = "west";
+  options.rack = "rack1";
   options.gossip_interval_ms = 25;
   options.key = "key";
   auto node = cluster::ClusterCatalog::Open(options, local);
   ASSERT_TRUE(node.ok()) << node.status().message();
-  HttpServer server({.port = 0}, ApiHandler(node.value().get(), "key"));
+  PartitionedStore parts(std::move(node).value());
+  HttpServer server({.port = 0}, ApiHandler(&parts, "key"));
   ASSERT_TRUE(server.Listen().ok());
   std::thread serving([&] { server.Serve(); });
   {
@@ -603,25 +607,33 @@ TEST(ClusterTest, SetsReplicationAndConsistency) {
     const ClusterState state = client.Cluster();
     EXPECT_TRUE(state.enabled && state.nodes.at(0).ready && state.nodes[0].up);
     EXPECT_EQ(state.node_id, "n1");
+    EXPECT_EQ(state.nodes.at(0).datacenter, "west");
+    EXPECT_EQ(state.nodes.at(0).rack, "rack1");
+    EXPECT_TRUE(state.nodes.at(0).voter);
+    EXPECT_THROW(client.RemoveNode("missing"), Error);
     const Collection col = client.NewCollection("c")
                                .Dimension(2)
-                               .ReplicationFactor(1)
-                               .WriteConsistency("all")
-                               .ReadConsistency("one")
+                               .Datacenters({{"west", 1}})
+                               .WriteConsistency("each_quorum")
+                               .ReadConsistency("local_quorum")
                                .VirtualNodes(1)
                                .Create();
     CollectionInfo info = col.Info();
     EXPECT_EQ(info.replication_factor, 1u);
-    EXPECT_EQ(info.write_consistency, "all");
-    EXPECT_EQ(info.read_consistency, "one");
+    EXPECT_EQ(info.write_consistency, "each_quorum");
+    EXPECT_EQ(info.read_consistency, "local_quorum");
     EXPECT_EQ(info.replicas, std::vector<std::string>{"n1"});
-    const Collection careful = col.WithConsistency("all");
+    EXPECT_EQ(info.datacenters.at("west"), 1u);
+    const Collection careful = col.WithConsistency("local_one");
     careful.Upsert({.id = "a", .vector = {1, 0}});
     EXPECT_EQ(careful.Get("a")->id, "a");
     EXPECT_EQ(careful.Query({1, 0}).Run().at(0).id, "a");
     careful.Delete("a");
     EXPECT_FALSE(careful.Get("a"));
     EXPECT_THROW(col.WithConsistency("most").Get("a"), Error);
+    info = col.Configure().VirtualNodes(2).ReadConsistency("local_one").Apply();
+    EXPECT_EQ(info.resizing_to.value_or(info.virtual_nodes), 2u);
+    EXPECT_EQ(info.read_consistency, "local_one");
   }
   server.Stop();
   serving.join();

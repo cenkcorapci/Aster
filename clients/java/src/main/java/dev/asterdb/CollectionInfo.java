@@ -31,6 +31,8 @@ import java.util.Map;
  * @param columns what documents can have values in, in the order of the server
  * @param ttl after this time new documents vanish that do not say otherwise; zero: never
  * @param virtualNodes the parts that each find their own nodes
+ * @param resizingTo target part count during a resize, or 0
+ * @param datacenters explicit copy counts by data center
  */
 public record CollectionInfo(
     String name,
@@ -55,13 +57,69 @@ public record CollectionInfo(
     boolean moving,
     Map<String, ColumnInfo> columns,
     Duration ttl,
-    int virtualNodes) {
+    int virtualNodes,
+    int resizingTo,
+    Map<String, Integer> datacenters) {
 
   /** Copies the vectors, the replicas and the columns. */
   public CollectionInfo {
     vectors = Map.copyOf(vectors);
     replicas = List.copyOf(replicas);
     columns = Collections.unmodifiableMap(new LinkedHashMap<>(columns));
+    datacenters = Map.copyOf(datacenters);
+  }
+
+  /** A collection with no active resize. */
+  public CollectionInfo(
+      String name,
+      int dimension,
+      Metric metric,
+      int hnswM,
+      int hnswEfConstruction,
+      int hnswEfSearch,
+      long maxVectors,
+      long memoryBudgetBytes,
+      long maxQps,
+      long storageQuotaBytes,
+      Index index,
+      Encoding encoding,
+      int ivfLists,
+      int ivfProbes,
+      Map<String, VectorInfo> vectors,
+      int replicationFactor,
+      Consistency writeConsistency,
+      Consistency readConsistency,
+      List<String> replicas,
+      boolean moving,
+      Map<String, ColumnInfo> columns,
+      Duration ttl,
+      int virtualNodes) {
+    this(
+        name,
+        dimension,
+        metric,
+        hnswM,
+        hnswEfConstruction,
+        hnswEfSearch,
+        maxVectors,
+        memoryBudgetBytes,
+        maxQps,
+        storageQuotaBytes,
+        index,
+        encoding,
+        ivfLists,
+        ivfProbes,
+        vectors,
+        replicationFactor,
+        writeConsistency,
+        readConsistency,
+        replicas,
+        moving,
+        columns,
+        ttl,
+        virtualNodes,
+        0,
+        Map.of());
   }
 
   /** A collection without columns. */
@@ -194,6 +252,13 @@ public record CollectionInfo(
     if (json.get("columns") instanceof Map<?, ?> named) {
       named.forEach((name, column) -> columns.put((String) name, ColumnInfo.of((Map<?, ?>) column)));
     }
+    Map<String, Integer> datacenters = new LinkedHashMap<>();
+    if (json.get("datacenters") instanceof Map<?, ?> copies) {
+      for (Object name : copies.keySet()) {
+        String datacenter = (String) name;
+        datacenters.put(datacenter, (int) Json.number(copies, datacenter));
+      }
+    }
     return new CollectionInfo(
         (String) json.get("name"),
         (int) Json.number(json, "dimension"),
@@ -219,6 +284,8 @@ public record CollectionInfo(
         Boolean.TRUE.equals(json.get("moving")),
         columns,
         Duration.ofSeconds(Json.number(json, "ttl_seconds")),
-        (int) Math.max(1, Json.number(json, "virtual_nodes")));
+        (int) Math.max(1, Json.number(json, "virtual_nodes")),
+        (int) Json.number(json, "resizing_to"),
+        datacenters);
   }
 }

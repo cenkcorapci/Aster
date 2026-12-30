@@ -30,13 +30,21 @@ Each step has `op` plus op-specific fields. Supported ops:
 | `createCollection` | `name` |
 | `configureCollection` | `name`, `dimension`, `metric` (`L2`/`DOT`/`COSINE`) |
 | `dropCollection` | `name` |
+| `updateCollection` | `name`, `virtualNodes`, optional `expect` / `expect_error` |
+| `describeCollection` | `name`, optional `expect` / `expect_error` |
 | `upsert` | `collection`, `id`, `vector`, optional `tags`, `consistency`, `timestampMicros` |
 | `get` | `collection`, `id`, optional `consistency`, `expect` / `expect_error` |
 | `remove` | `collection`, `id`, optional `consistency` |
 | `search` | `collection`, `vector`, optional `topK`, `efSearch`, `tags`, `consistency`, `expect` |
+
+The consistency values include `ONE`, `QUORUM`, `ALL`, `LOCAL_ONE`,
+`LOCAL_QUORUM` and `EACH_QUORUM`.
 
 Expectations:
 
 - `expect_error: true` — step must throw `AsterError`
 - `expect.id` / `expect.tags` — for `get`
 - `expect.first_id` / `expect.min_score` — for `search`
+- `expect.virtualNodes` / `expect.resizingTo` — for `updateCollection` and
+  `describeCollection`. The fixture pauses resize workers so the corpus can check the pending
+  layout deterministically.

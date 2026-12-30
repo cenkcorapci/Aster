@@ -171,6 +171,9 @@ pub enum Consistency {
     #[default]
     Quorum,
     All,
+    LocalOne,
+    LocalQuorum,
+    EachQuorum,
     /// Only reported: by a server that is not in a cluster, or as
     /// [`Metric::Unknown`].
     Unknown,
@@ -195,7 +198,10 @@ names!(Metric {
     Hamming = "hamming",
     Jaccard = "jaccard"
 });
-names!(Consistency { One = "one", Quorum = "quorum", All = "all" });
+names!(Consistency {
+    One = "one", Quorum = "quorum", All = "all",
+    LocalOne = "local_one", LocalQuorum = "local_quorum", EachQuorum = "each_quorum"
+});
 names!(Index { Hnsw = "hnsw", Ivf = "ivf", Flat = "flat" });
 names!(Encoding {
     Float32 = "float32",
@@ -479,28 +485,42 @@ impl Settings {
     }
 
     /// Divides the documents into this many parts, which each find their own nodes
-    /// in a cluster (server 1.9.0 or newer). Default 1, at most 64. Fixed once the
-    /// collection exists.
+    /// in a cluster. Default 1, at most 64. Changing this starts a resize.
     pub fn virtual_nodes(self, parts: u32) -> Self {
         self.set("virtual_nodes", parts.into())
     }
 
     /// In a cluster, how many nodes have a copy (server 1.8.0 or newer). Default
     /// that of the server, normally 3. Fixed once the collection exists.
+    pub fn datacenters(self, copies: &BTreeMap<String, u32>) -> Self {
+        let mut out = String::from("{");
+        for (i, (name, count)) in copies.iter().enumerate() {
+            if i != 0 {
+                out.push(',');
+            }
+            json::string(&mut out, name);
+            out.push(':');
+            out.push_str(&count.to_string());
+        }
+        out.push('}');
+        self.set_json("datacenters", out)
+    }
+
+    /// The number of copies in a cluster.
     pub fn replication_factor(self, copies: u32) -> Self {
         self.set("replication_factor", copies.into())
     }
 
     /// In a cluster, how many copies a write waits for. Default
-    /// [`Consistency::Quorum`]. Fixed once the collection exists; for single
-    /// requests there is [`Collection::with_consistency`].
+    /// [`Consistency::Quorum`]. Use [`Collection::with_consistency`] for
+    /// individual requests.
     pub fn write_consistency(self, level: Consistency) -> Self {
         self.set_json("write_consistency", format!("\"{}\"", level.name()))
     }
 
     /// In a cluster, how many copies a read or a search asks. Default
-    /// [`Consistency::Quorum`]. Fixed once the collection exists, as
-    /// [`Settings::write_consistency`].
+    /// [`Consistency::Quorum`]. Use [`Collection::with_consistency`] for
+    /// individual requests.
     pub fn read_consistency(self, level: Consistency) -> Self {
         self.set_json("read_consistency", format!("\"{}\"", level.name()))
     }
@@ -667,8 +687,11 @@ pub struct CollectionInfo {
     pub ttl: Duration,
     /// See [`Settings::virtual_nodes`]. 0 if the server is older than 1.9.0.
     pub virtual_nodes: u32,
+    /// Target part count while a resize is in progress.
+    pub resizing_to: Option<u32>,
     /// Only in a cluster, as the rest: how many nodes have a copy.
     pub replication_factor: u32,
+    pub datacenters: BTreeMap<String, u32>,
     pub write_consistency: Consistency,
     pub read_consistency: Consistency,
     /// The nodes that have a copy.
@@ -702,7 +725,9 @@ impl CollectionInfo {
             columns,
             ttl: Duration::from_secs(number(json, "ttl_seconds")),
             virtual_nodes: number(json, "virtual_nodes"),
+            resizing_to: json.get("resizing_to").and_then(Json::number),
             replication_factor: number(json, "replication_factor"),
+            datacenters: json.map("datacenters", Json::number)?,
             write_consistency: Consistency::read(json.get("write_consistency")),
             read_consistency: Consistency::read(json.get("read_consistency")),
             replicas: json.get("replicas").and_then(Json::items).map_or(Vec::new(), |names| {
@@ -748,6 +773,10 @@ pub struct Usage {
 pub struct ClusterNode {
     pub id: String,
     pub address: String,
+    pub datacenter: String,
+    pub rack: String,
+    pub state: String,
+    pub voter: bool,
     pub up: bool,
     /// Whether it takes requests.
     pub ready: bool,
@@ -763,6 +792,8 @@ pub struct Cluster {
     /// The node that answered.
     pub node_id: String,
     pub nodes: Vec<ClusterNode>,
+    pub epoch: u64,
+    pub settled: bool,
 }
 
 impl Cluster {
@@ -770,6 +801,10 @@ impl Cluster {
         let node = |json: &Json| ClusterNode {
             id: text(json, "id"),
             address: text(json, "address"),
+            datacenter: text(json, "datacenter"),
+            rack: text(json, "rack"),
+            state: text(json, "state"),
+            voter: flag(json, "voter"),
             up: flag(json, "up"),
             ready: flag(json, "ready"),
             error: text(json, "error"),
@@ -777,6 +812,8 @@ impl Cluster {
         Some(Self {
             enabled: json.get("enabled")?.bool()?,
             node_id: text(json, "node_id"),
+            epoch: number(json, "epoch"),
+            settled: flag(json, "settled"),
             nodes: json
                 .get("nodes")
                 .and_then(Json::items)
@@ -937,6 +974,13 @@ impl Client {
     /// The nodes of the cluster and their state (server 1.8.0 or newer).
     pub fn cluster(&self) -> Request<Cluster> {
         Request::new(self, "GET", "/v1/cluster".into(), Ok(String::new()), Cluster::read)
+    }
+
+    /// Starts removing a node. Force skips draining the node first.
+    pub fn remove_node(&self, id: &str, force: bool) -> Request<()> {
+        let query = if force { "?force=true" } else { "" };
+        let path = format!("/v1/cluster/nodes/{}{query}", escape(id));
+        Request::new(self, "DELETE", path, Ok(String::new()), |_| Some(()))
     }
 
     /// The searches that are running now, the longest first (server 1.9.0 or
@@ -1145,6 +1189,9 @@ impl Collection {
             Consistency::One => "?consistency=one",
             Consistency::Quorum => "?consistency=quorum",
             Consistency::All => "?consistency=all",
+            Consistency::LocalOne => "?consistency=local_one",
+            Consistency::LocalQuorum => "?consistency=local_quorum",
+            Consistency::EachQuorum => "?consistency=each_quorum",
             Consistency::Unknown => "",
         };
         Self { query, ..self.clone() }

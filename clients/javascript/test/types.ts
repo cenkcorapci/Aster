@@ -125,6 +125,7 @@ export const withColumns = async (): Promise<readonly Group[]> => {
   const info = await col.configure(ttlSeconds(expiry ?? 5), ivfProbes(3), efSearch(5));
   const column = info.columns?.title;
   const tokenizer = column?.search ? column.tokenizer : price;
+  await col.configure(replicationFactor(3), readConsistency("local_one"));
   const [query] = await aster.queries("types");
   if (query && tokenizer) await aster.stopQuery(query.id);
   const stopped: number = await aster.stopQueries("types");
@@ -158,10 +159,6 @@ export const refused = (col: Collection) => {
   aster.createCollection("a", { title: { dimension: 2 } }, index("flat"));
   // @ts-expect-error and its own encoding
   aster.createCollection("a", { title: { dimension: 2 } }, encoding("int8"));
-  // @ts-expect-error replication is fixed when a collection is created
-  col.configure(replicationFactor(3));
-  // @ts-expect-error so are consistency
-  col.configure(readConsistency("one"));
   // @ts-expect-error columns
   col.configure(columns({ a: "int" }));
   // @ts-expect-error and the index

@@ -321,6 +321,9 @@ struct CollectionInfo {
   std::string read_consistency = {};
   std::vector<std::string> replicas = {};  // the nodes that have a copy
   bool moving = false;  // copies are being moved to other nodes
+  std::optional<uint32_t> resizing_to =
+      {};  // target part count during a resize
+  std::map<std::string, uint32_t> datacenters = {};
 
   bool operator==(const CollectionInfo&) const = default;
 };
@@ -332,6 +335,10 @@ struct ClusterNode {
   bool up = false;
   bool ready = false;  // takes requests
   std::string error;   // what is wrong, or empty
+  std::string datacenter = {};
+  std::string rack = {};
+  std::string state = {};
+  bool voter = false;
 };
 
 // The state of a cluster. A single server is not `enabled` and has no nodes.
@@ -339,6 +346,8 @@ struct ClusterState {
   bool enabled = false;
   std::string node_id;  // the node that answered
   std::vector<ClusterNode> nodes;
+  uint64_t epoch = 0;
+  bool settled = false;
 };
 
 // Live numbers of a collection. Aster Cloud reports only the first two.
@@ -1246,6 +1255,9 @@ inline CollectionInfo ReadInfo(const Json& json) {
   info.ttl_seconds = json.Integer("ttl_seconds");
   info.virtual_nodes = static_cast<uint32_t>(
       std::max<int64_t>(json.Integer("virtual_nodes"), 1));
+  if (const int64_t target = json.Integer("resizing_to"); target > 0) {
+    info.resizing_to = static_cast<uint32_t>(target);
+  }
   info.replication_factor =
       static_cast<uint32_t>(json.Integer("replication_factor"));
   info.write_consistency = json.String("write_consistency");
@@ -1255,6 +1267,9 @@ inline CollectionInfo ReadInfo(const Json& json) {
       info.replicas.push_back(replica.text);
   }
   info.moving = json.True("moving");
+  info.datacenters = json.Map("datacenters", [](const Json& value) {
+    return static_cast<uint32_t>(value.Integer());
+  });
   return info;
 }
 
@@ -1269,6 +1284,26 @@ class SettingsBuilder {
   // Probes of searches that give none. Default a tenth of the lists, at
   // least 8.
   T& IvfProbes(uint32_t lists) { return Set("ivf_probes", lists); }
+  // The number of copies in a cluster.
+  T& ReplicationFactor(uint32_t copies) {
+    return Set("replication_factor", copies);
+  }
+  // The number of copies per data center. An empty map clears the policy.
+  T& Datacenters(const std::map<std::string, uint32_t>& copies) {
+    std::string json;
+    AppendMembers(json, copies, [](std::string& out, uint32_t count) {
+      out += std::to_string(count);
+    });
+    return SetJson("datacenters", std::move(json));
+  }
+  // In a cluster, how many copies a write waits for. Default "quorum".
+  T& WriteConsistency(std::string_view level) {
+    return Set("write_consistency", level);
+  }
+  // The same for reads and searches.
+  T& ReadConsistency(std::string_view level) {
+    return Set("read_consistency", level);
+  }
   // Most documents the collection may hold.
   T& MaxVectors(int64_t count) { return Set("max_vectors", count); }
   // Most memory for writes that are not on disk yet.
@@ -1939,6 +1974,10 @@ inline Query Collection::Match(std::string column, const SparseVector& sparse,
 // Changes to a running collection, from Collection::Configure.
 class Configuration : public detail::SettingsBuilder<Configuration> {
  public:
+  // Starts a resize to this many parts.
+  Configuration& VirtualNodes(uint32_t count) {
+    return Set("virtual_nodes", count);
+  }
   // Applies the changes and returns the new configuration.
   CollectionInfo Apply() const {
     return detail::ReadInfo(collection_.transport_->Call(
@@ -2006,23 +2045,8 @@ class CollectionBuilder : public detail::SettingsBuilder<CollectionBuilder> {
   CollectionBuilder& IvfLists(uint32_t lists) {
     return Set("ivf_lists", lists);
   }
-  // In a cluster (server 1.8.0 or newer): how many nodes have a copy. Default
-  // that of the server, normally 3.
-  CollectionBuilder& ReplicationFactor(uint32_t copies) {
-    return Set("replication_factor", copies);
-  }
-  // In a cluster: how many copies a write waits for, "one", "quorum" (default)
-  // or "all".
-  CollectionBuilder& WriteConsistency(std::string_view level) {
-    return Set("write_consistency", level);
-  }
-  // The same for reads and searches.
-  CollectionBuilder& ReadConsistency(std::string_view level) {
-    return Set("read_consistency", level);
-  }
   // In a cluster: splits the collection into so many parts, up to 64, that each
-  // find their own nodes (server 1.9.0 or newer). Default 1. These four are
-  // fixed once the collection exists.
+  // find their own nodes. Default 1.
   CollectionBuilder& VirtualNodes(uint32_t count) {
     return Set("virtual_nodes", count);
   }
@@ -2132,17 +2156,28 @@ class Client {
     const detail::Json json = transport_->Call("GET", "/v1/cluster");
     ClusterState out{.enabled = json.True("enabled"),
                      .node_id = json.String("node_id"),
-                     .nodes = {}};
+                     .nodes = {},
+                     .epoch = static_cast<uint64_t>(json.Integer("epoch")),
+                     .settled = json.True("settled")};
     if (const detail::Json* nodes = json.Find("nodes"); nodes != nullptr) {
       for (const detail::Json& node : nodes->items) {
         out.nodes.push_back({.id = node.String("id"),
                              .address = node.String("address"),
                              .up = node.True("up"),
                              .ready = node.True("ready"),
-                             .error = node.String("error")});
+                             .error = node.String("error"),
+                             .datacenter = node.String("datacenter"),
+                             .rack = node.String("rack"),
+                             .state = node.String("state"),
+                             .voter = node.True("voter")});
       }
     }
     return out;
+  }
+  // Starts removing a node. Force skips draining the node first.
+  void RemoveNode(std::string_view id, bool force = false) const {
+    transport_->Call("DELETE", "/v1/cluster/nodes/" + detail::EscapePath(id) +
+                                   (force ? "?force=true" : ""));
   }
   // The searches that are running, longest first (server 1.9.0 or newer). With
   // a name, only those of clients that have it (ClientBuilder::Name).

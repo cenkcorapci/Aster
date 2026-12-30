@@ -678,6 +678,9 @@ class LiveServerTests(unittest.TestCase):
         col = self.client.create_collection("levels", 2)
         col.upsert("a", [1, 0], consistency="ALL")
         self.assertEqual(col.with_consistency("one").get("a").id, "a")
+        with self.assertRaises(AsterError) as cm:
+            col.configure(read_consistency="local_one")
+        self.assertEqual(cm.exception.status, 400)
         col.drop()
 
 
@@ -690,18 +693,26 @@ class ClusterTests(unittest.TestCase):
         cluster = client.cluster()
         self.assertTrue(cluster["enabled"])
         self.assertEqual([n["id"] for n in cluster["nodes"]], ["n1", "n2", "n3"])
+        self.assertEqual([n["datacenter"] for n in cluster["nodes"]], ["west", "west", "east"])
+        self.assertEqual(cluster["nodes"][2]["rack"], "rack3")
+        self.assertTrue(cluster["settled"])
+        with self.assertRaises(NotFoundError):
+            client.remove_node("missing", force=True)
         col = (
             client.new_collection("py-cluster")
             .dimension(2)
-            .replication(2, write="all", read="ONE")
+            .datacenters({"west": 1, "east": 1})
+            .replication(write="each_quorum", read="LOCAL_QUORUM")
             .create()
         )
         try:
             info = col.info()
             self.assertEqual(info["replication_factor"], 2)
-            self.assertEqual((info["write_consistency"], info["read_consistency"]), ("all", "one"))
+            self.assertEqual(info["write_consistency"], "each_quorum")
+            self.assertEqual(info["read_consistency"], "local_quorum")
+            self.assertEqual(info["datacenters"], {"west": 1, "east": 1})
             self.assertEqual(len(info["replicas"]), 2)
-            careful = col.with_consistency("all")
+            careful = col.with_consistency("each_quorum")
             careful.upsert("a", [1, 0])
             careful.upsert_batch([{"id": "b", "vector": [0, 1]}])
             self.assertEqual(careful.get("a").id, "a")
@@ -709,11 +720,23 @@ class ClusterTests(unittest.TestCase):
             self.assertEqual([h.id for h in col.search([1, 0], consistency="QUORUM")], ["a", "b"])
             careful.delete("b")
             self.assertIsNone(col.get("b", consistency="all"))
-            split = client.new_collection("py-parts").dimension(2).virtual_nodes(8).create()
-            self.assertEqual(split.info()["virtual_nodes"], 8)
-            split.upsert_batch([{"id": str(i), "vector": [1, i]} for i in range(50)])
-            self.assertEqual([h.id for h in split.query([1, 0]).top_k(3)], ["0", "1", "2"])
-            split.drop()
+            changed = col.configure(read_consistency="LOCAL_ONE", write_consistency="QUORUM")
+            self.assertEqual(changed["read_consistency"], "local_one")
+            self.assertEqual(changed["write_consistency"], "quorum")
+            split = client.new_collection("py-parts").dimension(2).virtual_nodes(4).create()
+            try:
+                self.assertEqual(split.info()["virtual_nodes"], 4)
+                split.upsert_batch([{"id": str(i), "vector": [1, i]} for i in range(50)])
+                resized = split.configure(virtual_nodes=2)
+                self.assertEqual(resized.get("resizing_to", resized["virtual_nodes"]), 2)
+                deadline = time.monotonic() + 30
+                while resized["virtual_nodes"] != 2 and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                    resized = split.info()
+                self.assertEqual(resized["virtual_nodes"], 2)
+                self.assertEqual([h.id for h in split.query([1, 0]).top_k(3)], ["0", "1", "2"])
+            finally:
+                split.drop()
             with self.assertRaises(AsterError) as cm:
                 col.get("a", consistency="most")
             self.assertEqual(cm.exception.status, 400)

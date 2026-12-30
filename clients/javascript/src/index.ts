@@ -43,7 +43,7 @@ export type Encoding = "float32" | "float16" | "int10" | "int8" | "binary" | "bi
 export type Fusion = "rank" | "score";
 
 /** How many replicas in a cluster a request waits for. */
-export type Consistency = "one" | "quorum" | "all";
+export type Consistency = "one" | "quorum" | "all" | "local_one" | "local_quorum" | "each_quorum";
 
 /**
  * What a column holds: `int` has 64 bits, `bignumber` is an exact decimal of up to
@@ -260,7 +260,7 @@ interface SharedSettings extends GraphAndListSettings {
   readonly ttlSeconds?: number;
   /**
    * Parts of the collection, 1 to 64, that each find their own nodes in a cluster.
-   * Fixed once the collection exists. Default 1.
+   * Default 1. Changing this starts a resize.
    */
   readonly virtualNodes?: number;
   readonly maxVectors?: number;
@@ -270,11 +270,13 @@ interface SharedSettings extends GraphAndListSettings {
   readonly maxQps?: number;
   /** Size of the vectors: count x dimension x 4 bytes. */
   readonly storageQuotaBytes?: number;
-  /** In a cluster: how many nodes have a copy. Default that of the server, normally 3. Fixed. */
+  /** In a cluster: how many nodes have a copy. Default that of the server, normally 3. */
   readonly replicationFactor?: number;
-  /** In a cluster: how many copies a write waits for. Default `quorum`. Fixed. */
+  /** Copy counts by data center. Configure with an empty object to clear the policy. */
+  readonly datacenters?: Readonly<Record<string, number>>;
+  /** In a cluster: how many copies a write waits for. Default `quorum`. */
   readonly writeConsistency?: Consistency;
-  /** In a cluster: how many copies a read or a search asks. Default `quorum`. Fixed. */
+  /** In a cluster: how many copies a read or a search asks. Default `quorum`. */
   readonly readConsistency?: Consistency;
 }
 
@@ -299,7 +301,12 @@ type Changeable =
   | "memoryBudgetBytes"
   | "maxQps"
   | "storageQuotaBytes"
-  | "ttlSeconds";
+  | "ttlSeconds"
+  | "virtualNodes"
+  | "replicationFactor"
+  | "datacenters"
+  | "writeConsistency"
+  | "readConsistency";
 
 /** The settings that `configure` can change. The others are fixed once the collection exists. */
 export type Configuration = Pick<Settings, Changeable> & {
@@ -329,6 +336,8 @@ export interface VectorConfig extends GraphAndListSettings {
  */
 export interface CollectionInfo extends Settings {
   readonly name: string;
+  /** Target part count while a resize is in progress. */
+  readonly resizingTo?: number;
   /** With named vectors, their total. 0 without vectors. */
   readonly dimension: number;
   /** Undefined without vectors and with named ones: each has its own, in `vectors`. */
@@ -346,6 +355,10 @@ export interface CollectionInfo extends Settings {
 export interface ClusterNode {
   readonly id: string;
   readonly address: string;
+  readonly datacenter?: string;
+  readonly rack?: string;
+  readonly state?: "joining" | "normal" | "leaving" | "removed";
+  readonly voter?: boolean;
   readonly up: boolean;
   /** Whether it takes requests. */
   readonly ready: boolean;
@@ -359,6 +372,8 @@ export interface Cluster {
   /** The node that answered. */
   readonly nodeId?: string;
   readonly nodes: readonly ClusterNode[];
+  readonly epoch?: number;
+  readonly settled?: boolean;
 }
 
 /** Aster Cloud reports only `vectors` and `segments`; the others are then 0. */
@@ -495,7 +510,7 @@ export interface Collection {
   /**
    * Changes settings of the running collection (server 1.6.0 or newer), such as
    * `configure(maxVectors(1_000_000), efSearch(128))`. The others stay as they
-   * are. Indexes, columns and replication are fixed. Resolves to the new configuration.
+   * are. Indexes and columns are fixed. Resolves to the new configuration.
    */
   readonly configure: (...changes: Change<Configuration>[]) => Promise<CollectionInfo>;
   readonly stats: () => Promise<CollectionStats>;
@@ -527,6 +542,8 @@ export interface Aster {
   readonly usage: () => Promise<Usage>;
   /** The nodes of the cluster and their state (server 1.8.0 or newer). */
   readonly cluster: () => Promise<Cluster>;
+  /** Starts removing a node. Force skips draining the node first. */
+  readonly removeNode: (id: string, force?: boolean) => Promise<void>;
   /**
    * The searches that are running, longest first (server 1.9.0 or newer). With a name,
    * only those of clients with that `name`.
@@ -740,8 +757,8 @@ const changeable =
  * `columns({ title: { type: "string", search: true }, price: "float" })`.
  */
 export const columns = setting("columns");
-/** Parts of a collection that each find their own nodes in a cluster, for `createCollection`. */
-export const virtualNodes = setting("virtualNodes");
+/** Parts of a collection that each find their own nodes in a cluster. */
+export const virtualNodes = changeable("virtualNodes");
 
 /** How vectors are searched, for `createCollection`. Default `hnsw`. */
 export const index =
@@ -768,12 +785,14 @@ export const memoryBudgetBytes = changeable("memoryBudgetBytes");
 export const maxQps = changeable("maxQps");
 /** Largest size of the vectors, count x dimension x 4 bytes; 0 is unlimited. */
 export const storageQuotaBytes = changeable("storageQuotaBytes");
-/** In a cluster: how many nodes have a copy, for `createCollection`. */
-export const replicationFactor = setting("replicationFactor");
-/** In a cluster: how many copies a write waits for, for `createCollection`. */
-export const writeConsistency = setting("writeConsistency");
-/** In a cluster: how many copies a read or a search asks, for `createCollection`. */
-export const readConsistency = setting("readConsistency");
+/** In a cluster: how many nodes have a copy. */
+export const replicationFactor = changeable("replicationFactor");
+/** Copy counts by data center. */
+export const datacenters = changeable("datacenters");
+/** In a cluster: how many copies a write waits for. */
+export const writeConsistency = changeable("writeConsistency");
+/** In a cluster: how many copies a read or a search asks. */
+export const readConsistency = changeable("readConsistency");
 
 // What a collection and a named vector have in common.
 const encodeConfig = (config: Omit<VectorConfig, "dimension">) => ({
@@ -812,6 +831,7 @@ const encodeSettings = (settings: Settings | NamedSettings | Configuration) => (
   max_qps: settings.maxQps,
   storage_quota_bytes: settings.storageQuotaBytes,
   replication_factor: settings.replicationFactor,
+  datacenters: settings.datacenters,
   write_consistency: settings.writeConsistency,
   read_consistency: settings.readConsistency,
 });
@@ -843,11 +863,13 @@ const decodeInfo = (json: any): CollectionInfo =>
       mapValues<object, ColumnConfig>(json.columns, (column) => renameKeys(column, camelCase)),
     ttlSeconds: json.ttl_seconds,
     virtualNodes: json.virtual_nodes,
+    resizingTo: json.resizing_to,
     maxVectors: json.max_vectors,
     memoryBudgetBytes: json.memory_budget_bytes,
     maxQps: json.max_qps,
     storageQuotaBytes: json.storage_quota_bytes,
     replicationFactor: json.replication_factor,
+    datacenters: json.datacenters,
     writeConsistency: json.write_consistency,
     readConsistency: json.read_consistency,
     replicas: json.replicas,
@@ -1157,8 +1179,12 @@ export const connect = (url: string, config: Config = {}): Aster => {
       return { collections, vectors: vectors_estimate, upserts, deletes, searches, gets };
     },
     cluster: async () => {
-      const { enabled, node_id: nodeId, nodes = [] } = await send("GET", "/v1/cluster");
-      return withoutUndefined({ enabled, nodeId, nodes });
+      const { enabled, node_id: nodeId, nodes = [], epoch, settled } = await send("GET", "/v1/cluster");
+      return withoutUndefined({ enabled, nodeId, nodes, epoch, settled });
+    },
+    removeNode: async (id: string, force = false) => {
+      const query = force ? "?force=true" : "";
+      await send("DELETE", `/v1/cluster/nodes/${encodeURIComponent(id)}${query}`);
     },
     queries: async (name?: string) => {
       const filter = name === undefined ? "" : `?client=${encodeURIComponent(name)}`;

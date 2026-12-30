@@ -690,29 +690,42 @@ class IntegrationTest {
     assertTrue(cluster.enabled());
     assertEquals("n1", cluster.nodeId());
     assertEquals(List.of("n1", "n2", "n3"), cluster.nodes().stream().map(Cluster.Node::id).toList());
+    assertEquals("east", cluster.nodes().get(2).datacenter());
+    assertEquals("rack3", cluster.nodes().get(2).rack());
+    assertTrue(cluster.settled());
+    assertStatus(404, () -> client.removeNode("missing", true));
+    Map<String, Integer> copies = Map.of("east", 1, "west", 1);
     Collection col =
         client
             .newCollection("java-cluster")
             .dimension(2)
             .metric(Metric.L2)
-            .replicationFactor(2)
-            .writeConsistency(Consistency.ALL)
-            .readConsistency(Consistency.ONE)
+            .datacenters(copies)
+            .writeConsistency(Consistency.EACH_QUORUM)
+            .readConsistency(Consistency.LOCAL_QUORUM)
             .create();
     try {
       CollectionInfo info = col.info();
       assertEquals(2, info.replicationFactor());
       assertEquals(2, info.replicas().size());
-      assertEquals(Consistency.ALL, info.writeConsistency());
-      assertEquals(Consistency.ONE, info.readConsistency());
-      Collection careful = col.withConsistency(Consistency.ALL);
+      assertEquals(copies, info.datacenters());
+      assertEquals(Consistency.EACH_QUORUM, info.writeConsistency());
+      assertEquals(Consistency.LOCAL_QUORUM, info.readConsistency());
+      Collection careful = col.withConsistency(Consistency.EACH_QUORUM);
       careful.upsert(Document.builder("a").vector(1, 0).build());
       careful.upsertBatch(List.of(Document.builder("b").vector(0, 1).build()));
       assertEquals(List.of("a", "b"), ids(careful.query(1, 0).run()));
       careful.delete("b");
       assertTrue(careful.get("b").isEmpty());
-      info = col.configure().maxVectors(100).apply();
-      assertEquals(List.of(2, 1), List.of(info.replicationFactor(), info.virtualNodes()));
+      info =
+          col.configure()
+              .maxVectors(100)
+              .virtualNodes(2)
+              .readConsistency(Consistency.LOCAL_ONE)
+              .apply();
+      assertEquals(2, info.replicationFactor());
+      assertEquals(Consistency.LOCAL_ONE, info.readConsistency());
+      assertEquals(2, info.resizingTo() == 0 ? info.virtualNodes() : info.resizingTo());
       Collection split =
           client.newCollection("java-parts").dimension(2).metric(Metric.L2).virtualNodes(8).create();
       try {

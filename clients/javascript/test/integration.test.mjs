@@ -8,6 +8,7 @@ import {
   candidates,
   columns,
   connect,
+  datacenters,
   document,
   efSearch,
   fastTags,
@@ -498,23 +499,27 @@ test("api key", { skip: !authUrl && "ASTER_AUTH_URL not set" }, async () => {
 
 test("cluster", { skip: !process.env.ASTER_CLUSTER_URL && "ASTER_CLUSTER_URL not set" }, async () => {
   const cluster = connect(process.env.ASTER_CLUSTER_URL, { apiKey: process.env.ASTER_AUTH_KEY });
-  const { enabled, nodeId, nodes } = await cluster.cluster();
+  const { enabled, nodeId, nodes, settled } = await cluster.cluster();
   assert.deepEqual([enabled, nodeId, nodes.map((n) => n.id)], [true, "n1", ["n1", "n2", "n3"]]);
+  assert.deepEqual(nodes.map((n) => n.datacenter), ["west", "west", "east"]);
+  assert.equal(nodes[2].rack, "rack3");
+  assert.equal(settled, true);
+  await assert.rejects(cluster.removeNode("missing", true), (e) => e.status === 404);
+  const copies = { west: 1, east: 1 };
   const col = await cluster.createCollection(
-    "js-cluster", 2, "l2", replicationFactor(2), writeConsistency("all"), readConsistency("one"));
+    "js-cluster", 2, "l2", datacenters(copies), writeConsistency("each_quorum"), readConsistency("local_quorum"));
   try {
-    const { replicas, writeConsistency: write, readConsistency: read } = await col.info();
-    assert.deepEqual([replicas.length, write, read], [2, "all", "one"]);
-    const careful = col.withConsistency("all");
+    const { replicas, writeConsistency: write, readConsistency: read, datacenters: policy } = await col.info();
+    assert.deepEqual([replicas.length, write, read, policy], [2, "each_quorum", "local_quorum", copies]);
+    const careful = col.withConsistency("each_quorum");
     await careful.upsert(document("a", [1, 0]));
     await careful.upsertAll([document("b", [0, 1])]);
     assert.equal((await careful.get("a")).id, "a");
     assert.deepEqual(ids(await careful.search([1, 0])), ["a", "b"]);
     await careful.remove("b");
     assert.equal(await careful.get("b"), undefined);
-    for (const fixed of [replicationFactor(3), readConsistency("quorum"), writeConsistency("one")]) {
-      await assert.rejects(col.configure(fixed), (e) => e.status === 400);
-    }
+    const changed = await col.configure(readConsistency("local_one"), writeConsistency("quorum"));
+    assert.deepEqual([changed.readConsistency, changed.writeConsistency], ["local_one", "quorum"]);
     const split = await cluster.createCollection("js-parts", 2, "cosine", virtualNodes(8));
     try {
       assert.equal((await split.info()).virtualNodes, 8);
@@ -524,6 +529,8 @@ test("cluster", { skip: !process.env.ASTER_CLUSTER_URL && "ASTER_CLUSTER_URL not
       await split.drop();
     }
     await assert.rejects(col.withConsistency("most").get("a"), (e) => e.status === 400);
+    const resized = await col.configure(virtualNodes(2));
+    assert.equal(resized.resizingTo ?? resized.virtualNodes, 2);
   } finally {
     await col.drop();
   }
@@ -531,6 +538,9 @@ test("cluster", { skip: !process.env.ASTER_CLUSTER_URL && "ASTER_CLUSTER_URL not
 
 test("a single server is not a cluster", live, async () => {
   assert.deepEqual(await connect(url).cluster(), { enabled: false, nodes: [] });
+  await withCollection("standalone-consistency", 2, "l2", async (col) => {
+    await assert.rejects(col.configure(readConsistency("local_one")), (e) => e.status === 400);
+  });
 });
 
 test("options are pure", () => {
