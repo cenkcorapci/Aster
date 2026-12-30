@@ -13,12 +13,21 @@ CACHE = Path(os.environ.get("ASTER_BENCH_CACHE", "~/.cache/aster-bench")).expand
 
 # Files published by ann-benchmarks.com; sha256 pinned on first verified use.
 HDF5 = {
-    "sift": ("sift-128-euclidean", "l2",
-             "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984"),
-    "glove": ("glove-100-angular", "cosine",
-              "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4"),
-    "fashion-mnist": ("fashion-mnist-784-euclidean", "l2",
-                      "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07"),
+    "sift": (
+        "sift-128-euclidean",
+        "l2",
+        "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+    ),
+    "glove": (
+        "glove-100-angular",
+        "cosine",
+        "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+    ),
+    "fashion-mnist": (
+        "fashion-mnist-784-euclidean",
+        "l2",
+        "7f24e5122b71346346686a6ea80e08d9145b9c020f9f2db4c4c799dfcfc96a07",
+    ),
 }
 
 
@@ -94,8 +103,7 @@ def load(name, n, n_tuning, n_queries, k=100, seed=42):
         dim = int(name.split("-")[1])
         x = _clustered(n + n_tuning + n_queries, dim, seed)
         base, rest, metric = x[:n], x[n:], "cosine"
-        source = {"source": "synthetic: 256 Gaussian clusters, unit-normalized",
-                  "seed": seed}
+        source = {"source": "synthetic: 256 Gaussian clusters, unit-normalized", "seed": seed}
     else:
         import h5py
 
@@ -114,26 +122,37 @@ def load(name, n, n_tuning, n_queries, k=100, seed=42):
                 raise ValueError(f"{name} has only {len(f['train'])} base vectors")
             base = f["train"][:n].astype(np.float32)
             rest = f["test"][: n_tuning + n_queries].astype(np.float32)
-        source = {"source": url, "sha256": digest,
-                  "subset": f"first {n} train rows; queries from the test split"}
+        source = {
+            "source": url,
+            "sha256": digest,
+            "subset": f"first {n} train rows; queries from the test split",
+        }
     if len(rest) < n_tuning + n_queries:
         raise ValueError(f"{name}: not enough queries")
     k = min(k, n)
     gt = _cached_gt(base, rest, k, metric)
-    prov = {**source, "name": name, "metric": metric, "n": n,
-            "dim": int(base.shape[1]), "tuning_queries": n_tuning,
-            "queries": n_queries, "base_sha256": array_sha256(base),
-            "queries_sha256": array_sha256(rest[n_tuning:]),
-            "gt_sha256": array_sha256(gt[n_tuning:]),
-            "gt_method": "blocked NumPy brute force, float64 rescoring, "
-                         "ties by lower id"}
-    return Dataset(name, metric, base, rest[:n_tuning], rest[n_tuning:],
-                   gt[:n_tuning], gt[n_tuning:], prov)
+    prov = {
+        **source,
+        "name": name,
+        "metric": metric,
+        "n": n,
+        "dim": int(base.shape[1]),
+        "tuning_queries": n_tuning,
+        "queries": n_queries,
+        "base_sha256": array_sha256(base),
+        "queries_sha256": array_sha256(rest[n_tuning:]),
+        "gt_sha256": array_sha256(gt[n_tuning:]),
+        "gt_method": "blocked NumPy brute force, float64 rescoring, ties by lower id",
+    }
+    return Dataset(
+        name, metric, base, rest[:n_tuning], rest[n_tuning:], gt[:n_tuning], gt[n_tuning:], prov
+    )
 
 
 def _cached_gt(base, queries, k, metric):
-    key = hashlib.sha256(json.dumps(
-        [array_sha256(base), array_sha256(queries), k, metric, 1]).encode()).hexdigest()
+    key = hashlib.sha256(
+        json.dumps([array_sha256(base), array_sha256(queries), k, metric, 1]).encode()
+    ).hexdigest()
     path = CACHE / "gt" / f"{key[:32]}.npy"
     if path.exists():
         return np.load(path)

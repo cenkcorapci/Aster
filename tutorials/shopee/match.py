@@ -4,9 +4,9 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import random
 import uuid
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -51,8 +51,10 @@ def split_groups(rows):
     groups = np.array(sorted(rows.label_group.unique()))
     np.random.default_rng(SEED).shuffle(groups)
     a, b = int(len(groups) * 0.8), int(len(groups) * 0.9)
-    return tuple(np.flatnonzero(rows.label_group.isin(part).to_numpy())
-                 for part in (groups[:a], groups[a:b], groups[b:]))
+    return tuple(
+        np.flatnonzero(rows.label_group.isin(part).to_numpy())
+        for part in (groups[:a], groups[a:b], groups[b:])
+    )
 
 
 def gallery_queries(rows, indices):
@@ -78,15 +80,20 @@ def extract(args, rows):
     tokenizer = AutoTokenizer.from_pretrained(TEXT_MODEL, revision=TEXT_REVISION)
     text_model = AutoModel.from_pretrained(TEXT_MODEL, revision=TEXT_REVISION).to(target).eval()
     processor = CLIPProcessor.from_pretrained(IMAGE_MODEL, revision=IMAGE_REVISION)
-    image_model = CLIPVisionModelWithProjection.from_pretrained(
-        IMAGE_MODEL, revision=IMAGE_REVISION
-    ).to(target).eval()
+    image_model = (
+        CLIPVisionModelWithProjection.from_pretrained(IMAGE_MODEL, revision=IMAGE_REVISION)
+        .to(target)
+        .eval()
+    )
     texts, images = [], []
     for start in tqdm(range(0, len(rows), args.batch_size), desc="embedding"):
-        batch = rows.iloc[start:start + args.batch_size]
+        batch = rows.iloc[start : start + args.batch_size]
         encoded = tokenizer(
             ["passage: " + s for s in batch.title.astype(str)],
-            max_length=128, truncation=True, padding=True, return_tensors="pt",
+            max_length=128,
+            truncation=True,
+            padding=True,
+            return_tensors="pt",
         ).to(target)
         out = text_model(**encoded).last_hidden_state
         mask = encoded["attention_mask"].unsqueeze(-1)
@@ -100,7 +107,9 @@ def extract(args, rows):
         texts.append(F.normalize(text, dim=1).cpu().numpy())
         images.append(F.normalize(image, dim=1).cpu().numpy())
     digest = hashlib.sha256((args.data / f"{args.dataset}.csv").read_bytes()).hexdigest()
-    np.savez_compressed(args.features, text=np.concatenate(texts), image=np.concatenate(images), csv_sha256=digest)
+    np.savez_compressed(
+        args.features, text=np.concatenate(texts), image=np.concatenate(images), csv_sha256=digest
+    )
     print("saved", args.features)
 
 
@@ -131,13 +140,17 @@ def train(args, rows, text, image):
     counts = train_rows.label_group.value_counts()
     indices = indices[train_rows.label_group.map(counts).to_numpy() >= 2]
     labels, _ = pd.factorize(rows.iloc[indices].label_group, sort=True)
-    data = TensorDataset(torch.from_numpy(text[indices]), torch.from_numpy(image[indices]),
-                         torch.from_numpy(labels))
-    sampler = samplers.MPerClassSampler(labels, m=2, batch_size=args.batch_size,
-                                         length_before_new_iter=len(indices))
+    data = TensorDataset(
+        torch.from_numpy(text[indices]), torch.from_numpy(image[indices]), torch.from_numpy(labels)
+    )
+    sampler = samplers.MPerClassSampler(
+        labels, m=2, batch_size=args.batch_size, length_before_new_iter=len(indices)
+    )
     loader = DataLoader(data, batch_size=args.batch_size, sampler=sampler, drop_last=True)
     target = device()
-    heads = nn.ModuleDict({"text": Projection(text.shape[1]), "image": Projection(image.shape[1])}).to(target)
+    heads = nn.ModuleDict(
+        {"text": Projection(text.shape[1]), "image": Projection(image.shape[1])}
+    ).to(target)
     loss_fn = losses.MultiSimilarityLoss()
     optimizer = torch.optim.AdamW(heads.parameters(), lr=args.lr, weight_decay=0)
     for epoch in range(args.epochs):
@@ -150,8 +163,10 @@ def train(args, rows, text, image):
             optimizer.step()
             total += loss.item()
         print(f"epoch {epoch + 1}: loss {total / len(loader):.4f}", flush=True)
-        torch.save({"state": heads.cpu().state_dict(), "epoch": epoch + 1},
-                   args.output / f"epoch-{epoch + 1}.pt")
+        torch.save(
+            {"state": heads.cpu().state_dict(), "epoch": epoch + 1},
+            args.output / f"epoch-{epoch + 1}.pt",
+        )
         heads.to(target)
 
 
@@ -159,30 +174,46 @@ def train(args, rows, text, image):
 def projected(text, image, checkpoint):
     heads = nn.ModuleDict({"text": Projection(text.shape[1]), "image": Projection(image.shape[1])})
     if checkpoint:
-        heads.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True)["state"])
+        heads.load_state_dict(
+            torch.load(checkpoint, map_location="cpu", weights_only=True)["state"]
+        )
     heads.eval()
-    return (heads["text"](torch.from_numpy(text)).numpy(),
-            heads["image"](torch.from_numpy(image)).numpy())
+    return (
+        heads["text"](torch.from_numpy(text)).numpy(),
+        heads["image"](torch.from_numpy(image)).numpy(),
+    )
 
 
 def create_index(rows, indices, text, image):
-    client = Client.builder().url(os.environ.get("ASTER_URL", "http://127.0.0.1:8080")).timeout(120).build()
+    client = (
+        Client.builder()
+        .url(os.environ.get("ASTER_URL", "http://127.0.0.1:8080"))
+        .timeout(120)
+        .build()
+    )
     name = "shopee-" + uuid.uuid4().hex
     try:
-        collection = (client.new_collection(name)
-                      .vector("title", dimension=text.shape[1], metric="cosine")
-                      .vector("image", dimension=image.shape[1], metric="cosine")
-                      .column("words", "text", search=True).create())
+        collection = (
+            client.new_collection(name)
+            .vector("title", dimension=text.shape[1], metric="cosine")
+            .vector("image", dimension=image.shape[1], metric="cosine")
+            .column("words", "text", search=True)
+            .create()
+        )
     except BaseException:
         client.close()
         raise
     try:
         for start in tqdm(range(0, len(indices), 100), desc="indexing"):
             documents = [
-                (Document.builder(str(rows.posting_id[i]))
-                 .vector("title", text[i].tolist()).vector("image", image[i].tolist())
-                 .columns(words=str(rows.title[i])[:2000]).build())
-                for i in indices[start:start + 100]
+                (
+                    Document.builder(str(rows.posting_id[i]))
+                    .vector("title", text[i].tolist())
+                    .vector("image", image[i].tolist())
+                    .columns(words=str(rows.title[i])[:2000])
+                    .build()
+                )
+                for i in indices[start : start + 100]
             ]
             collection.upsert_batch(documents)
     except BaseException:
@@ -195,8 +226,9 @@ def create_index(rows, indices, text, image):
 
 
 def hybrid(query, words, args):
-    return (query.weights({"title": args.title_weight, "image": args.image_weight})
-            .match("words", words, weight=args.word_weight))
+    return query.weights({"title": args.title_weight, "image": args.image_weight}).match(
+        "words", words, weight=args.word_weight
+    )
 
 
 def evaluate(args, rows, text, image):
@@ -216,17 +248,25 @@ def evaluate(args, rows, text, image):
                 "title": collection.query({"title": title}),
                 "image": collection.query({"image": picture}),
                 "vectors": collection.query({"title": title, "image": picture}).weights(
-                    {"title": args.title_weight, "image": args.image_weight}),
-                "hybrid": hybrid(collection.query({"title": title, "image": picture}),
-                                 str(rows.title[i])[:2000], args),
+                    {"title": args.title_weight, "image": args.image_weight}
+                ),
+                "hybrid": hybrid(
+                    collection.query({"title": title, "image": picture}),
+                    str(rows.title[i])[:2000],
+                    args,
+                ),
             }
             for key, query in searches.items():
                 hits = query.top_k(1).run()
                 correct[key] += int(bool(hits) and label[hits[0].id] == rows.label_group[i])
-        result = {"split": args.split, "queries": len(queries), "gallery": len(gallery),
-                  "checkpoint": str(args.checkpoint) if args.checkpoint else "pretrained",
-                  "weights": [args.title_weight, args.image_weight, args.word_weight],
-                  "top1": {k: v / len(queries) for k, v in correct.items()}}
+        result = {
+            "split": args.split,
+            "queries": len(queries),
+            "gallery": len(gallery),
+            "checkpoint": str(args.checkpoint) if args.checkpoint else "pretrained",
+            "weights": [args.title_weight, args.image_weight, args.word_weight],
+            "top1": {k: v / len(queries) for k, v in correct.items()},
+        }
         print(json.dumps(result, indent=2))
     finally:
         try:
@@ -244,13 +284,18 @@ def matching(args, rows, text, image):
         indices = np.arange(len(rows))
     client, collection = create_index(rows, indices, text, image)
     try:
-        thresholds = np.linspace(0, (args.title_weight + args.image_weight + args.word_weight) / 61, 201)
+        thresholds = np.linspace(
+            0, (args.title_weight + args.image_weight + args.word_weight) / 61, 201
+        )
         totals = np.zeros(len(thresholds))
         submissions = []
         for i in tqdm(indices, desc=args.command):
             posting_id = str(rows.posting_id[i])
-            hits = hybrid(collection.like(posting_id), str(rows.title[i])[:2000], args).top_k(
-                args.max_matches - 1).run()
+            hits = (
+                hybrid(collection.like(posting_id), str(rows.title[i])[:2000], args)
+                .top_k(args.max_matches - 1)
+                .run()
+            )
             if args.command == "calibrate":
                 truth = groups[rows.label_group[i]]
                 for n, threshold in enumerate(thresholds):
@@ -261,12 +306,23 @@ def matching(args, rows, text, image):
                 submissions.append((posting_id, " ".join(predicted)))
         if args.command == "calibrate":
             best = int(np.argmax(totals))
-            print(json.dumps({"split": "valid", "queries": len(indices),
-                              "max_matches": args.max_matches, "threshold": float(thresholds[best]),
-                              "weights": [args.title_weight, args.image_weight, args.word_weight],
-                              "mean_f1": float(totals[best] / len(indices))}, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "split": "valid",
+                        "queries": len(indices),
+                        "max_matches": args.max_matches,
+                        "threshold": float(thresholds[best]),
+                        "weights": [args.title_weight, args.image_weight, args.word_weight],
+                        "mean_f1": float(totals[best] / len(indices)),
+                    },
+                    indent=2,
+                )
+            )
         else:
-            pd.DataFrame(submissions, columns=["posting_id", "matches"]).to_csv(args.submission, index=False)
+            pd.DataFrame(submissions, columns=["posting_id", "matches"]).to_csv(
+                args.submission, index=False
+            )
             print("wrote", args.submission)
     finally:
         try:

@@ -138,8 +138,8 @@ VERSION_H_CONTENT=$(cat <<EOF
 #define ASTER_VERSION_STRING "${NEW_VERSION}"
 
 // True when (major, minor, patch) is at least (maj, min, pat).
-#define ASTER_VERSION_AT_LEAST(maj, min, pat)                     \\
-  ((ASTER_VERSION_MAJOR > (maj)) ||                               \\
+#define ASTER_VERSION_AT_LEAST(maj, min, pat)                       \\
+  ((ASTER_VERSION_MAJOR > (maj)) ||                                 \\
    (ASTER_VERSION_MAJOR == (maj) && ASTER_VERSION_MINOR > (min)) || \\
    (ASTER_VERSION_MAJOR == (maj) && ASTER_VERSION_MINOR == (min) && \\
     ASTER_VERSION_PATCH >= (pat)))

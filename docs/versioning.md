@@ -103,8 +103,10 @@ API (no WAL / SSTable).
 | --- | --- |
 | [`scripts/bump-version.sh`](../scripts/bump-version.sh) | Write `VERSION`, `aster/core/version.h`, and sync known package version fields |
 | [`scripts/generate-changelog.sh`](../scripts/generate-changelog.sh) | Append or refresh a `CHANGELOG.md` section from `git log` |
+| [`scripts/format.sh`](../scripts/format.sh) | Format C++ (clang-format) and Python (ruff); `--check` only reports |
+| [`scripts/lint.sh`](../scripts/lint.sh) | The format check, ruff's lint rules, and shellcheck where installed. Also a job in CI |
 
-Both scripts are idempotent: re-running with the same version refreshes the
+The first two are idempotent: re-running with the same version refreshes the
 same targets without duplicating changelog sections. Use
 `./scripts/bump-version.sh --dry-run X.Y.Z` to print planned edits without
 writing files.

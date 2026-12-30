@@ -57,7 +57,19 @@ import urllib.parse
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from decimal import Decimal
-from typing import Any, Dict, Generator, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import (
+    Any,
+    Dict,
+    Generator,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 __all__ = [
     "AsterConnectionError",
@@ -513,9 +525,7 @@ class Collection:
         return self._client
 
     def _path(self, *tail: str) -> str:
-        return "/".join(["/v1/collections", _quote(self.name), *tail]).replace(
-            "//", "/"
-        )
+        return "/".join(["/v1/collections", _quote(self.name), *tail]).replace("//", "/")
 
     def with_consistency(self, level: Optional[str]) -> "Collection":
         """The same collection, whose reads, writes and searches wait for ``one``
@@ -680,9 +690,7 @@ class Collection:
             enriched = []
             for h in hits:
                 doc = self.get(h.id, consistency=consistency)
-                enriched.append(
-                    Hit(h.id, h.score, doc.metadata if doc is not None else None)
-                )
+                enriched.append(Hit(h.id, h.score, doc.metadata if doc is not None else None))
             hits = enriched
         return hits
 
@@ -701,7 +709,9 @@ class Collection:
         at = 0
         for g in data.get("groups", []):
             groups.append(
-                Group(g.get("value"), hits[at : at + g["hits"]], g["count"], g.get("aggregates", {}))
+                Group(
+                    g.get("value"), hits[at : at + g["hits"]], g["count"], g.get("aggregates", {})
+                )
             )
             at += g["hits"]
         return Hits(hits, groups)
@@ -857,7 +867,9 @@ class CollectionBuilder:
         }
         return self
 
-    def column(self, name: str, type: str, *, search: bool = False, **text: Any) -> "CollectionBuilder":
+    def column(
+        self, name: str, type: str, *, search: bool = False, **text: Any
+    ) -> "CollectionBuilder":
         """Adds a column that documents can have a value in (server 1.9.0 or
         newer): ``int``, ``float``, ``bignumber``, ``string`` (up to 256 characters),
         ``text`` (2,000), ``json`` or ``sparse``. With ``search`` the words of a string or
@@ -888,9 +900,7 @@ class CollectionBuilder:
         """The search graph. ``m`` (links per node, default 16) and
         ``ef_construction`` (build effort, 128) are fixed once the collection
         exists; ``ef_search`` (64) is for searches that give none."""
-        return self._set(
-            hnsw_m=m, hnsw_ef_construction=ef_construction, hnsw_ef_search=ef_search
-        )
+        return self._set(hnsw_m=m, hnsw_ef_construction=ef_construction, hnsw_ef_search=ef_search)
 
     def ivf(
         self, *, lists: Optional[int] = None, probes: Optional[int] = None

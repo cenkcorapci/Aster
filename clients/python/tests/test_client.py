@@ -56,9 +56,7 @@ class _Stub(BaseHTTPRequestHandler):
     def _handle(self):
         n = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(n).decode() if n else ""
-        _Stub.seen.append(
-            (self.command, self.path, body, self.headers.get("X-API-Key"))
-        )
+        _Stub.seen.append((self.command, self.path, body, self.headers.get("X-API-Key")))
         if self.path == "/health":
             return self._reply(200, {"ok": True})
         if self.path == "/boom":
@@ -88,9 +86,7 @@ class StubServerTests(unittest.TestCase):
 
     def setUp(self):
         _Stub.seen.clear()
-        self.client = Client(
-            base_url=f"http://127.0.0.1:{self.port}", api_key="k", timeout_ms=300
-        )
+        self.client = Client(base_url=f"http://127.0.0.1:{self.port}", api_key="k", timeout_ms=300)
 
     def test_requires_target(self):
         with self.assertRaises(ValueError):
@@ -144,9 +140,7 @@ class StubServerTests(unittest.TestCase):
         col = self.client.create_collection("my col", 3, metric="l2", hnsw_m=8)
         method, path, body, key = _Stub.seen[-1]
         self.assertEqual((method, path), ("PUT", "/v1/collections/my%20col"))
-        self.assertEqual(
-            json.loads(body), {"dimension": 3, "metric": "l2", "hnsw_m": 8}
-        )
+        self.assertEqual(json.loads(body), {"dimension": 3, "metric": "l2", "hnsw_m": 8})
         self.assertEqual(key, "k")
 
         col.upsert("a/b c", [1, 2, 3], tags=["x"], metadata=b"bytes", timestamp=7)
@@ -204,8 +198,14 @@ class StubServerTests(unittest.TestCase):
         col.like("a").fields("t").weights({"t": 2}).offset(3).min_score(0.5).run()
         self.assertEqual(
             json.loads(_Stub.seen[-1][2]),
-            {"like": "a", "top_k": 10, "fields": ["t"], "weights": {"t": 2.0},
-             "offset": 3, "min_score": 0.5},
+            {
+                "like": "a",
+                "top_k": 10,
+                "fields": ["t"],
+                "weights": {"t": 2.0},
+                "offset": 3,
+                "min_score": 0.5,
+            },
         )
         with self.assertRaises(TypeError):
             col.upsert("a")
@@ -246,9 +246,7 @@ class LiveServerTests(unittest.TestCase):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        cls.client = Client(
-            seeds=[f"127.0.0.1:{cls.port}"], api_key=cls.API_KEY, timeout_ms=3000
-        )
+        cls.client = Client(seeds=[f"127.0.0.1:{cls.port}"], api_key=cls.API_KEY, timeout_ms=3000)
         deadline = time.time() + 10
         while time.time() < deadline and not cls.client.health():
             time.sleep(0.1)
@@ -283,9 +281,7 @@ class LiveServerTests(unittest.TestCase):
         self.assertEqual(col.get("a").metadata, "m")
         self.assertEqual([h.id for h in col.search([0, 1], top_k=1)], ["b"])
         with self.assertRaises(AsterError):  # rejected as a whole
-            col.upsert_batch(
-                [{"id": "c", "vector": [1, 1]}, {"id": "d", "vector": [1]}]
-            )
+            col.upsert_batch([{"id": "c", "vector": [1, 1]}, {"id": "d", "vector": [1]}])
         self.assertIsNone(col.get("c"))
 
     def test_builder_round_trip_and_await(self):
@@ -353,7 +349,7 @@ class LiveServerTests(unittest.TestCase):
             self.client.create_collection("crud", 3, exist_ok=False)
         self.assertIn("crud", [c["name"] for c in self.client.list_collections()])
 
-        col.upsert("a", [1, 0, 0], tags=["red"], metadata="alpha\nline2 \"q\" é 😀")
+        col.upsert("a", [1, 0, 0], tags=["red"], metadata='alpha\nline2 "q" é 😀')
         col.upsert("b", [0.9, 0.1, 0], tags=["blue"], metadata="beta")
         col.upsert("c", [0, 1, 0], tags=["red", "blue"])
 
@@ -361,7 +357,7 @@ class LiveServerTests(unittest.TestCase):
         self.assertEqual(doc.id, "a")
         self.assertEqual(doc.vector, [1.0, 0.0, 0.0])
         self.assertEqual(doc.tags, ["red"])
-        self.assertEqual(doc.metadata, "alpha\nline2 \"q\" é 😀")
+        self.assertEqual(doc.metadata, 'alpha\nline2 "q" é 😀')
         self.assertIsNone(col.get("nope"))
 
         hits = col.search([1, 0, 0], top_k=3)
@@ -374,7 +370,7 @@ class LiveServerTests(unittest.TestCase):
         self.assertEqual({h.id for h in blue_only}, {"b", "c"})
 
         with_meta = col.search([1, 0, 0], top_k=1, include_metadata=True)
-        self.assertEqual(with_meta[0].metadata, "alpha\nline2 \"q\" é 😀")
+        self.assertEqual(with_meta[0].metadata, 'alpha\nline2 "q" é 😀')
 
         col.upsert("a", [0, 0, 1], tags=["red"])  # replace
         self.assertEqual(col.get("a").vector, [0.0, 0.0, 1.0])
@@ -431,8 +427,18 @@ class LiveServerTests(unittest.TestCase):
         )
         info = col.info()
         self.assertEqual(
-            [info[k] for k in ("dimension", "metric", "hnsw_m", "hnsw_ef_construction",
-                               "hnsw_ef_search", "max_vectors", "max_qps")],
+            [
+                info[k]
+                for k in (
+                    "dimension",
+                    "metric",
+                    "hnsw_m",
+                    "hnsw_ef_construction",
+                    "hnsw_ef_search",
+                    "max_vectors",
+                    "max_qps",
+                )
+            ],
             [2, "cosine", 8, 50, 64, 1, 0],
         )
         self.assertIn(info, self.client.list_collections())
@@ -442,8 +448,10 @@ class LiveServerTests(unittest.TestCase):
             col.upsert("b", [0, 1])
         self.assertEqual(cm.exception.status, 429)
         changed = col.configure(max_vectors=0, hnsw_ef_search=100)
-        self.assertEqual(changed, {**info, "max_vectors": 0, "hnsw_ef_search": 100,
-                                   "hnsw_ef_search_default": 100})
+        self.assertEqual(
+            changed,
+            {**info, "max_vectors": 0, "hnsw_ef_search": 100, "hnsw_ef_search_default": 100},
+        )
         self.assertEqual(changed, col.info())
         col.upsert("b", [0, 1])
         with self.assertRaises(AsterError):
@@ -473,9 +481,7 @@ class LiveServerTests(unittest.TestCase):
             {"dimension": 3, "metric": "l2", "encoding": "int8", "index": "ivf"},
         )
         self.assertEqual(info["vectors"]["title"]["hnsw_ef_search"], 90)
-        self.assertEqual(
-            col.configure(ivf_probes=5)["vectors"]["image"]["ivf_probes"], 5
-        )
+        self.assertEqual(col.configure(ivf_probes=5)["vectors"]["image"]["ivf_probes"], 5)
 
         col.upsert_batch(
             [
@@ -569,15 +575,28 @@ class LiveServerTests(unittest.TestCase):
         info = col.info()
         self.assertEqual(info["columns"]["price"]["type"], "float")
         self.assertEqual(info["columns"]["title"]["stemmer"], "english")
-        a = {"title": "The desk lamps", "price": 9.5, "stock": 2**60, "debt": "0.10",
-             "brand": "acme", "extra": {"k": [1, None]}, "terms": {7: 1.5, 3: 0.5}}
+        a = {
+            "title": "The desk lamps",
+            "price": 9.5,
+            "stock": 2**60,
+            "debt": "0.10",
+            "brand": "acme",
+            "extra": {"k": [1, None]},
+            "terms": {7: 1.5, 3: 0.5},
+        }
         col.upsert(
             Document.builder("a").vector([1, 0]).columns(**{**a, "debt": Decimal("0.10")}).build()
         )
         col.upsert("b", [2, 0], columns={"title": "Lamp", "price": 20, "brand": "acme"})
         col.upsert_batch(
-            [{"id": "c", "vector": [3, 0], "columns": {"title": "chair", "brand": "other", "price": 15}},
-             Document("d", [4, 0], columns={"terms": {3: 2}})]
+            [
+                {
+                    "id": "c",
+                    "vector": [3, 0],
+                    "columns": {"title": "chair", "brand": "other", "price": 15},
+                },
+                Document("d", [4, 0], columns={"terms": {3: 2}}),
+            ]
         )
         self.assertEqual(col.get("a").columns, {**a, "debt": "0.1"})
 
@@ -632,7 +651,9 @@ class LiveServerTests(unittest.TestCase):
         col.drop()
 
     def test_queries(self):
-        named = Client(base_url=f"http://127.0.0.1:{self.port}", api_key=self.API_KEY, name="py tests")
+        named = Client(
+            base_url=f"http://127.0.0.1:{self.port}", api_key=self.API_KEY, name="py tests"
+        )
         self.assertEqual(named.queries("py tests"), [])
         self.assertEqual(named.stop_queries("py tests"), 0)
         with self.assertRaises(NotFoundError):

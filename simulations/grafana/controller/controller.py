@@ -13,7 +13,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Dict, List, Tuple
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from kubernetes import client, config
@@ -98,10 +98,7 @@ def http_json(method: str, url: str, body: dict | None = None, timeout: float = 
 
 def node_urls(n: int) -> List[str]:
     # Headless DNS: aster-node-N.aster-node.aster-sim.svc.cluster.local
-    return [
-        f"http://aster-node-{i}.aster-node.{NS}.svc.cluster.local:8080"
-        for i in range(n)
-    ]
+    return [f"http://aster-node-{i}.aster-node.{NS}.svc.cluster.local:8080" for i in range(n)]
 
 
 def wait_nodes(n: int, timeout: float = 300.0) -> List[str]:
@@ -169,7 +166,9 @@ def ensure_collections(urls: List[str], plan: List[Tuple[str, int, int]]) -> Non
                 metric_inc("sim_controller_errors_total")
 
 
-def seed_indexes(urls: List[str], plan: List[Tuple[str, int, int]], rng: random.Random) -> Dict[str, List[str]]:
+def seed_indexes(
+    urls: List[str], plan: List[Tuple[str, int, int]], rng: random.Random
+) -> Dict[str, List[str]]:
     """Seed a fraction of each index; return live id sets per collection."""
     live: Dict[str, List[str]] = {name: [] for name, _, _ in plan}
     for name, dim, rows in plan:

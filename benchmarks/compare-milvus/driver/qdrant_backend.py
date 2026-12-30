@@ -46,12 +46,8 @@ class QdrantCluster:
         assert self._client is not None
         self._client.recreate_collection(
             collection_name=self.collection_name,
-            vectors_config=models.VectorParams(
-                size=self.dim, distance=models.Distance.COSINE
-            ),
-            hnsw_config=models.HnswConfigDiff(
-                m=self.m, ef_construct=self.ef_construction
-            ),
+            vectors_config=models.VectorParams(size=self.dim, distance=models.Distance.COSINE),
+            hnsw_config=models.HnswConfigDiff(m=self.m, ef_construct=self.ef_construction),
         )
 
     def load(
@@ -92,7 +88,4 @@ class QdrantCluster:
             search_params=models.SearchParams(hnsw_ef=self.ef),
         )
         ms = (time.perf_counter() - t0) * 1000.0
-        return [
-            (f"doc-{point.id}", float(point.score))
-            for point in response.points
-        ], ms
+        return [(f"doc-{point.id}", float(point.score)) for point in response.points], ms

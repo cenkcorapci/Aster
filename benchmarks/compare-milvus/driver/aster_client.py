@@ -7,7 +7,6 @@ import time
 from typing import Any, List, Optional, Sequence, Tuple
 
 import requests
-
 from workload import merge_topk, shard_of
 
 
@@ -58,9 +57,7 @@ class AsterShardClient:
         if r.status_code in (200, 201):
             return
         # Already exists → 400 InvalidArgument from Catalog
-        g = self.session.get(
-            self._url(f"/v1/collections/{self.collection}"), timeout=self.timeout
-        )
+        g = self.session.get(self._url(f"/v1/collections/{self.collection}"), timeout=self.timeout)
         if g.status_code == 200:
             return
         raise RuntimeError(
@@ -113,7 +110,9 @@ class AsterShardClient:
             "index_build_seconds": float(body.get("index_build_seconds", 0.0)),
         }
 
-    def search(self, vector: Sequence[float], top_k: int, ef_search: int = 0) -> List[Tuple[str, float]]:
+    def search(
+        self, vector: Sequence[float], top_k: int, ef_search: int = 0
+    ) -> List[Tuple[str, float]]:
         body: dict[str, Any] = {"vector": list(map(float, vector)), "top_k": top_k}
         if ef_search > 0:
             body["ef_search"] = ef_search
@@ -190,7 +189,9 @@ class AsterCluster:
             totals["index_build_seconds"] += stats["index_build_seconds"]
         return totals
 
-    def search(self, vector: Sequence[float], top_k: int, ef_search: int = 0) -> Tuple[List[Tuple[str, float]], float]:
+    def search(
+        self, vector: Sequence[float], top_k: int, ef_search: int = 0
+    ) -> Tuple[List[Tuple[str, float]], float]:
         t0 = time.perf_counter()
         # Over-fetch per shard so merge can reconstruct global top-k.
         per = top_k

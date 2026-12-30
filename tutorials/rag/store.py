@@ -2,8 +2,9 @@
 
 import os
 
-from aster import Client
 from fastembed import TextEmbedding
+
+from aster import Client
 
 embedder = TextEmbedding("BAAI/bge-small-en-v1.5")
 aster = Client.builder().url(os.environ.get("ASTER_URL", "http://127.0.0.1:8080")).build()

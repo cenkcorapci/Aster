@@ -28,7 +28,9 @@ class FakeAster:
     def flush_all(self) -> dict[str, float]:
         return {"memtable_flush_seconds": 0.1, "index_build_seconds": 0.2}
 
-    def search(self, _: Sequence[float], top_k: int, **__: object) -> tuple[list[tuple[str, float]], float]:
+    def search(
+        self, _: Sequence[float], top_k: int, **__: object
+    ) -> tuple[list[tuple[str, float]], float]:
         return [(f"doc-{index}", 1.0 - index / 10.0) for index in range(top_k)], 1.0
 
 

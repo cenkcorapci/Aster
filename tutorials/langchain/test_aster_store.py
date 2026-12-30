@@ -4,10 +4,10 @@ import os
 import uuid
 
 import pytest
-from aster import Client
+from aster_store import AsterVectorStore
 from langchain_tests.integration_tests import VectorStoreIntegrationTests
 
-from aster_store import AsterVectorStore
+from aster import Client
 
 
 class TestAsterVectorStore(VectorStoreIntegrationTests):

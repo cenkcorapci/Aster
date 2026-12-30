@@ -1,4 +1,5 @@
-// How good and how fast is approximate search? Compares it with the exact answer.
+// How good and how fast is approximate search? Compares it with the exact
+// answer.
 //   ann [vectors] [dimension]
 #include <algorithm>
 #include <chrono>
@@ -25,7 +26,8 @@ constexpr int kTop = 10;
 class Generator {
  public:
   explicit Generator(int dimension) {
-    for (int i = 0; i < 300; ++i) centres_.push_back(Noise(1.0f, Vector(dimension)));
+    for (int i = 0; i < 300; ++i)
+      centres_.push_back(Noise(1.0f, Vector(dimension)));
   }
   Vector Next() { return Noise(0.6f, centres_[random_() % centres_.size()]); }
 
@@ -50,7 +52,8 @@ float Cosine(const Vector& a, const Vector& b) {
 }
 
 // The exact answer: compare with everything, keep the best.
-std::unordered_set<std::string> Exact(const std::vector<Vector>& all, const Vector& query) {
+std::unordered_set<std::string> Exact(const std::vector<Vector>& all,
+                                      const Vector& query) {
   std::vector<float> scores(all.size());
   for (size_t i = 0; i < all.size(); ++i) scores[i] = Cosine(all[i], query);
   std::vector<int> order(all.size());
@@ -76,7 +79,8 @@ int main(int argc, char** argv) {
   for (Vector& v : vectors) v = next.Next();
   for (Vector& q : queries) q = next.Next();
 
-  Client aster = Client::Builder().Url(url ? url : "http://127.0.0.1:8080").Build();
+  Client aster =
+      Client::Builder().Url(url ? url : "http://127.0.0.1:8080").Build();
   Collection points = aster.NewCollection("ann")
                           .Dimension(dimension)
                           .Metric("cosine")
@@ -87,13 +91,15 @@ int main(int argc, char** argv) {
   const auto load = Clock::now();
   std::vector<Document> batch;
   for (int i = 0; i < count; ++i) {
-    batch.push_back(Document::Builder(std::to_string(i)).Vector(vectors[i]).Build());
+    batch.push_back(
+        Document::Builder(std::to_string(i)).Vector(vectors[i]).Build());
     if (batch.size() == 1000 || i + 1 == count) {
       points.UpsertBatch(batch);
       batch.clear();
     }
   }
-  // Seal what is in memory and build one graph, so that every run measures the same.
+  // Seal what is in memory and build one graph, so that every run measures the
+  // same.
   points.Flush();
   points.Compact();
   std::printf("%d vectors of %d dimensions in %.1f s\n\n", count, dimension,
@@ -102,9 +108,11 @@ int main(int argc, char** argv) {
   std::vector<std::unordered_set<std::string>> truth;
   const auto scan = Clock::now();
   for (const Vector& q : queries) truth.push_back(Exact(vectors, q));
-  std::printf("exact scan      %8.2f ms per query\n\n", Milliseconds(Clock::now() - scan) / kQueries);
+  std::printf("exact scan      %8.2f ms per query\n\n",
+              Milliseconds(Clock::now() - scan) / kQueries);
 
-  std::printf("%9s %10s %8s %8s\n", "ef_search", "recall@10", "p50 ms", "p95 ms");
+  std::printf("%9s %10s %8s %8s\n", "ef_search", "recall@10", "p50 ms",
+              "p95 ms");
   for (const int ef : {10, 20, 40, 80, 160, 320}) {
     int found = 0;
     std::vector<double> times;

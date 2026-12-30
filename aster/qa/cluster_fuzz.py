@@ -67,16 +67,18 @@ def free_ports(n):
 ports = free_ports(2 * args.nodes)
 ids = [f"n{i + 1}" for i in range(args.nodes)]
 cluster = ",".join(f"{n}=127.0.0.1:{ports[i]}" for i, n in enumerate(ids))
-http_ports = ports[args.nodes:]
+http_ports = ports[args.nodes :]
 leaving = []  # nodes that collections should move away from
 
 
 def write_config(i):
     path = os.path.join(root, ids[i] + ".toml")
     with open(path, "w") as f:
-        f.write("[catalog]\nmemtable_flush_bytes = 20000\nidle_compaction_ms = 300\n"
-                "[cluster]\nrequest_timeout_ms = 3000\nrepair_interval_seconds = 3\n"
-                f"leaving = {json.dumps(leaving)}\n")
+        f.write(
+            "[catalog]\nmemtable_flush_bytes = 20000\nidle_compaction_ms = 300\n"
+            "[cluster]\nrequest_timeout_ms = 3000\nrepair_interval_seconds = 3\n"
+            f"leaving = {json.dumps(leaving)}\n"
+        )
     return path
 
 
@@ -90,13 +92,25 @@ class Node:
 
     def start(self):
         log = open(self.dir + ".log", "ab")
-        env = dict(os.environ, ASTER_API_KEY=KEY, ASTER_NODE_ID=ids[self.i],
-                   ASTER_CLUSTER_NODES=cluster)
+        env = dict(
+            os.environ, ASTER_API_KEY=KEY, ASTER_NODE_ID=ids[self.i], ASTER_CLUSTER_NODES=cluster
+        )
         self.leaving = list(leaving)
         self.process = subprocess.Popen(
-            [args.binary, "serve", "--data-dir", self.dir, "--port",
-             str(http_ports[self.i]), "--config", write_config(self.i)],
-            env=env, stdout=log, stderr=log)
+            [
+                args.binary,
+                "serve",
+                "--data-dir",
+                self.dir,
+                "--port",
+                str(http_ports[self.i]),
+                "--config",
+                write_config(self.i),
+            ],
+            env=env,
+            stdout=log,
+            stderr=log,
+        )
 
     def kill(self):
         self.process.send_signal(signal.SIGKILL)
@@ -126,11 +140,13 @@ class Connections:
         for attempt in range(2):
             reused = i in self.open
             c = self.open.get(i) or http.client.HTTPConnection(
-                "127.0.0.1", http_ports[i], timeout=self.timeout)
+                "127.0.0.1", http_ports[i], timeout=self.timeout
+            )
             self.open[i] = c
             try:
-                c.request(method, path, None if body is None else json.dumps(body),
-                          {"X-Api-Key": KEY})
+                c.request(
+                    method, path, None if body is None else json.dumps(body), {"X-Api-Key": KEY}
+                )
                 r = c.getresponse()
                 text = r.read()
                 return r.status, json.loads(text)
@@ -180,7 +196,7 @@ def client(number):
             at = possible[key].index(v)
             if now > last:
                 possible[key][at] = None
-            elif now >= first and None not in possible[key][at + 1:at + 2]:
+            elif now >= first and None not in possible[key][at + 1 : at + 2]:
                 possible[key].insert(at + 1, None)
         if any(v in expires and now >= expires[v][0] for v in late[key]):
             late[key].add(None)
@@ -217,20 +233,41 @@ def client(number):
                 some |= {rng.choice(list(possible)) for _ in range(8)}
             some = sorted(some)
             if len(some) == 1:
-                status, _ = http_.call(node, "PUT", f"{NAME}/docs/{key}",
-                                       {"vector": vector(key, version),
-                                        "columns": columns(version),
-                                        "metadata": str(version), **ttl})
+                status, _ = http_.call(
+                    node,
+                    "PUT",
+                    f"{NAME}/docs/{key}",
+                    {
+                        "vector": vector(key, version),
+                        "columns": columns(version),
+                        "metadata": str(version),
+                        **ttl,
+                    },
+                )
             else:
                 status, _ = http_.call(
-                    node, "POST", f"{NAME}/docs",
-                    {"docs": [{"id": k, "vector": vector(k, version),
-                               "columns": columns(version),
-                               "metadata": str(version), **ttl} for k in some]})
+                    node,
+                    "POST",
+                    f"{NAME}/docs",
+                    {
+                        "docs": [
+                            {
+                                "id": k,
+                                "vector": vector(k, version),
+                                "columns": columns(version),
+                                "metadata": str(version),
+                                **ttl,
+                            }
+                            for k in some
+                        ]
+                    },
+                )
             if ttl:
                 # The clocks of the nodes are the same here.
-                expires[version] = (begin + ttl["ttl_seconds"] - 0.05,
-                                    time.time() + ttl["ttl_seconds"] + 0.05)
+                expires[version] = (
+                    begin + ttl["ttl_seconds"] - 0.05,
+                    time.time() + ttl["ttl_seconds"] + 0.05,
+                )
             for k in some:
                 history[k].append(version)
                 if status == 200:
@@ -257,8 +294,7 @@ def client(number):
             settle(key)
             if status == 200:
                 value = int(answer["metadata"])
-                if (answer["vector"] != vector(key, value) or
-                        answer["columns"] != columns(value)):
+                if answer["vector"] != vector(key, value) or answer["columns"] != columns(value):
                     fail(f"mixed document {answer}")
                 observe(key, value, "read")
             elif status == 404:
@@ -278,13 +314,19 @@ def client(number):
                 near = rng.choice(history[key][-3:])  # often an old one
             if by_word:
                 status, answer = http_.call(
-                    node, "POST", f"{NAME}/search",
-                    {"match": {"column": "word", "text": f"w{near}"},
-                     "top_k": 100, "columns": ["v"]})
+                    node,
+                    "POST",
+                    f"{NAME}/search",
+                    {
+                        "match": {"column": "word", "text": f"w{near}"},
+                        "top_k": 100,
+                        "columns": ["v"],
+                    },
+                )
             else:
                 status, answer = http_.call(
-                    node, "POST", f"{NAME}/search",
-                    {"vector": vector(key, near), "top_k": 5})
+                    node, "POST", f"{NAME}/search", {"vector": vector(key, near), "top_k": 5}
+                )
             count(f"{'match' if by_word else 'search'} {status}")
             settle(key)
             values = possible[key] + [v for v in late[key] if v not in possible[key]]
@@ -311,9 +353,12 @@ def client(number):
                     fail(f"search found {key}, which was deleted: {answer}")
                 if len(answer["hits"]) == 5 and key in found:
                     observe_score = found[key]
-                    if not any(v is not None and
-                               abs(-(v - near) ** 2 - observe_score) <= 1e-3 * (1 + abs(observe_score))
-                               for v in ever):
+                    if not any(
+                        v is not None
+                        and abs(-((v - near) ** 2) - observe_score)
+                        <= 1e-3 * (1 + abs(observe_score))
+                        for v in ever
+                    ):
                         fail(f"search saw an old {key}: {answer} {values}")
             elif status not in (0, 503):
                 fail(f"search answered {status} {answer}")
@@ -365,8 +410,7 @@ def trouble():
             count("freeze")
         elif what < 0.75:
             # Nodes learn of it when they start again, one after the other.
-            leaving[:] = ([] if leaving or args.nodes < 3 else
-                          [ids[rng.randrange(args.nodes)]])
+            leaving[:] = [] if leaving or args.nodes < 3 else [ids[rng.randrange(args.nodes)]]
             count("leave" if leaving else "stay")
         elif what < 0.85 and wiped is None:
             # Losing one disk at a time is what replication is for: only while
@@ -392,11 +436,19 @@ for n in nodes:
 control = Connections(timeout=10)
 if not wait_ready(control, range(args.nodes)):
     sys.exit(f"the cluster did not start, see {root}")
-status, answer = control.call(0, "PUT", NAME, {
-    "dimension": 3, "metric": "l2", "index": "flat",
-    "columns": {"v": "int", "word": {"type": "string", "search": True}},
-    "virtual_nodes": args.virtual_nodes,
-    "replication_factor": min(args.nodes, 3)})
+status, answer = control.call(
+    0,
+    "PUT",
+    NAME,
+    {
+        "dimension": 3,
+        "metric": "l2",
+        "index": "flat",
+        "columns": {"v": "int", "word": {"type": "string", "search": True}},
+        "virtual_nodes": args.virtual_nodes,
+        "replication_factor": min(args.nodes, 3),
+    },
+)
 if status != 201:
     sys.exit(f"create: {status} {answer}")
 threads = [threading.Thread(target=client, args=(i,)) for i in range(args.clients)]
@@ -412,8 +464,7 @@ for n in nodes:
     elif n.frozen:
         n.signal(signal.SIGCONT)
 if not failures and not wait_ready(control, range(args.nodes)):
-    fail("not every node became ready again: " +
-         str(control.call(0, "GET", "/v1/cluster")))
+    fail("not every node became ready again: " + str(control.call(0, "GET", "/v1/cluster")))
 leaving[:] = []
 for n in nodes:
     if not failures and n.leaving:
@@ -425,9 +476,11 @@ if not failures:
     end = time.time() + 40
     while time.time() < end:
         status, info = control.call(0, "GET", NAME)
-        if status == 200 and not info["moving"] and (
-                args.virtual_nodes > 1 or
-                len(info["replicas"]) == min(args.nodes, 3)):
+        if (
+            status == 200
+            and not info["moving"]
+            and (args.virtual_nodes > 1 or len(info["replicas"]) == min(args.nodes, 3))
+        ):
             break
         time.sleep(0.1)
     else:
@@ -444,10 +497,14 @@ if not failures:
                     values = values + [None]
                 got = []
                 for i in range(args.nodes):
-                    status, answer = control.call(
-                        i, "GET", f"{NAME}/docs/{key}?consistency=one")
-                    got.append(int(answer["metadata"]) if status == 200 else
-                               None if status == 404 else f"error {status}")
+                    status, answer = control.call(i, "GET", f"{NAME}/docs/{key}?consistency=one")
+                    got.append(
+                        int(answer["metadata"])
+                        if status == 200
+                        else None
+                        if status == 404
+                        else f"error {status}"
+                    )
                 if len(set(got)) != 1 or got[0] not in values:
                     different = f"copies of {key}: {got}, expected {values}"
         if different is None:

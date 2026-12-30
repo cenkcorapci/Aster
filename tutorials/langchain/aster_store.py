@@ -6,10 +6,12 @@ import uuid
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from aster import Client, Document as Row
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.vectorstores import VectorStore
+
+from aster import Client
+from aster import Document as Row
 
 
 class AsterVectorStore(VectorStore):
@@ -44,10 +46,12 @@ class AsterVectorStore(VectorStore):
         # A given id may be None: only some documents have one.
         ids = [i or str(uuid.uuid4()) for i in ids or [None] * len(texts)]
         rows = zip(ids, texts, metadatas, self._embedding.embed_documents(texts), strict=True)
-        self._rows.upsert_batch([
-            Row.builder(i).vector(v).columns(text=t, words=t[:2000], metadata=m).build()
-            for i, t, m, v in rows
-        ])
+        self._rows.upsert_batch(
+            [
+                Row.builder(i).vector(v).columns(text=t, words=t[:2000], metadata=m).build()
+                for i, t, m, v in rows
+            ]
+        )
         return ids
 
     def delete(self, ids: list[str] | None = None, **kwargs: Any) -> bool:

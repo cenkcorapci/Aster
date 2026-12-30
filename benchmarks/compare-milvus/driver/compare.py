@@ -11,7 +11,6 @@ import time
 from typing import List
 
 import numpy as np
-
 from aster_client import AsterCluster
 from metrics import aggregate, latency_stats, summarize_query_pair
 from milvus_client import MilvusCluster
@@ -198,9 +197,7 @@ def main() -> int:
             )
 
     accuracy = aggregate(per_query)
-    accuracy["mean_competitor_recall_vs_aster"] = accuracy[
-        "mean_milvus_recall_vs_aster"
-    ]
+    accuracy["mean_competitor_recall_vs_aster"] = accuracy["mean_milvus_recall_vs_aster"]
     report = {
         "scale": scale,
         "aster_load": aster_load,

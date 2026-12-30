@@ -1,8 +1,8 @@
 // YAML conformance corpus runner.
 //
 // Starts the Thrift server as a fixture and drives each corpus file through the
-// generated AsterClient. The client libraries speak HTTP and have tests of their
-// own (scripts/test-clients.sh).
+// generated AsterClient. The client libraries speak HTTP and have tests of
+// their own (scripts/test-clients.sh).
 
 #include <gtest/gtest.h>
 
@@ -225,7 +225,8 @@ void RunStep(ThriftClient& client, const YAML::Node& step, int index) {
         req.__set_tags(tags);
       }
       if (step["consistency"]) {
-        req.__set_consistency(ParseConsistency(step["consistency"].as<std::string>()));
+        req.__set_consistency(
+            ParseConsistency(step["consistency"].as<std::string>()));
       }
       SearchResponse resp;
       client->search(resp, req);
@@ -252,7 +253,8 @@ void RunStep(ThriftClient& client, const YAML::Node& step, int index) {
     }
   }
 
-  ExpectNoError(expect_error, threw, "step " + std::to_string(index) + " " + op);
+  ExpectNoError(expect_error, threw,
+                "step " + std::to_string(index) + " " + op);
 }
 
 std::string JoinPath(const std::string& a, const std::string& b) {
@@ -308,14 +310,13 @@ TEST_P(YamlCorpusTest, RunsAgainstThriftFixture) {
   RunCorpusFile(JoinPath(CorpusDir(), GetParam()));
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    Corpus, YamlCorpusTest,
-    ::testing::Values("basic_lifecycle.yaml",
-                      "upsert_requires_configure.yaml",
-                      "search_and_remove.yaml"),
-    [](const ::testing::TestParamInfo<const char*>& info) {
-      return StemName(info.param);
-    });
+INSTANTIATE_TEST_SUITE_P(Corpus, YamlCorpusTest,
+                         ::testing::Values("basic_lifecycle.yaml",
+                                           "upsert_requires_configure.yaml",
+                                           "search_and_remove.yaml"),
+                         [](const ::testing::TestParamInfo<const char*>& info) {
+                           return StemName(info.param);
+                         });
 
 TEST(YamlCorpusDiscovery, KnownCasesExist) {
   const std::string dir = CorpusDir();

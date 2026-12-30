@@ -52,8 +52,13 @@ def _library(name, ds, index, threads):
     elif name == "usearch":
         from usearch.index import Index
 
-        ix = Index(ndim=dim, metric="l2sq" if ds.metric == "l2" else "ip",
-                   dtype="f32", connectivity=m, expansion_add=efc)
+        ix = Index(
+            ndim=dim,
+            metric="l2sq" if ds.metric == "l2" else "ip",
+            dtype="f32",
+            connectivity=m,
+            expansion_add=efc,
+        )
         ix.add(np.arange(n), x, threads=threads)
         search = lambda q, k: ix.search(q, k, threads=1).keys
 
@@ -72,9 +77,16 @@ def run_library(name, ds, cfg):
         set_ef(ef)
         _timed(search, queries[:200], cfg["top_k"])  # warm up
         lat, found = _timed(search, queries, cfg["top_k"])
-        points.append({"ef": ef, "recall": recall(found, ds.gt, cfg["top_k"]),
-                       "qps": 1e3 * len(lat) / sum(lat), "queries": len(lat),
-                       "p50_ms": percentile(lat, 50), "p95_ms": percentile(lat, 95)})
+        points.append(
+            {
+                "ef": ef,
+                "recall": recall(found, ds.gt, cfg["top_k"]),
+                "qps": 1e3 * len(lat) / sum(lat),
+                "queries": len(lat),
+                "p50_ms": percentile(lat, 50),
+                "p95_ms": percentile(lat, 95),
+            }
+        )
     return {"build_s": build, "points": points}
 
 
@@ -84,12 +96,33 @@ def run_aster(binary, ds, cfg, work):
     ds.queries.tofile(work / "queries.f32")
     ds.gt.astype(np.int32).tofile(work / "gt.i32")
     # Relative paths start at the repository root.
-    cmd = [Path(__file__).resolve().parents[2] / binary, "--train", work / "base.f32", "--queries", work / "queries.f32",
-           "--gt", work / "gt.i32", "--n", len(ds.base), "--nq", len(ds.queries),
-           "--dim", ds.base.shape[1], "--k-gt", ds.gt.shape[1], "--top-k", cfg["top_k"],
-           "--metric", ds.metric, "--m", cfg["index"]["m"],
-           "--ef-construction", cfg["index"]["ef_construction"],
-           "--ef", ",".join(map(str, cfg["ef_grid"]))]
+    cmd = [
+        Path(__file__).resolve().parents[2] / binary,
+        "--train",
+        work / "base.f32",
+        "--queries",
+        work / "queries.f32",
+        "--gt",
+        work / "gt.i32",
+        "--n",
+        len(ds.base),
+        "--nq",
+        len(ds.queries),
+        "--dim",
+        ds.base.shape[1],
+        "--k-gt",
+        ds.gt.shape[1],
+        "--top-k",
+        cfg["top_k"],
+        "--metric",
+        ds.metric,
+        "--m",
+        cfg["index"]["m"],
+        "--ef-construction",
+        cfg["index"]["ef_construction"],
+        "--ef",
+        ",".join(map(str, cfg["ef_grid"])),
+    ]
     p = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
     if p.returncode != 0:
         raise RuntimeError(p.stderr.strip() or p.stdout.strip())
@@ -97,9 +130,16 @@ def run_aster(binary, ds, cfg, work):
     for line in p.stdout.splitlines():
         kv = dict(f.split("=", 1) for f in line.split() if "=" in f)
         build = float(kv["load_s"])
-        points.append({"ef": int(kv["ef"]), "recall": float(kv[f"recall@{cfg['top_k']}"]),
-                       "qps": 1e3 / float(kv["mean_ms"]), "queries": len(ds.queries),
-                       "p50_ms": float(kv["p50_ms"]), "p95_ms": float(kv["p95_ms"])})
+        points.append(
+            {
+                "ef": int(kv["ef"]),
+                "recall": float(kv[f"recall@{cfg['top_k']}"]),
+                "qps": 1e3 / float(kv["mean_ms"]),
+                "queries": len(ds.queries),
+                "p50_ms": float(kv["p50_ms"]),
+                "p95_ms": float(kv["p95_ms"]),
+            }
+        )
     return {"build_s": build, "points": points}
 
 
@@ -122,9 +162,16 @@ def run(manifest, load_dataset, out_dir, log):
                     r = {"failure": str(e)}
                 r.update(system=system["name"], dataset=ds.provenance, rep=rep)
                 results.append(r)
-                log(f"{spec['name']} rep {rep} {system['name']}: " + (
-                    r.get("failure") or f"build {r['build_s']:.1f}s " + " ".join(
-                        f"{p['ef']}:{p['recall']:.3f}/{p['qps']:.0f}" for p in r["points"])))
+                log(
+                    f"{spec['name']} rep {rep} {system['name']}: "
+                    + (
+                        r.get("failure")
+                        or f"build {r['build_s']:.1f}s "
+                        + " ".join(
+                            f"{p['ef']}:{p['recall']:.3f}/{p['qps']:.0f}" for p in r["points"]
+                        )
+                    )
+                )
     for f in work.iterdir():
         f.unlink()
     work.rmdir()

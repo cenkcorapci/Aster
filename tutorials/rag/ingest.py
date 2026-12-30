@@ -4,9 +4,9 @@ import re
 import sys
 from pathlib import Path
 
-from aster import Document
-
 from store import create_passages, embedder
+
+from aster import Document
 
 MAX_CHARS = 1200
 

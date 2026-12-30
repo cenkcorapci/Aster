@@ -239,12 +239,11 @@ TEST_P(DamagedFiles, NeverReadOutsideThemselves) {
 
 INSTANTIATE_TEST_SUITE_P(
     All, DamagedFiles,
-    ::testing::Values(Case{"Graph"},
-                      Case{"Int8", IndexKind::kHnsw, VectorEncoding::kInt8Sq},
-                      Case{"Binary", IndexKind::kHnsw, VectorEncoding::kBinaryRabitq},
-                      Case{"Lists", IndexKind::kIvf},
-                      Case{"Columns", IndexKind::kHnsw,
-                           VectorEncoding::kFloat16, true}),
+    ::testing::Values(
+        Case{"Graph"}, Case{"Int8", IndexKind::kHnsw, VectorEncoding::kInt8Sq},
+        Case{"Binary", IndexKind::kHnsw, VectorEncoding::kBinaryRabitq},
+        Case{"Lists", IndexKind::kIvf},
+        Case{"Columns", IndexKind::kHnsw, VectorEncoding::kFloat16, true}),
     [](const auto& info) { return std::string(info.param.name); });
 
 }  // namespace

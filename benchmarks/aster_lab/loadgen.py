@@ -87,8 +87,7 @@ class Conn:
 
 
 class CqlConn(Conn):
-    STARTUP = (b"\x04\x00\x00\x00\x01\x00\x00\x00\x16"
-               b"\x00\x01\x00\x0bCQL_VERSION\x00\x053.0.0")
+    STARTUP = b"\x04\x00\x00\x00\x01\x00\x00\x00\x16\x00\x01\x00\x0bCQL_VERSION\x00\x053.0.0"
 
     def _read(self, n):
         while len(self.buf) < n:
@@ -186,10 +185,7 @@ def run(spec):
     ctx = mp.get_context("fork")
     c = spec["concurrency"] = min(spec["concurrency"], max(1, len(requests)))
     barrier, queue = ctx.Barrier(c), ctx.Queue()
-    procs = [
-        ctx.Process(target=worker, args=(i, spec, requests, barrier, queue))
-        for i in range(c)
-    ]
+    procs = [ctx.Process(target=worker, args=(i, spec, requests, barrier, queue)) for i in range(c)]
     for p in procs:
         p.start()
     parts = [queue.get() for _ in procs]

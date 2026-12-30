@@ -11,7 +11,6 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-
 from aster_lab import datasets, loadgen, report, services, stats, workloads
 from aster_lab.validate import validate_manifest, validate_run
 
@@ -85,8 +84,9 @@ def test_adapters_build_native_requests():
         a.is_ready('{"memtable_rows":0,"vectors_estimate":4}', 5)
     q = services.make("qdrant")
     assert q.ids('{"result":{"points":[{"id":3,"score":1}]}}') == [3]
-    assert not q.is_ready('{"result":{"status":"yellow","indexed_vectors_count":5,'
-                          '"points_count":5}}', 5)
+    assert not q.is_ready(
+        '{"result":{"status":"yellow","indexed_vectors_count":5,"points_count":5}}', 5
+    )
 
 
 def test_cassandra_adapter_speaks_cql(tmp_path):
@@ -112,9 +112,17 @@ def test_cassandra_adapter_speaks_cql(tmp_path):
         threading.Thread(target=serve, args=(sock,), daemon=True).start()
         path = tmp_path / "r.bin"
         services.write_requests(path, [reqs[0], a.probe(), a.search([1, 0, 0], 2, 2)])
-        r = loadgen.run({"host": "127.0.0.1", "port": sock.getsockname()[1],
-                         "requests": str(path), "protocol": "cql", "mode": "once",
-                         "concurrency": 1, "capture": True})
+        r = loadgen.run(
+            {
+                "host": "127.0.0.1",
+                "port": sock.getsockname()[1],
+                "requests": str(path),
+                "protocol": "cql",
+                "mode": "once",
+                "concurrency": 1,
+                "capture": True,
+            }
+        )
     assert (len(r["latencies_ms"]), r["errors"], r["connections"]) == (2, 1, 1)
     assert a.ids(r["bodies"][2]) == [7, 3, 9]
 
@@ -156,17 +164,33 @@ def test_manifests_are_valid(path):
 
 
 def sample_run():
-    ds = {k: "x" for k in ("source", "metric", "base_sha256", "queries_sha256",
-                           "gt_sha256", "gt_method")} | {"name": "d", "n": 10, "dim": 2}
-    m = {"name": "t", "schema": 1, "level": "L1", "seed": 1, "repetitions": 2,
-         "datasets": [{"name": "d", "n": 10}], "systems": [{"name": "s", "adapter": "a"}],
-         "config": {"recall_targets": [0.9, 0.99]}}
+    ds = {
+        k: "x"
+        for k in ("source", "metric", "base_sha256", "queries_sha256", "gt_sha256", "gt_method")
+    } | {"name": "d", "n": 10, "dim": 2}
+    m = {
+        "name": "t",
+        "schema": 1,
+        "level": "L1",
+        "seed": 1,
+        "repetitions": 2,
+        "datasets": [{"name": "d", "n": 10}],
+        "systems": [{"name": "s", "adapter": "a"}],
+        "config": {"recall_targets": [0.9, 0.99]},
+    }
     point = {"ef": 16, "recall": 0.95, "qps": 1234.0, "p50_ms": 1, "p95_ms": 2}
-    return {"schema": 1, "run_id": "t", "level": "L1", "manifest": m,
-            "manifest_sha256": "x",
-            "environment": {"git_commit": "x", "git_dirty": False, "host": {}},
-            "results": [{"system": "s", "dataset": dict(ds), "rep": i, "build_s": 1.0,
-                         "points": [dict(point)]} for i in range(2)]}
+    return {
+        "schema": 1,
+        "run_id": "t",
+        "level": "L1",
+        "manifest": m,
+        "manifest_sha256": "x",
+        "environment": {"git_commit": "x", "git_dirty": False, "host": {}},
+        "results": [
+            {"system": "s", "dataset": dict(ds), "rep": i, "build_s": 1.0, "points": [dict(point)]}
+            for i in range(2)
+        ],
+    }
 
 
 def test_validator_rejects_unusable_runs():
@@ -211,8 +235,12 @@ def test_milvus_adapter():
     assert body(a.search(np.ones(3), 10, 77))["searchParams"]["params"]["ef"] == 77
 
     def index(**state):
-        return json.dumps({"code": 0, "data": [
-            {"indexState": "Finished", "pendingRows": 0, "indexedRows": 5, **state}]})
+        return json.dumps(
+            {
+                "code": 0,
+                "data": [{"indexState": "Finished", "pendingRows": 0, "indexedRows": 5, **state}],
+            }
+        )
 
     assert a.is_ready(index(), 5)
     assert not a.is_ready(index(pendingRows=1), 5)
@@ -239,8 +267,9 @@ class ExactServer:
             def answer(self):
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 with outer.lock:
-                    out = outer.handle(self.command, self.path.split("/")[3:],
-                                       json.loads(body or b"null"), lose)
+                    out = outer.handle(
+                        self.command, self.path.split("/")[3:], json.loads(body or b"null"), lose
+                    )
                 data = json.dumps(out).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(data)))
@@ -273,16 +302,27 @@ class ExactServer:
         if not isinstance(requests, str):
             services.write_requests(self.work / "adhoc.bin", requests)
             requests = "adhoc.bin"
-        return loadgen.run({"host": "127.0.0.1", "port": self.http.server_port,
-                            "requests": str(self.work / requests), "concurrency": 1,
-                            **spec})
+        return loadgen.run(
+            {
+                "host": "127.0.0.1",
+                "port": self.http.server_port,
+                "requests": str(self.work / requests),
+                "concurrency": 1,
+                **spec,
+            }
+        )
 
     def call(self, _, request):
         return self.load(None, [request], mode="once", capture=True)["bodies"][0]
 
     def cgroup(self):
-        return {"cpu_usec": 0, "memory_current": 100, "memory_anon": 50,
-                "memory_peak": 200, "read_bytes": 0}
+        return {
+            "cpu_usec": 0,
+            "memory_current": 100,
+            "memory_anon": 50,
+            "memory_peak": 200,
+            "read_bytes": 0,
+        }
 
     def disk_bytes(self):
         return 1
@@ -295,19 +335,31 @@ class ExactServer:
 def workload_data(n):
     rng = np.random.default_rng(1)
     parts = [rng.standard_normal((k, 4)).astype(np.float32) for k in (n, 20, 40)]
-    return SimpleNamespace(base=parts[0], tuning=parts[1], queries=parts[2],
-                                    metric="l2")
+    return SimpleNamespace(base=parts[0], tuning=parts[1], queries=parts[2], metric="l2")
 
 
-COLLECTIONS = {"top_k": 5, "collections": 6, "ef": 16, "index": {
-    "m": 8, "ef_construction": 50}, "ingest": {"batch": 7, "concurrency": 2},
-    "ready_timeout_s": 20, "loads": [{"mode": "closed", "concurrency": 2, "seconds": 0.2}]}
-SUSTAINED = {"top_k": 5, "initial_rows": 100, "seconds": 2, "window_s": 1,
-             "writes": {"batches_per_s": 10, "batch": 10, "new_share": 0.7,
-                        "concurrency": 2},
-             "search_clients": 2, "recall_target": 0.95, "ef_grid": [16, 32],
-             "index": {"m": 8, "ef_construction": 50},
-             "ingest": {"batch": 50, "concurrency": 2}, "ready_timeout_s": 20}
+COLLECTIONS = {
+    "top_k": 5,
+    "collections": 6,
+    "ef": 16,
+    "index": {"m": 8, "ef_construction": 50},
+    "ingest": {"batch": 7, "concurrency": 2},
+    "ready_timeout_s": 20,
+    "loads": [{"mode": "closed", "concurrency": 2, "seconds": 0.2}],
+}
+SUSTAINED = {
+    "top_k": 5,
+    "initial_rows": 100,
+    "seconds": 2,
+    "window_s": 1,
+    "writes": {"batches_per_s": 10, "batch": 10, "new_share": 0.7, "concurrency": 2},
+    "search_clients": 2,
+    "recall_target": 0.95,
+    "ef_grid": [16, 32],
+    "index": {"m": 8, "ef_construction": 50},
+    "ingest": {"batch": 50, "concurrency": 2},
+    "ready_timeout_s": 20,
+}
 
 
 def test_collections_workload(tmp_path):
@@ -353,10 +405,15 @@ def test_sustained_workload_notices_lost_writes(tmp_path):
 def test_workloads_are_validated_and_reported(tmp_path, workload):
     run = sample_run()
     run["level"] = run["manifest"]["level"] = "L3"
-    run["manifest"].update(workload=workload, profile=dict(
-        name="p", server_cpuset="0", client_cpuset="1", cores=1, memory="1g"))
-    make, cfg, n = ((workloads.collections, COLLECTIONS, 120) if workload == "collections"
-                    else (workloads.sustained, SUSTAINED, 300))
+    run["manifest"].update(
+        workload=workload,
+        profile=dict(name="p", server_cpuset="0", client_cpuset="1", cores=1, memory="1g"),
+    )
+    make, cfg, n = (
+        (workloads.collections, COLLECTIONS, 120)
+        if workload == "collections"
+        else (workloads.sustained, SUSTAINED, 300)
+    )
     run["manifest"]["config"] = cfg
     for i, r in enumerate(run["results"]):
         (tmp_path / str(i)).mkdir()

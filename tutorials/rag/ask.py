@@ -5,7 +5,6 @@ import sys
 import time
 
 from openai import OpenAI
-
 from store import find
 
 SYSTEM = """You answer questions from the passages below and from nothing else.

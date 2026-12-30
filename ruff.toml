@@ -1,0 +1,16 @@
+# Settings of ruff for all Python in the repository: scripts/lint.sh and
+# scripts/format.sh.
+line-length = 100
+extend-exclude = ["third_party", "bazel-*", "aster/rpc/gen-cpp"]
+
+[lint]
+select = ["E", "F", "W", "I"]
+ignore = [
+  "E501",  # the formatter keeps lines short where it can
+  "E731",  # small named lambdas are fine
+]
+
+[lint.per-file-ignores]
+# PlatformIO gives these scripts `env` and `Import`.
+"simulations/arduino/extra_script.py" = ["F821"]
+"*.ipynb" = ["E402"]

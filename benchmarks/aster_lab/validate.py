@@ -1,17 +1,26 @@
 """Rejects results that could not back a published claim."""
 
 SCHEMA_VERSION = 1
-REQUIRED = ("schema", "run_id", "level", "manifest", "manifest_sha256",
-            "environment", "results")
-PROVENANCE = ("source", "metric", "n", "dim", "base_sha256", "queries_sha256",
-              "gt_sha256", "gt_method")
+REQUIRED = ("schema", "run_id", "level", "manifest", "manifest_sha256", "environment", "results")
+PROVENANCE = (
+    "source",
+    "metric",
+    "n",
+    "dim",
+    "base_sha256",
+    "queries_sha256",
+    "gt_sha256",
+    "gt_method",
+)
 MIN_P99_SAMPLES = 10_000
 
 
 def validate_manifest(m):
-    errors = [f"manifest: missing {k}" for k in
-              ("name", "schema", "level", "seed", "repetitions", "datasets",
-               "systems", "config") if k not in m]
+    errors = [
+        f"manifest: missing {k}"
+        for k in ("name", "schema", "level", "seed", "repetitions", "datasets", "systems", "config")
+        if k not in m
+    ]
     if errors:
         return errors
     if m["schema"] != SCHEMA_VERSION:
@@ -58,24 +67,32 @@ def validate_run(run):
             continue
         workload = run["manifest"].get("workload")
         if workload:
-            found = ([r["recall_before"], r["recall_after"]] if workload == "sustained"
-                     else [r["after_restart"]["recall"]])
+            found = (
+                [r["recall_before"], r["recall_after"]]
+                if workload == "sustained"
+                else [r["after_restart"]["recall"]]
+            )
             if not all(0 <= x <= 1 for x in found):
                 errors.append(f"{where}: recall out of range")
             continue
-        points = r["points"] if run["level"] == "L1" else [
-            t for t in r["targets"] if t["attained"]]
+        points = r["points"] if run["level"] == "L1" else [t for t in r["targets"] if t["attained"]]
         for p in points:
             if not 0 <= p["recall"] <= 1:
                 errors.append(f"{where}: recall {p['recall']} out of range")
             for load in p.get("loads", []):
                 if load["requests"] == 0:
                     errors.append(f"{where}: load point without successful requests")
-    expected = {(d["name"], s["name"], i) for d in run["manifest"]["datasets"]
-                for s in run["manifest"]["systems"]
-                for i in range(run["manifest"]["repetitions"])}
-    seen = {(r["dataset"]["name"], r["system"], r["rep"])
-            for r in run["results"] if "name" in r.get("dataset", {})}
+    expected = {
+        (d["name"], s["name"], i)
+        for d in run["manifest"]["datasets"]
+        for s in run["manifest"]["systems"]
+        for i in range(run["manifest"]["repetitions"])
+    }
+    seen = {
+        (r["dataset"]["name"], r["system"], r["rep"])
+        for r in run["results"]
+        if "name" in r.get("dataset", {})
+    }
     for missing in sorted(expected - seen):
         errors.append(f"no result (not even a failure) for {missing}")
     return errors

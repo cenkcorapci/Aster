@@ -22,5 +22,6 @@ Published versions are permanent: never move a tag or reuse a number. See
 - Commit directly to `main`; no feature branches.
 - Never commit or print secrets. `KEYS_NEEDED.md` is ignored by git and holds
   real keys.
+- Run `./scripts/format.sh` and `./scripts/lint.sh` before every commit.
 - A feature is done when the server, every client, the docs and the changelog
   have it.

@@ -15,8 +15,12 @@ def percentile(values, p):
 
 def spread(values):
     """Median and range over independent runs."""
-    return {"median": statistics.median(values), "min": min(values),
-            "max": max(values), "runs": len(values)}
+    return {
+        "median": statistics.median(values),
+        "min": min(values),
+        "max": max(values),
+        "runs": len(values),
+    }
 
 
 def per_core(qps, cores):

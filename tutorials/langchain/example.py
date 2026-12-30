@@ -2,13 +2,13 @@
 
 import os
 
-from aster import Client
+from aster_store import AsterVectorStore
 from fastembed import TextEmbedding
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.runnables import RunnableLambda
 
-from aster_store import AsterVectorStore
+from aster import Client
 
 
 class FastEmbed(Embeddings):
@@ -25,11 +25,25 @@ class FastEmbed(Embeddings):
 client = Client.builder().url(os.environ.get("ASTER_URL", "http://127.0.0.1:8080")).build()
 store = AsterVectorStore(client, "handbook", FastEmbed())
 
-store.add_documents([
-    Document(id="leave", page_content="Employees have 25 days of paid leave a year.", metadata={"page": 4}),
-    Document(id="remote", page_content="Remote work is possible on three days a week.", metadata={"page": 7}),
-    Document(id="vpn", page_content="Use the VPN profile HB-22 outside the office.", metadata={"page": 9}),
-])
+store.add_documents(
+    [
+        Document(
+            id="leave",
+            page_content="Employees have 25 days of paid leave a year.",
+            metadata={"page": 4},
+        ),
+        Document(
+            id="remote",
+            page_content="Remote work is possible on three days a week.",
+            metadata={"page": 7},
+        ),
+        Document(
+            id="vpn",
+            page_content="Use the VPN profile HB-22 outside the office.",
+            metadata={"page": 9},
+        ),
+    ]
+)
 
 retriever = store.as_retriever(search_kwargs={"k": 1})
 context = retriever | RunnableLambda(lambda docs: "\n".join(d.page_content for d in docs))

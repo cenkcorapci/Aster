@@ -21,7 +21,13 @@ def report_for(competitor: str) -> dict:
         "aster_load": {"load_seconds": 2.0, "vectors_per_sec": 50.0},
         "competitor_load": {"insert_seconds": 1.0, "vectors_per_sec": 100.0},
         "aster_search": {"avg_ms": 4.0, "p50_ms": 4.0, "p95_ms": 5.0, "p99_ms": 5.0, "max_ms": 5.0},
-        "competitor_search": {"avg_ms": 2.0, "p50_ms": 2.0, "p95_ms": 3.0, "p99_ms": 3.0, "max_ms": 3.0},
+        "competitor_search": {
+            "avg_ms": 2.0,
+            "p50_ms": 2.0,
+            "p95_ms": 3.0,
+            "p99_ms": 3.0,
+            "max_ms": 3.0,
+        },
         "accuracy": {
             "mean_competitor_recall_vs_aster": 1.0,
             "mean_jaccard_at_k": 1.0,

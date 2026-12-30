@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """Offline checks for deterministic workload generation and shard merging."""
 
-from workload import iter_batches, make_queries, make_vector, make_vectors_batch, merge_topk, shard_of
+from workload import (
+    iter_batches,
+    make_queries,
+    make_vector,
+    make_vectors_batch,
+    merge_topk,
+    shard_of,
+)
 
 
 def test_vectors_are_deterministic_and_normalized() -> None:

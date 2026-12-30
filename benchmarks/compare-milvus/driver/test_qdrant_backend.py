@@ -4,7 +4,6 @@
 from types import SimpleNamespace
 
 import numpy as np
-
 from qdrant_backend import QdrantCluster
 
 

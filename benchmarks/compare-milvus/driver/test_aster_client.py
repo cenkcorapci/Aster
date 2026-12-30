@@ -84,11 +84,14 @@ def test_existing_collection_and_cluster_routing() -> None:
     first, second = Shard(), Shard()
     cluster.shards = [first, second]
     cluster.n = 2
-    assert cluster.upsert_routed(
-        ["doc-0", "doc-1", "doc-2"],
-        [[0.0], [1.0], [2.0]],
-        [0, 1, 2],
-    ) == 3
+    assert (
+        cluster.upsert_routed(
+            ["doc-0", "doc-1", "doc-2"],
+            [[0.0], [1.0], [2.0]],
+            [0, 1, 2],
+        )
+        == 3
+    )
     assert first.upserts == [(["doc-0", "doc-2"], [[0.0], [2.0]])]
     assert second.upserts == [(["doc-1"], [[1.0]])]
     assert cluster.flush_all() == {

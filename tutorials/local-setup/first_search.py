@@ -15,11 +15,22 @@ lamps = (
     .create()
 )
 
-lamps.upsert_batch([
-    Document.builder("1").vector([0.9, 0.1, 0.0]).columns(title="Brass desk lamp", price=49.5).build(),
-    Document.builder("2").vector([0.8, 0.3, 0.1]).columns(title="Black desk lamp", price=19.0).build(),
-    Document.builder("3").vector([0.1, 0.9, 0.2]).columns(title="Oak floor lamp", price=120.0).build(),
-])
+lamps.upsert_batch(
+    [
+        Document.builder("1")
+        .vector([0.9, 0.1, 0.0])
+        .columns(title="Brass desk lamp", price=49.5)
+        .build(),
+        Document.builder("2")
+        .vector([0.8, 0.3, 0.1])
+        .columns(title="Black desk lamp", price=19.0)
+        .build(),
+        Document.builder("3")
+        .vector([0.1, 0.9, 0.2])
+        .columns(title="Oak floor lamp", price=120.0)
+        .build(),
+    ]
+)
 
 print("near a vector:")
 for hit in lamps.query([1.0, 0.1, 0.0]).top_k(2).select("title"):

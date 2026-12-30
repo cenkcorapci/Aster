@@ -2,14 +2,13 @@ import contextlib
 import io
 import json
 import os
-from pathlib import Path
 import tempfile
-from types import SimpleNamespace
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
-
 from match import evaluate, gallery_queries, matching, split_groups
 
 
@@ -42,14 +41,17 @@ class SplitTests(unittest.TestCase):
 class AsterTests(unittest.TestCase):
     def test_retrieval_calibration_and_submission(self):
         labels = np.repeat(np.arange(40), 2)
-        rows = pd.DataFrame({
-            "posting_id": [f"p{i}" for i in range(len(labels))],
-            "title": [f"product{group}" for group in labels],
-            "label_group": labels,
-        })
+        rows = pd.DataFrame(
+            {
+                "posting_id": [f"p{i}" for i in range(len(labels))],
+                "title": [f"product{group}" for group in labels],
+                "label_group": labels,
+            }
+        )
         vectors = np.repeat(np.eye(40, dtype=np.float32), 2, axis=0)
-        options = dict(checkpoint=None, title_weight=1, image_weight=1, word_weight=1,
-                       max_matches=10)
+        options = dict(
+            checkpoint=None, title_weight=1, image_weight=1, word_weight=1, max_matches=10
+        )
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             evaluate(SimpleNamespace(split="valid", **options), rows, vectors, vectors)
@@ -61,13 +63,15 @@ class AsterTests(unittest.TestCase):
         self.assertEqual(result["mean_f1"], 1.0)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "submission.csv"
-            args = SimpleNamespace(command="submit", threshold=result["threshold"],
-                                   submission=path, **options)
+            args = SimpleNamespace(
+                command="submit", threshold=result["threshold"], submission=path, **options
+            )
             matching(args, rows, vectors, vectors)
             submitted = pd.read_csv(path)
             for i, record in submitted.iterrows():
-                self.assertEqual(set(record.matches.split()),
-                                 {f"p{i // 2 * 2}", f"p{i // 2 * 2 + 1}"})
+                self.assertEqual(
+                    set(record.matches.split()), {f"p{i // 2 * 2}", f"p{i // 2 * 2 + 1}"}
+                )
 
 
 if __name__ == "__main__":

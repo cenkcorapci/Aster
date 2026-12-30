@@ -6,7 +6,7 @@ import hashlib
 import math
 import random
 import struct
-from typing import Iterator, List, Sequence, Tuple
+from typing import Iterator, List, Tuple
 
 
 def _seed_for(base_seed: int, index: int) -> int:
@@ -55,9 +55,7 @@ def shard_of(doc_index: int, shards: int) -> int:
     return doc_index % shards
 
 
-def merge_topk(
-    shard_hits: List[List[Tuple[str, float]]], k: int
-) -> List[Tuple[str, float]]:
+def merge_topk(shard_hits: List[List[Tuple[str, float]]], k: int) -> List[Tuple[str, float]]:
     """Merge per-shard (id, score) lists; higher score is better (cosine)."""
     merged: dict[str, float] = {}
     for hits in shard_hits:

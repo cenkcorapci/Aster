@@ -46,6 +46,7 @@
 .PHONY: bench-lab-venv bench-lab-test bench-smoke bench-engine bench-server \
 	bench-single-core bench-million bench-small-memory \
 	bench-collections bench-sustained bench-report bench-docs bench-verify-docs
+.PHONY: format lint
 .PHONY: help bench-local bench-minio bench-clean bench-test bench-vs-test install-test docker-image test \
 	bench-vs-milvus bench-vs-milvus-smoke bench-vs-milvus-clean \
 	bench-vs-qdrant bench-vs-qdrant-smoke bench-vs-qdrant-clean \
@@ -115,12 +116,20 @@ help:
 		'  make install-test              offline one-line installer check' \
 		'  make docker-image              build BusyBox aster + aster-bench image' \
 		'  make test                      bazel test //aster/...' \
+		'  make format                    format C++ and Python' \
+		'  make lint                      check formatting and Python' \
 		'' \
 		'Overrides: MAX_NODES MIN_NODES START_NODES INDEXES TARGET_TOTAL_ROWS' \
 		'           SCALE_EVERY_SEC WORK_RPS DIMENSIONS TENANTS QUERIES'
 
 docker-image:
 	./scripts/docker-build.sh
+
+format:
+	./scripts/format.sh
+
+lint:
+	./scripts/lint.sh
 
 test:
 	bazel test //aster/...

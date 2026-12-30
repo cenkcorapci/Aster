@@ -132,18 +132,12 @@ def build_verdict(report: Dict[str, Any]) -> Dict[str, Any]:
         f"{competitor} uses HNSW ANN — compare ef and corpus scale when interpreting recall."
     )
     al = report.get("aster_search", {}).get("avg_ms", 0)
-    ml = (report.get("competitor_search") or report.get("milvus_search", {})).get(
-        "avg_ms", 0
-    )
+    ml = (report.get("competitor_search") or report.get("milvus_search", {})).get("avg_ms", 0)
     if al and ml:
         if ml < al:
-            notes.append(
-                f"{competitor} search avg latency lower ({ml:.2f}ms vs Aster {al:.2f}ms)."
-            )
+            notes.append(f"{competitor} search avg latency lower ({ml:.2f}ms vs Aster {al:.2f}ms).")
         else:
-            notes.append(
-                f"Aster search avg latency lower ({al:.2f}ms vs {competitor} {ml:.2f}ms)."
-            )
+            notes.append(f"Aster search avg latency lower ({al:.2f}ms vs {competitor} {ml:.2f}ms).")
     if recall >= 0.99 and jaccard >= 0.99:
         summary = "Results essentially match (both HNSW ANN; overlap≥0.99)."
     elif recall >= 0.90:

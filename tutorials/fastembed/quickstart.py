@@ -2,8 +2,9 @@
 
 import os
 
-from aster import Client, Document
 from fastembed import SparseTextEmbedding, TextEmbedding
+
+from aster import Client, Document
 
 DOCS = [
     "The write-ahead log makes a write recoverable after a crash.",
@@ -34,10 +35,14 @@ def terms(embedding):
     return dict(zip(embedding.indices.tolist(), embedding.values.tolist()))
 
 
-notes.upsert_batch([
-    Document.builder(str(i)).vector(vector).columns(text=text, terms=terms(weights)).build()
-    for i, (text, vector, weights) in enumerate(zip(DOCS, dense.embed(DOCS), sparse.embed(DOCS)))
-])
+notes.upsert_batch(
+    [
+        Document.builder(str(i)).vector(vector).columns(text=text, terms=terms(weights)).build()
+        for i, (text, vector, weights) in enumerate(
+            zip(DOCS, dense.embed(DOCS), sparse.embed(DOCS))
+        )
+    ]
+)
 
 
 def show(title, query):

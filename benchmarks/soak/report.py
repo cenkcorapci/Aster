@@ -196,9 +196,7 @@ def main() -> int:
     md.append(f"| Write | {cluster_write:,.2f} |")
     md.append(f"| Update | {cluster_update:,.2f} |")
     md.append(f"| Search | {cluster_search:,.2f} |")
-    md.append(
-        f"| **Total** | **{cluster_write + cluster_update + cluster_search:,.2f}** |"
-    )
+    md.append(f"| **Total** | **{cluster_write + cluster_update + cluster_search:,.2f}** |")
     md.append("")
     md.append("## Per-node latency / throughput\n")
     md.append("| Metric | avg | p50 | p95 |")
@@ -225,9 +223,7 @@ def main() -> int:
     md.append("")
     if args.mode == "minio":
         md.append("## MinIO (S3 simulation)\n")
-        md.append(
-            f"- Sync samples observed: {summary['minio']['sync_samples']}"
-        )
+        md.append(f"- Sync samples observed: {summary['minio']['sync_samples']}")
         md.append(
             f"- Max mirrored objects on a node (last sample): {summary['minio']['objects_last_max']}"
         )
@@ -265,8 +261,7 @@ def main() -> int:
         "engine under sharded load."
     )
     md.append(
-        "- For a quicker smoke: "
-        "`make bench-local NODES=8 DURATION=60 TARGET_VECTORS=1000000`."
+        "- For a quicker smoke: `make bench-local NODES=8 DURATION=60 TARGET_VECTORS=1000000`."
     )
     md.append("")
     (out_dir / "REPORT.md").write_text("\n".join(md) + "\n")
@@ -276,7 +271,9 @@ def main() -> int:
     verdict_color = C.GREEN if surviving else C.YELLOW
     print()
     print(f"{C.BOLD}{C.CYAN}╔══════════════════════════════════════════════════════════╗{C.RESET}")
-    print(f"{C.BOLD}{C.CYAN}║           ASTER BENCH RESULTS  ({args.mode:^10})            ║{C.RESET}")
+    print(
+        f"{C.BOLD}{C.CYAN}║           ASTER BENCH RESULTS  ({args.mode:^10})            ║{C.RESET}"
+    )
     print(f"{C.BOLD}{C.CYAN}╚══════════════════════════════════════════════════════════╝{C.RESET}")
     print()
     print(f"  {C.BOLD}Nodes{C.RESET}          {pods_with_final}/{cfg.get('nodes')} reporting")
@@ -291,9 +288,7 @@ def main() -> int:
     print(f"    {C.GREEN}write {C.RESET} {cluster_write:10.2f}")
     print(f"    {C.BLUE}update{C.RESET} {cluster_update:10.2f}")
     print(f"    {C.MAGENTA}search{C.RESET} {cluster_search:10.2f}")
-    print(
-        f"    {C.BOLD}total {C.RESET} {cluster_write + cluster_update + cluster_search:10.2f}"
-    )
+    print(f"    {C.BOLD}total {C.RESET} {cluster_write + cluster_update + cluster_search:10.2f}")
     print()
     print(f"  {C.BOLD}Latency p95 (ms){C.RESET}")
     print(f"    write  {pn['write_avg_ms']['p95']:.4f}")
@@ -306,7 +301,9 @@ def main() -> int:
         )
         print()
     print(f"  {C.BOLD}Errors{C.RESET}         {errors_total}")
-    print(f"  {C.BOLD}Verdict{C.RESET}        {verdict_color}{'PASS — survived soak' if surviving else 'DEGRADED — inspect logs'}{C.RESET}")
+    print(
+        f"  {C.BOLD}Verdict{C.RESET}        {verdict_color}{'PASS — survived soak' if surviving else 'DEGRADED — inspect logs'}{C.RESET}"
+    )
     print()
     print(f"  {C.DIM}Report{C.RESET}   {out_dir / 'REPORT.md'}")
     print(f"  {C.DIM}Summary{C.RESET}  {out_dir / 'summary.json'}")
