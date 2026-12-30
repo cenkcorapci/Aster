@@ -13,7 +13,7 @@ namespace aster {
 //               configured numeric limits are enforced as soft quotas.
 //   DEDICATED — collection is marked for reserved capacity. Limits are still
 //               enforced as hard caps; the flag is persisted so control-plane
-//               / scheduling layers (M8-T06+) can place dedicated workloads.
+//               / scheduling layers can place dedicated workloads.
 enum class IsolationLevel : uint8_t {
   kShared = 0,
   kDedicated = 1,

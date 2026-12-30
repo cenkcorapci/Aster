@@ -101,7 +101,7 @@ std::vector<std::pair<uint32_t, float>> HnswSearchPinned(
     uint32_t top_k, uint32_t ef_search,
     const std::vector<float>* precomputed_norms = nullptr);
 
-// Documented cold-search wall-clock bound for the M8-T02 FakeS3 fixture
+// Documented cold-search wall-clock bound for the FakeS3 fixture
 // (loopback, pin resident, LRU cleared). See docs/indexing.md §10.3.1.
 // Allows for per-neighbor Range GET RTT on FakeS3 while still excluding
 // pathological full-object re-fetch on every query.

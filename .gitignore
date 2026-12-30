@@ -94,8 +94,8 @@ bench-results/
 worktrees/
 
 # Arduino / ESP32 firmware sim (PlatformIO + cached QEMU)
-deploy/sim-arduino/.pio/
-deploy/sim-arduino/.venv/
+simulations/arduino/.pio/
+simulations/arduino/.venv/
 .cache/sim-arduino/
 
 # Python packaging

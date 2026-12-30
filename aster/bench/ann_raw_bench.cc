@@ -17,8 +17,8 @@
 #include <vector>
 
 #include "aster/db/db.h"
-#include "aster/index/distance.h"
-#include "aster/index/vector_encoding.h"
+#include "aster/vector/distance.h"
+#include "aster/vector/vector_encoding.h"
 
 namespace {
 

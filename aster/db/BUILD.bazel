@@ -27,12 +27,14 @@ cc_library(
         "//conditions:default": [],
     }),
     deps = [
+        "//aster/columns",
         "//aster/core",
         "//aster/index",
         "//aster/platform:mapped_file",
         "//aster/platform:s3",
         "//aster/query",
         "//aster/storage",
+        "//aster/vector",
     ],
 )
 
@@ -46,6 +48,7 @@ cc_test(
     }),
     deps = [
         ":db",
+        "//aster/vector",
         "@googletest//:gtest_main",
     ],
 )
@@ -60,6 +63,7 @@ cc_test(
     }),
     deps = [
         ":db",
+        "//aster/vector",
         "@googletest//:gtest_main",
     ],
 )
@@ -78,6 +82,7 @@ cc_test(
     }),
     deps = [
         ":db",
+        "//aster/vector",
         "@googletest//:gtest_main",
     ],
 )
@@ -160,6 +165,8 @@ cc_test(
     }),
     deps = [
         ":db",
+        "//aster/columns",
+        "//aster/vector",
         "@googletest//:gtest_main",
     ],
 )

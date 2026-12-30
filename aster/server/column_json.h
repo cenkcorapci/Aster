@@ -6,9 +6,9 @@
 #include <string_view>
 #include <vector>
 
+#include "aster/columns/column.h"
 #include "aster/core/status.h"
 #include "aster/core/types.h"
-#include "aster/index/column.h"
 #include "aster/query/refine.h"
 #include "aster/server/json.h"
 

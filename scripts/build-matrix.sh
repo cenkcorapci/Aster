@@ -102,7 +102,7 @@ esac
 if [[ "$MODE" == "--full" ]]; then
   run "zig linux amd64" bazel build --config=zig_linux_amd64 //aster/cli:aster
   run "zig linux arm64" bazel build --config=zig_linux_arm64 //aster/cli:aster
-  # M3-T06: Edge + linux/arm64 (NEON). Native Pi / CI: raspberry_pi; else zig cross.
+  # Edge + linux/arm64 (NEON). Native Pi / CI: raspberry_pi; else zig cross.
   if [[ "$OS" == "linux" && "$ARCH" == "arm64" ]]; then
     run "raspberry_pi (Edge + linux_arm64)" \
       bazel build --config=raspberry_pi //aster/...

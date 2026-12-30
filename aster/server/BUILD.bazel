@@ -13,18 +13,24 @@ cc_library(
 cc_library(
     name = "server",
     srcs = [
+        "api_json.cc",
         "catalog.cc",
         "collection_store.cc",
         "column_json.cc",
         "http_api.cc",
+        "http_message.cc",
+        "http_server.cc",
         "partitioned_store.cc",
         "queries.cc",
     ],
     hdrs = [
+        "api_json.h",
         "catalog.h",
         "collection_store.h",
         "column_json.h",
         "http_api.h",
+        "http_message.h",
+        "http_server.h",
         "partitioned_store.h",
         "queries.h",
     ],
@@ -34,6 +40,7 @@ cc_library(
     }),
     deps = [
         ":json",
+        "//aster/columns",
         "//aster/core",
         "//aster/db",
         "//aster/index",

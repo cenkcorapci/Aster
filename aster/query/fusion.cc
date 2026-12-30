@@ -5,7 +5,7 @@
 #include <functional>
 #include <limits>
 
-#include "aster/index/distance.h"
+#include "aster/vector/distance.h"
 
 namespace aster {
 

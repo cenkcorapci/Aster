@@ -10,14 +10,14 @@
 #include <string_view>
 #include <vector>
 
+#include "aster/core/row_mask.h"
 #include "aster/core/status.h"
 #include "aster/core/types.h"
-#include "aster/index/row_mask.h"
 #include "aster/index/row_table.h"
 #include "aster/index/tags.h"
-#include "aster/index/vector_encoding.h"
 #include "aster/index/vector_index.h"
 #include "aster/storage/id_filter.h"
+#include "aster/vector/vector_encoding.h"
 
 namespace aster {
 

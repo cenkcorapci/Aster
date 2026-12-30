@@ -7,8 +7,7 @@ This page describes the target, not only what ships. What a cluster of servers d
 [cluster.md](cluster.md): it places whole collections, or the
 [virtual nodes](cluster.md#virtual-nodes) that a collection is split into. The ring, gossip and
 rebalancing described here are library code that the servers do not use. The README has a
-[feature status table](../README.md#feature-status), and the
-[development plan](development-plan.md) has the milestones.
+[feature status table](../README.md#feature-status).
 
 Normative indexing lifecycle: [indexing.md](indexing.md) + `tla/`.  
 On-disk format: [sstable-format.md](sstable-format.md).  
@@ -165,7 +164,7 @@ Detail and lifecycle states: [indexing.md](indexing.md).
 
 Configurable RF. Default write/read `ONE` (BASE). Rows carry timestamp +
 node id (+ version). Default conflict policy: last-write-wins. Background
-repair reconciles replicas (M7; see `tla/AsterReplication.tla`).
+repair reconciles replicas (see `tla/AsterReplication.tla`).
 
 ### Distributed search
 
@@ -181,7 +180,7 @@ Coordinator → replica set → parallel segment HNSW → merge → filter → r
 
 Sealed SSTables and graphs use `MappedFile` + `StoragePolicy`
 ([vector-encoding.md](vector-encoding.md)): cold demand-pages, cached
-prefaults, pinned heap-copies. Design rationale and deferred milestones:
+prefaults, pinned heap-copies. Design rationale:
 [ram-efficiency.md](ram-efficiency.md). SSD: mmap vectors, larger segments.
 HDD / object store: upper layers pinned; locality-aware reorder on compact.
 

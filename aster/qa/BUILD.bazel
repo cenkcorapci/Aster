@@ -4,7 +4,7 @@ load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
-# kill -9 / crash-recovery fuzz (M1-T14).
+# kill -9 / crash-recovery fuzz.
 # Default: short CI run (~15s). Long soak:
 #   ASTER_FUZZ_SECONDS=3600 bazel test //aster/qa:kill9_fuzz_test
 cc_test(
@@ -52,7 +52,7 @@ cc_test(
 )
 
 # ---------------------------------------------------------------------------
-# M2-T10: HNSW recall@10 >= 0.95 @ ef=128 vs exact (SIFT/GloVe-like subsets).
+# HNSW recall@10 >= 0.95 @ ef=128 vs exact (SIFT/GloVe-like subsets).
 # PR gate: //aster/qa:recall_gate_test (also under //aster/...).
 # Nightly: //aster/qa:recall_gate_nightly_test (manual; larger corpus).
 # Local:  bazel run //aster/qa:recall_gate -- --scale=pr|nightly
@@ -122,7 +122,7 @@ cc_test(
 )
 
 # ---------------------------------------------------------------------------
-# M2-T11: Latency bench gate (1M×384d search p50 < 5ms).
+# Latency bench gate (1M×384d search p50 < 5ms).
 # Local smoke: bazel test //aster/qa:latency_bench_smoke_test
 # Manual gate:
 #   bazel test //aster/qa:latency_bench_gate_test --test_output=all

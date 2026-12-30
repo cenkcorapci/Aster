@@ -17,7 +17,7 @@
 (*   - Graphs are never replicated -- only rows travel between nodes --    *)
 (*     which is why replica divergence in segment layout cannot appear in  *)
 (*     this model at all: converged row stores imply converged search.     *)
-(*   - M2-T04 SegState (PENDING/BUILDING/READY) stays inside AsterLsmIndex *)
+(*   - SegState (PENDING/BUILDING/READY) stays inside AsterLsmIndex        *)
 (*     per node. This module needs no new actions for READY wiring: a      *)
 (*     replica's search observation is still Obs(store[n][k]), justified   *)
 (*     by SearchCompleteness under every SegState.                         *)

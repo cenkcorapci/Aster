@@ -7,10 +7,10 @@
 #include <string_view>
 #include <vector>
 
+#include "aster/columns/column_store.h"
+#include "aster/columns/postings.h"
 #include "aster/core/status.h"
 #include "aster/core/types.h"
-#include "aster/index/column_store.h"
-#include "aster/index/postings.h"
 #include "aster/index/tags.h"
 
 namespace aster {

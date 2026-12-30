@@ -1,4 +1,4 @@
-// M2-T10: CLI for the HNSW recall@10 gate.
+// CLI for the HNSW recall@10 gate.
 //
 //   bazel run //aster/qa:recall_gate -- [--scale=pr|nightly]
 //   ASTER_RECALL_SCALE=nightly bazel run //aster/qa:recall_gate

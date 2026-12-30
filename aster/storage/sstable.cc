@@ -10,9 +10,9 @@
 #include "aster/core/features.h"
 #include "aster/core/memory.h"
 #include "aster/index/tags.h"
-#include "aster/index/vector_encoding.h"
 #include "aster/platform/mapped_file.h"
 #include "aster/storage/atomic_file.h"
+#include "aster/vector/vector_encoding.h"
 
 #if ASTER_ENABLE_COMPRESSION
 #include <lz4.h>

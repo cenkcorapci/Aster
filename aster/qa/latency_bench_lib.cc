@@ -36,7 +36,7 @@ struct ScaleConfig {
   double p50_threshold_ms;
 };
 
-// CI gate target (M2-T11):
+// CI gate target:
 //   1M×384d search p50 < 5ms
 constexpr ScaleConfig kCi = {
     "ci",

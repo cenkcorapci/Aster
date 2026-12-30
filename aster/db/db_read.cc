@@ -15,11 +15,11 @@
 #include "aster/core/stop.h"
 #include "aster/core/thread_pool.h"
 #include "aster/db/db_impl.h"
-#include "aster/index/distance.h"
-#include "aster/index/packed_scorer.h"
 #include "aster/index/tags.h"
 #include "aster/platform/s3_storage.h"
 #include "aster/query/fusion.h"
+#include "aster/vector/distance.h"
+#include "aster/vector/packed_scorer.h"
 
 namespace aster {
 

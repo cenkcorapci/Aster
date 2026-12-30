@@ -13,7 +13,7 @@
 (*     state (rows are searchable by exact scan until the graph is READY), *)
 (*     so the invariants quantify over all segment states.                 *)
 (*                                                                         *)
-(* M2-T04 wiring (aster/storage/segment.{h,cc}, aster/db/db.cc) maps 1:1:  *)
+(* The code (aster/storage/segment.{h,cc}, aster/db/db.cc) maps 1:1:       *)
 (*   Flush / Compact*     -> segment born PENDING (exact index only)       *)
 (*   StartBuild           -> TryBeginIndexBuild  (PENDING -> BUILDING)     *)
 (*   FinishBuild          -> CompleteIndexBuild  (BUILDING -> READY)       *)
@@ -219,7 +219,7 @@ FinishBuild ==
     /\ UNCHANGED <<clock, wal, mem, frozen, oldWals, manifest, comp, acked,
                    snap, crashes, aborts>>
 
-\* M2-T04 AbortIndexBuild: persist failure / abandon mid-build returns the
+\* AbortIndexBuild: persist failure / abandon mid-build returns the
 \* segment to PENDING (exact search uninterrupted). Bounded like crashes so
 \* EventuallyAllIndexed remains checkable.
 AbortBuild ==

@@ -1,4 +1,4 @@
-# Latency bench (M2-T11): 1M×384d search p50 < 5ms
+# Latency bench: 1M×384d search p50 < 5ms
 
 This bench measures **end-to-end** ANN search latency using the regular
 `Db::Search()` path (fetch top candidates from the segment HNSW graph,

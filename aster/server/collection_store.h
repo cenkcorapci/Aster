@@ -7,12 +7,12 @@
 #include <string>
 #include <vector>
 
+#include "aster/columns/column.h"
 #include "aster/core/features.h"
 #include "aster/core/status.h"
 #include "aster/core/types.h"
 #include "aster/db/db.h"
 #include "aster/db/vector_schema.h"
-#include "aster/index/column.h"
 #include "aster/server/queries.h"
 
 namespace aster {

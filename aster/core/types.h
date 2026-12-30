@@ -11,8 +11,7 @@
 
 namespace aster {
 
-// Row identifier. UUIDs are stored in canonical string form for now;
-// a 16-byte binary representation is planned (see docs/development-plan.md).
+// Row identifier: any bytes. UUIDs are kept in their text form.
 using RowId = std::string;
 
 // Microseconds since epoch. Used for last-write-wins conflict resolution.
@@ -53,12 +52,12 @@ struct Row {
   Timestamp timestamp = 0;      // write time, LWW tiebreaker
   Version version = 0;
   bool tombstone = false;       // deletion marker; purged at compaction
-  // Values of the collection's columns, encoded as in aster/index/column.h.
+  // Values of the collection's columns, encoded as in aster/columns/column.h.
   std::string fields = {};
   // When the row stops existing, in microseconds since the epoch; 0 = never.
   // From then on it is the same as a tombstone with this row's stamp.
   Timestamp expires_at = 0;
-  // Of searchable columns, made by the Db; see aster/index/search_terms.h.
+  // Of searchable columns, made by the Db; see aster/columns/search_terms.h.
   std::string terms = {};
 
   bool dead(Timestamp now) const {

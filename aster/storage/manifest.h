@@ -16,7 +16,7 @@ struct ManifestEntry {
 };
 
 // Durable list of live segments. Publication is write-temp + rename
-// (docs/sstable-format.md §10, tasks M1-T05).
+// (docs/sstable-format.md §10).
 // When a segment's HNSW reaches READY, a new generation lists hnsw_path so
 // Open can skip rebuild (docs/indexing.md §4.3).
 struct Manifest {

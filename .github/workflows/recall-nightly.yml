@@ -1,4 +1,4 @@
-# M2-T10: larger recall@10 subsets (nightly). PR uses recall-gate.yml.
+# Larger recall@10 subsets (nightly). PR uses recall-gate.yml.
 #
 # Manual target: bazel test //aster/qa:recall_gate_nightly_test
 # (tagged manual so `bazel test //aster/...` stays fast.)

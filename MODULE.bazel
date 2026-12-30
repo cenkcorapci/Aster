@@ -18,12 +18,12 @@ bazel_dep(name = "platforms", version = "1.0.0")
 bazel_dep(name = "lz4", version = "1.10.0.bcr.1")
 bazel_dep(name = "zstd", version = "1.5.7.bcr.1")
 bazel_dep(name = "googletest", version = "1.17.0.bcr.2", dev_dependency = True)
-# YAML corpus parser for //clients/conformance (M5-T03).
+# YAML corpus parser for //clients/conformance.
 bazel_dep(name = "yaml-cpp", version = "0.9.0", dev_dependency = True)
 
 # Apache Thrift C++ runtime (minimal subset; see third_party/thrift.BUILD).
 # Server C++ stubs remain checked in under aster/rpc/gen-cpp/ (scripts/regen-thrift-cpp.sh).
-# Client-language stub *generation* (M5-T02) uses the host/CI thrift binary via
+# Client-language stub *generation* uses the host/CI thrift binary via
 # @thrift_compiler — see tools/thrift/ and //clients:thrift_stubs.
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 host_thrift_repository = use_repo_rule("//tools/thrift:host_thrift_repo.bzl", "host_thrift_repository")
@@ -285,14 +285,3 @@ zig = use_extension(
     "toolchains",
 )
 use_repo(zig, "zig_sdk")
-
-
-# Client-library packaging rulesets land in M6 (docs/development-plan.md).
-# M5-T02 only adds Thrift stub *codegen* (`//clients/*/thrift_stubs`); language
-# rulesets stay commented so `bazel build //aster/...` remains lean:
-#   bazel_dep(name = "rules_python", ...)       # //clients/python wheel
-#   bazel_dep(name = "rules_go", ...)           # //clients/go
-#   bazel_dep(name = "rules_rust", ...)         # //clients/rust crate
-#   bazel_dep(name = "rules_jvm_external", ...) # //clients/java + //clients/scala
-#   bazel_dep(name = "rules_scala", ...)
-#   bazel_dep(name = "aspect_rules_js", ...)    # //clients/javascript npm package

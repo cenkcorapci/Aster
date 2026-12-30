@@ -16,8 +16,10 @@ cc_library(
         "topk.h",
     ],
     deps = [
+        "//aster/columns",
         "//aster/core",
         "//aster/index",
+        "//aster/vector",
     ],
 )
 

@@ -11,9 +11,9 @@
 #include "aster/core/types.h"
 #include "aster/index/bloom.h"
 #include "aster/index/row_table.h"
-#include "aster/index/vector_encoding.h"
 #include "aster/platform/mapped_file.h"
 #include "aster/storage/storage_policy.h"
+#include "aster/vector/vector_encoding.h"
 
 namespace aster {
 

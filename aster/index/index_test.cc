@@ -12,9 +12,9 @@
 
 #include "aster/core/crc32.h"
 #include "aster/index/bloom.h"
-#include "aster/index/distance.h"
-#include "aster/index/vector_encoding.h"
 #include "aster/index/vector_index.h"
+#include "aster/vector/distance.h"
+#include "aster/vector/vector_encoding.h"
 
 #if ASTER_ENABLE_HNSW
 #include "aster/index/hnsw_build.h"
@@ -193,7 +193,7 @@ HnswGraph MakeFixtureGraph() {
   HnswGraph g(params);
   g.set_segment_id(42);
 
-  // Tiny hand-built hierarchy (no insert heuristic — M2-T02):
+  // Tiny hand-built hierarchy (no insert heuristic):
   //   layer 2: 0
   //   layer 1: 0 — 2
   //   layer 0: 0 — 1 — 2 — 3
@@ -622,7 +622,7 @@ TEST(HnswSearch, EfSearchDefaultWhenZero) {
   }
 }
 
-// M2-T05: rebuild-from-rows indexes only live vectors (skips tombstones).
+// Rebuild-from-rows indexes only live vectors (skips tombstones).
 TEST(HnswSearch, RebuildFromLiveRowsSkipsTombstones) {
   HnswParams params;
   params.m = 4;

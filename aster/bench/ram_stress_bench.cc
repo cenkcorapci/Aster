@@ -22,8 +22,8 @@
 
 #include "aster/db/db.h"
 #include "aster/distributed/replication.h"
-#include "aster/index/vector_encoding.h"
 #include "aster/storage/sstable.h"
+#include "aster/vector/vector_encoding.h"
 
 namespace {
 

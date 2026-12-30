@@ -134,56 +134,56 @@ bench-scale-test:
 	bazel test //aster/distributed:distributed_test --test_output=all
 
 bench-local: docker-image
-	FORCE_COLOR=1 ./deploy/bench/run.sh local
+	FORCE_COLOR=1 ./benchmarks/soak/run.sh local
 
 bench-minio: docker-image
-	FORCE_COLOR=1 ./deploy/bench/run.sh minio
+	FORCE_COLOR=1 ./benchmarks/soak/run.sh minio
 
 bench-clean:
 	-kind delete cluster --name "$(CLUSTER)"
 	@echo "kind cluster $(CLUSTER) removed (if it existed)"
 
 bench-multitenant-smoke:
-	./deploy/bench-multitenant/run.sh smoke
+	./benchmarks/multitenant/run.sh smoke
 
 bench-multitenant:
-	./deploy/bench-multitenant/run.sh default
+	./benchmarks/multitenant/run.sh default
 
 bench-multitenant-large:
-	./deploy/bench-multitenant/run.sh large
+	./benchmarks/multitenant/run.sh large
 
 bench-scale-smoke:
-	./deploy/bench-scale/run.sh smoke both
+	./benchmarks/scale/run.sh smoke both
 
 bench-scale:
-	./deploy/bench-scale/run.sh full both
+	./benchmarks/scale/run.sh full both
 
 sim-grafana: docker-image
-	SIM_CLUSTER=aster-sim FORCE_COLOR=1 ./deploy/sim-grafana/run.sh start
+	SIM_CLUSTER=aster-sim FORCE_COLOR=1 ./simulations/grafana/run.sh start
 
 sim-grafana-stop:
-	SIM_CLUSTER=aster-sim ./deploy/sim-grafana/run.sh stop
+	SIM_CLUSTER=aster-sim ./simulations/grafana/run.sh stop
 
 sim-arduino:
-	FORCE_COLOR=1 ./deploy/sim-arduino/run.sh all
+	FORCE_COLOR=1 ./simulations/arduino/run.sh all
 
 sim-arduino-native:
-	FORCE_COLOR=1 ./deploy/sim-arduino/run.sh native
+	FORCE_COLOR=1 ./simulations/arduino/run.sh native
 
 sim-arduino-build:
-	FORCE_COLOR=1 ./deploy/sim-arduino/run.sh build
+	FORCE_COLOR=1 ./simulations/arduino/run.sh build
 
 sim-arduino-clean:
-	./deploy/sim-arduino/run.sh clean
+	./simulations/arduino/run.sh clean
 
 bench-vs-milvus: docker-image
 	# Unset NODES so the global NODES=50 export cannot inflate Aster shards.
 	env -u NODES CLUSTER=aster-vs-milvus COMPARE_CLUSTER=aster-vs-milvus \
-		FORCE_COLOR=1 ./deploy/compare-milvus/run.sh full
+		FORCE_COLOR=1 ./benchmarks/compare-milvus/run.sh full
 
 bench-vs-milvus-smoke: docker-image
 	env -u NODES CLUSTER=aster-vs-milvus COMPARE_CLUSTER=aster-vs-milvus \
-		FORCE_COLOR=1 ./deploy/compare-milvus/run.sh smoke
+		FORCE_COLOR=1 ./benchmarks/compare-milvus/run.sh smoke
 
 bench-vs-milvus-clean:
 	-kind delete cluster --name aster-vs-milvus
@@ -191,18 +191,18 @@ bench-vs-milvus-clean:
 
 bench-vs-qdrant: docker-image
 	env -u NODES CLUSTER=aster-vs-qdrant COMPARE_CLUSTER=aster-vs-qdrant \
-		COMPARE_BACKEND=qdrant FORCE_COLOR=1 ./deploy/compare-milvus/run.sh full
+		COMPARE_BACKEND=qdrant FORCE_COLOR=1 ./benchmarks/compare-milvus/run.sh full
 
 bench-vs-qdrant-smoke: docker-image
 	env -u NODES CLUSTER=aster-vs-qdrant COMPARE_CLUSTER=aster-vs-qdrant \
-		COMPARE_BACKEND=qdrant FORCE_COLOR=1 ./deploy/compare-milvus/run.sh smoke
+		COMPARE_BACKEND=qdrant FORCE_COLOR=1 ./benchmarks/compare-milvus/run.sh smoke
 
 bench-vs-qdrant-clean:
 	-kind delete cluster --name aster-vs-qdrant
 	@echo "kind cluster aster-vs-qdrant removed (if it existed)"
 
 bench-vs-test:
-	cd deploy/compare-milvus/driver && ./run-tests.sh
+	cd benchmarks/compare-milvus/driver && ./run-tests.sh
 
 install-test:
 	./scripts/test-install.sh

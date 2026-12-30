@@ -12,12 +12,10 @@ section 9 maps properties P1–P6 to the definitions here.
 
 ## Status
 
-The first two specs are done and passed TLC on 2026-12-22 (see below). After M2-T04 wired `PENDING → BUILDING → READY` (plus
-`AbortIndexBuild`), both specs still cover those semantics; TLC is green
-with the bundled bounds. No new *replication* actions were required —
-SegState stays inside `AsterLsmIndex`. The only model extension was
-`AbortBuild` (bounded by `MaxAborts`) so mid-build abandon is an explicit
-action, not only implied by crash recovery.
+TLC checks all specs without errors within the bundled bounds (see below). They cover the
+states of an index, `PENDING → BUILDING → READY`, and a build that is given up
+(`AbortBuild`, at most `MaxAborts` times), not only one that a crash ends. Replication needs
+no actions for this: which state a segment is in stays inside `AsterLsmIndex`.
 
 Changes to the coordinator, hinted handoff or repair must extend
 `AsterReplication` and pass TLC before the code changes.
@@ -179,9 +177,8 @@ state count grows roughly exponentially in `MaxWrites`.
 - `aster/storage/storage_test.cc` and `aster/db/db_test.cc` pin the same
   scenarios the specs check (LWW merge, tombstone purge rules, delete
   visibility through segment indexes, SegState PENDING→READY).
-- Milestone M7 adds a Jepsen-style fault-injection suite; any anomaly it
-  finds must be reproduced (or refuted) in these models before the fix
-  ships (see `docs/development-plan.md`).
+- `aster/qa/cluster_fuzz.py` kills, freezes and wipes the nodes of a real cluster. An anomaly
+  it finds should be reproduced (or refuted) in these models before the fix ships.
 - CI does not run TLC. Run the commands above by hand after a change under `tla/`,
   or to the lifecycle code in `aster/storage`, `aster/db`, `aster/cluster` or
   `aster/distributed/replication.*`.

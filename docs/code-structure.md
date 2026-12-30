@@ -1,56 +1,83 @@
 # Aster code structure
 
-Layered C++20 monorepo: the kernel has no mandatory OS dependencies;
-platform backends plug in storage and clocks.
+C++20, built with Bazel. The packages form layers: the lower ones need no operating system, and
+`platform` supplies storage and files where there is one.
 
 ## Source tree
 
 ```
 aster/
-├── core/           types, Status/Result, hashing, feature profiles
-├── storage/        WAL, memtable, SSTable, manifest, segment, storage_policy / page_cache
-├── index/          distance kernels, bloom, exact index, packed encodings, HNSW (+ S3 upper-layer pin), IVF,
-│                   columns, text analyzer, postings (inverted index)
-├── query/          top-k merge across segments / replicas, fusion of several searches, refining by columns
-├── cluster/        servers that keep copies of collections: records, coordinator, repair
-├── distributed/    hash ring, gossip, replication, rebalancing (library code)
-├── db/             hosted single-node Db (POSIX durable path)
-├── server/         multi-collection catalog + HTTP JSON API
-├── embedded/       Tiny in-memory Db (Arduino / bare metal)
-├── rpc/            aster.thrift and the Thrift server (`aster serve-rpc`)
-├── platform/       IStorageBackend: memory + POSIX + S3; MappedFile (mmap)
-├── metrics/        counters / histograms (Prometheus)
+├── core/           types, Status/Result, hashing, CBOR, thread pool, CPU and memory limits, version
+├── vector/         distance kernels, encodings of vectors, scoring against encoded rows
+├── columns/        typed columns, the text analyzer, inverted lists
+├── index/          bloom filter, id lookup, tags, exact index, HNSW, IVF
+├── query/          top-k merge, fusion of several searches, refining by columns
+├── platform/       where bytes go: memory, POSIX files (with mmap), S3
+├── storage/        WAL, memtable, SSTable, manifest, and the segment that joins a table with its index
+├── db/             one database: writes, reads, flushes and merges
+├── metrics/        counters and histograms, in the format of Prometheus
+├── server/         catalog of collections, virtual nodes, HTTP API
+├── cluster/        copies of collections on several servers: catalog, coordinator, repair
 ├── cli/            the `aster` binary: serve, serve-rpc, demo
-├── bench/          soak / load / ram_efficiency_bench / ram_stress_bench / ann_raw_bench
-├── qa/             kill-9 fuzz, write and latency benches, recall gate
+├── rpc/            aster.thrift and the Thrift server (`aster serve-rpc`)
+├── embedded/       in-memory Db for Arduino and bare metal
+├── distributed/    hash ring, gossip, replication as a library; the servers do not use it
+├── bench/          benchmark programs
+├── qa/             crash fuzzing, recall and latency gates
 └── integration/    end-to-end tests
 clients/            client libraries in eight languages
-benchmarks/         performance lab harness (Python)
-deploy/             Docker image, kind and MinIO harnesses, simulations
-docs/               design, tutorials, formats, roadmap
-tla/                TLC-checked specs
-platforms/          Bazel platform constraints (CPU/OS/musl/baremetal)
+benchmarks/         performance lab (Python), soak, multi-tenant and scale runs, comparison with Milvus and Qdrant
+simulations/        Arduino under QEMU, a Kubernetes cluster with Grafana
+deploy/             Docker image and Compose files
+docs/               design, tutorials, file formats
+tla/                specifications checked with TLC
+platforms/          Bazel platforms (CPU, OS, musl, bare metal)
 ```
+
+Tests are next to the code they test, as `<name>_test.cc`.
 
 ## Dependency direction
 
+Each package may only use those below it.
+
 ```
-cli / bench / embedded
-        ↓
-       db
-        ↓
- storage ← index ← query
-        ↓
-      core
-        ↑
-   platform
+cli
+rpc · cluster
+server
+db
+storage
+index · query · platform
+columns
+vector
+core · metrics
 ```
 
-In `distributed`, the ring and gossip do not depend on storage; replication sits
-above `db`. Neither server uses this package. `cluster` replicates collections, on top of `server`, whose
-`CollectionStore` interface it implements next to the `Catalog` of a single node. Above both,
-`server/partitioned_store` splits a collection into virtual nodes, which are collections of
-their own to the layers below, and merges the answers. See [cluster](cluster.md).
+`cluster` implements `CollectionStore`, the interface of `server` that the `Catalog` of a single
+node implements too, so the HTTP API does not know which of them it serves. Above both,
+`server/partitioned_store` splits a collection into virtual nodes, which are collections of their
+own to the layers below, and merges the answers. See [cluster](cluster.md).
+
+## Where to start reading
+
+| To follow | Read, in this order |
+| --- | --- |
+| A write | `server/http_api.cc` → `server/catalog.cc` → `db/db_write.cc` → `storage/wal.cc`, `storage/memtable.cc` |
+| A flush or merge | `db/db_maintenance.cc` → `storage/segment.cc` → `storage/sstable.cc`, `index/hnsw_build.cc` |
+| A search | `server/api_json.cc` → `db/db_read.cc` → `storage/segment.cc` → `index/hnsw_search.cc` → `query/topk.cc` |
+| A request in a cluster | `cluster/coordinator.cc` → `cluster/transport.cc` → `cluster/replica.cc` |
+| A repair | `cluster/repair.cc`, with `tla/AsterTombstones.tla` |
+
+## Rules for changes
+
+- The comment at the top of a file says what it is for. A comment in the code says why something is
+  done; what is done should be clear from the code.
+- Changes to replication, repair, compaction or crash recovery start in the
+  [TLA+ specifications](../tla/README.md) and have to pass TLC.
+- Every approximate way to search is tested against the exact index, for its results and its recall.
+- File formats are versioned. Files written by older releases stay readable, and tests open them.
+- Code that several platforms share has no dependencies outside the standard library. What only a
+  server needs is behind the feature macros of `aster/core/features.h`.
+- `clang-format` with the `.clang-format` of this repository formats the C++ code.
 
 ## Profiles (`aster/core/features.h`)
 

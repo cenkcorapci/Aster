@@ -10,8 +10,8 @@
 #include <vector>
 
 #include "aster/core/types.h"
-#include "aster/index/vector_encoding.h"
 #include "aster/index/vector_index.h"
+#include "aster/vector/vector_encoding.h"
 
 namespace aster {
 

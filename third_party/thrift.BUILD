@@ -2,7 +2,7 @@
 #
 # Builds the subset needed for generated types, service interfaces, and a
 # framed-TCP TThreadedServer (binary protocol, buffer/socket transports).
-# TLS/SSL is optional in Aster (M4-T03). We include the necessary TSSL*
+# TLS/SSL is optional in Aster. We include the necessary TSSL*
 # transport pieces so `serve-rpc --tls ...` can run on hosted builds.
 # Static musl images omit TLS (no cross-arch OpenSSL on the link line).
 

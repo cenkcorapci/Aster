@@ -8,13 +8,13 @@
 #include <vector>
 
 #include "aster/core/features.h"
+#include "aster/core/row_mask.h"
 #include "aster/core/types.h"
-#include "aster/index/row_mask.h"
 #include "aster/index/row_table.h"
-#include "aster/index/vector_encoding.h"
+#include "aster/vector/vector_encoding.h"
 
 #if ASTER_ENABLE_HNSW
-#include "aster/index/hnsw_graph.h"  // HnswParams, HnswGraph (M2-T01)
+#include "aster/index/hnsw_graph.h"  // HnswParams, HnswGraph
 #endif
 
 namespace aster {

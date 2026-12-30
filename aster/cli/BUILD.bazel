@@ -10,12 +10,12 @@ cc_binary(
         "//conditions:default": [],
     }),
     deps = [
+        ":toml_config_loader",
         "//aster/cluster",
         "//aster/core",
         "//aster/db",
         "//aster/distributed",
         "//aster/rpc:thrift_server",
-        ":toml_config_loader",
         "//aster/server",
     ],
 )

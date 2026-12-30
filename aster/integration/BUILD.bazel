@@ -19,6 +19,7 @@ cc_test(
         "//aster/query",
         "//aster/server",
         "//aster/storage",
+        "//aster/vector",
         "@googletest//:gtest_main",
     ],
 )

@@ -24,8 +24,10 @@ cc_library(
         "storage_policy.h",
     ],
     deps = [
+        "//aster/columns",
         "//aster/core",
         "//aster/index",
+        "//aster/vector",
     ],
 )
 
@@ -55,6 +57,7 @@ cc_library(
         "//aster/core",
         "//aster/index",
         "//aster/platform:mapped_file",
+        "//aster/vector",
         "@lz4//:lz4",
         "@zstd//:zstd",
     ],
@@ -81,6 +84,7 @@ cc_test(
     }),
     deps = [
         ":storage",
+        "//aster/vector",
         "@googletest//:gtest_main",
     ],
 )

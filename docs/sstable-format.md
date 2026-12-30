@@ -242,7 +242,7 @@ for i in 0 .. bloom_num_hashes-1:
 (`Hash64` = `aster::Hash64`.) If `bloom_num_bits == 0`, the block MUST be
 empty and lookups MUST fall through to the sparse/ID index (no filtering).
 
-Recommended defaults for M1: `bloom_num_bits = max(64, next_pow2(row_count * 10))`,
+Recommended defaults: `bloom_num_bits = max(64, next_pow2(row_count * 10))`,
 `bloom_num_hashes = 4`, `bloom_hash_seed = 0`.
 
 ### 7.2 Sparse index block
@@ -407,7 +407,7 @@ Bitmap membership is by **row ordinal** (position in the ID index), not by
 (`HAS_TAGS` clear).
 
 **Roaring bytes:** dense little-endian bitset over row ordinals via the
-roaring-compatible API in `aster/index/tags.h` (M2-T07). Sparse in-memory
+roaring-compatible API in `aster/index/tags.h`. Sparse in-memory
 `TagBitmap` / `TagIndex` power per-segment filtered search; SSTable payloads round-trip through `TagIndex::SerializePayload`
 / `ParsePayload`. A future drop-in may emit portable CRoaring bytes in the
 same `roaring_blob` field without changing the frame layout.
@@ -498,7 +498,7 @@ Publication sequence (per vnode / table), matching
 4. Optionally write `seg_<id>.hnsw` the same way (temp + rename) when the
    graph reaches `READY`; the SSTable is valid and searchable via exact
    scan **before** any HNSW file exists.
-5. Manifest update (M1-T05): write a new manifest generation listing the
+5. Manifest update: write a new manifest generation listing the
    new segment id/path and dropping compacted inputs, then temp + rename
    the manifest object/file.
 
@@ -516,7 +516,7 @@ CRC validity; visibility is entirely a manifest concern.
 
 ---
 
-## 11. Writer checklist (M1-T02)
+## 11. Writer checklist
 
 Enough to implement without other docs:
 
@@ -529,12 +529,11 @@ Enough to implement without other docs:
 6. Layout: write 240-byte prelude with directory offsets patched after
    measuring each block; 8-align (32-align vectors when uncompressed);
    write blocks; compute CRCs; write 40-byte footer.
-7. `fsync` + rename into place; leave manifest to M1-T05.
+7. `fsync` + rename into place; leave the manifest to the caller.
 
 Round-trip test target: write N rows → file exists → independent reader
 checks magic/version, recomputes CRCs, binary-searches an id, and matches
-in-memory `Segment::Get` for fixture data (reader lands in M1-T03; writer
-tests may parse with a test-only decoder).
+in-memory `Segment::Get` for fixture data.
 
 ---
 
@@ -548,7 +547,7 @@ tests may parse with a test-only decoder).
 - Metrics 3 to 5 and encoding 4 came with 1.7.0 without a new version: earlier releases
   refuse encodings they do not know, and catalogs with the new metrics.
 - Additive reserved fields stay zero until a version bump claims them.
-- Parallel [`.hnsw` format](hnsw-format.md) is versioned separately (M2).
+- Parallel [`.hnsw` format](hnsw-format.md) is versioned separately.
 
 ---
 

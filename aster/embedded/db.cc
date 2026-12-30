@@ -4,9 +4,9 @@
 #include <cmath>
 #include <queue>
 
-#include "aster/index/distance.h"
 #include "aster/index/tags.h"
 #include "aster/query/topk.h"
+#include "aster/vector/distance.h"
 
 namespace aster {
 namespace embedded {

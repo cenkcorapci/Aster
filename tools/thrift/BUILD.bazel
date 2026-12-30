@@ -1,4 +1,4 @@
-# Thrift codegen helpers for //clients/... (M5-T02).
+# Thrift codegen helpers for //clients/....
 #
 # The compiler binary is provided by @thrift_compiler (host PATH / CI install).
 # The C++ runtime remains @apache_thrift//:thrift (see MODULE.bazel).

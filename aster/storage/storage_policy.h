@@ -19,7 +19,7 @@ struct StoragePolicy {
   Residency graph_base = Residency::kCold;
   Residency graph_upper = Residency::kPinned;
   Residency approx_codes = Residency::kCached;
-  // Soft budget for optional hot-page promotion (Milestone B).
+  // Soft budget for optional hot-page promotion.
   size_t cache_budget_bytes = 256ull << 20;
 };
 

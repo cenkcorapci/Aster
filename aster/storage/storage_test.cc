@@ -9,10 +9,10 @@
 #include <string>
 #include <vector>
 
-#include "aster/index/vector_encoding.h"
+#include "aster/vector/vector_encoding.h"
 
-#include "aster/index/bloom.h"
 #include "aster/core/features.h"
+#include "aster/index/bloom.h"
 #include "aster/index/vector_index.h"
 #include "aster/storage/compaction.h"
 #include "aster/storage/manifest.h"
@@ -344,7 +344,7 @@ TEST(Compaction, SingleInputIsIdentityMerge) {
 }
 
 #if ASTER_ENABLE_HNSW
-// M2-T05: compaction rebuilds one READY HNSW over live rows (not graph merge).
+// Compaction rebuilds one READY HNSW over live rows (not graph merge).
 TEST(Compaction, RebuildsReadyHnswOverLiveRows) {
   auto s1 = Segment::Build(
       1, Metric::kL2,

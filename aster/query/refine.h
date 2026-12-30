@@ -8,8 +8,8 @@
 #include <string_view>
 #include <vector>
 
+#include "aster/columns/column.h"
 #include "aster/core/types.h"
-#include "aster/index/column.h"
 
 namespace aster {
 

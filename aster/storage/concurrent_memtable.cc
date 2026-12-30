@@ -13,8 +13,8 @@
 #include "aster/core/hash.h"
 #include "aster/core/memory.h"
 #include "aster/core/thread_pool.h"
-#include "aster/index/distance.h"
-#include "aster/index/topk_heap.h"
+#include "aster/core/topk_heap.h"
+#include "aster/vector/distance.h"
 
 namespace aster {
 namespace {

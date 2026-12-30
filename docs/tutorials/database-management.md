@@ -275,7 +275,7 @@ make sim-arduino            # cross-compile + boot under QEMU, expect ASTER_OK
 make sim-arduino-native     # same harness on the host (no MCU toolchain)
 ```
 
-Details: [deploy/sim-arduino/README.md](../../deploy/sim-arduino/README.md).
+Details: [simulations/arduino/README.md](../../simulations/arduino/README.md).
 
 ## Ops checklist
 

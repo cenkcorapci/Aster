@@ -22,6 +22,7 @@
 
 #include "aster/server/catalog.h"
 #include "aster/server/http_api.h"
+#include "aster/server/http_server.h"
 #include "aster/server/json.h"
 
 #if ASTER_ENABLE_HNSW

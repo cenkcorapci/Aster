@@ -13,7 +13,7 @@ namespace aster {
 namespace {
 
 // Lightweight correctness + smoke throughput checks at embedding sizes used
-// in production (256 / 2048 / 4096). Not a full soak — that is deploy/bench.
+// in production (256 / 2048 / 4096). Not a full soak — that is benchmarks/soak.
 class BenchDimTest : public ::testing::TestWithParam<uint32_t> {};
 
 TEST_P(BenchDimTest, WriteSearchFlush) {

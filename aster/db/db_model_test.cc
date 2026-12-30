@@ -11,7 +11,7 @@
 
 #include "aster/db/db.h"
 #include "aster/db/db_test_util.h"
-#include "aster/index/distance.h"
+#include "aster/vector/distance.h"
 
 namespace aster {
 namespace {

@@ -1,0 +1,41 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "columns",
+    srcs = [
+        "column.cc",
+        "column_store.cc",
+        "postings.cc",
+        "search_terms.cc",
+        "text_analyzer.cc",
+    ],
+    hdrs = [
+        "bit_pack.h",
+        "column.h",
+        "column_store.h",
+        "postings.h",
+        "search_terms.h",
+        "text_analyzer.h",
+    ],
+    deps = [
+        "//aster/core",
+        "//aster/vector",
+    ] + select({
+        "//platforms:is_baremetal": [],
+        "//conditions:default": ["@zstd//:zstd"],
+    }),
+)
+
+cc_test(
+    name = "column_test",
+    size = "small",
+    srcs = ["column_test.cc"],
+    deps = [
+        ":columns",
+        "//aster/core",
+        "@googletest//:gtest_main",
+    ],
+)

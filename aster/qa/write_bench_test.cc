@@ -1,4 +1,4 @@
-// Smoke test for the M1-T14 write microbench path (flush + compaction).
+// Smoke test for the write microbench path (flush + compaction).
 
 #include <gtest/gtest.h>
 

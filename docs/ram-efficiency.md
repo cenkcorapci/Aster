@@ -58,7 +58,7 @@ readers drop their segment ref).
 
 | Choice | Decision | Why |
 | --- | --- | --- |
-| First milestone | mmap sealed vector blocks | Dominant RAM was packed payload + reopen `DecodeAll`; immutable segments make mmap natural |
+| First step | mmap sealed vector blocks | Dominant RAM was packed payload + reopen `DecodeAll`; immutable segments make mmap natural |
 | Default residency | `Residency::kCold` | Lowest steady-state anonymous heap; OS may reclaim untouched pages |
 | `kCached` / `kPinned` | Explicit opt-in | Prefault or heap-copy when latency matters more than cold RSS |
 | Reopen path | No `DecodeAll` on open | Bit-compatible search via packed/`Get`; avoid float32 spike |

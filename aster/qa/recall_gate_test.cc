@@ -1,4 +1,4 @@
-// M2-T10: PR / nightly recall@10 CI gate (ef_search=128 vs exact).
+// PR / nightly recall@10 CI gate (ef_search=128 vs exact).
 
 #include <gtest/gtest.h>
 

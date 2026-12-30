@@ -165,8 +165,8 @@ class Db {
     // elsewhere. Builds run at background priority and give the same graph
     // whatever the number.
     unsigned index_build_threads = 0;
-    // Optional accuracy preset that deterministically maps onto HNSW params
-    // (M8-T04). When set, it overrides `hnsw_params` for newly built READY
+    // Optional accuracy preset that deterministically maps onto HNSW params.
+    // When set, it overrides `hnsw_params` for newly built READY
     // graphs. (Already-built durable graphs still use their persisted params.)
     std::optional<AccuracyProfile> accuracy_profile = std::nullopt;
     // Compactions continue from the largest input graph (docs/indexing.md

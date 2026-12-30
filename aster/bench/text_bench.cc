@@ -10,9 +10,9 @@
 #include <map>
 #include <random>
 
+#include "aster/columns/column.h"
+#include "aster/columns/postings.h"
 #include "aster/core/hash.h"
-#include "aster/index/column.h"
-#include "aster/index/postings.h"
 
 using namespace aster;
 

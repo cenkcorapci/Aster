@@ -9,7 +9,6 @@
 
 #include "aster/db/db.h"
 #include "aster/distributed/ring.h"
-#include "aster/index/distance.h"
 #include "aster/metrics/metrics.h"
 #include "aster/platform/posix_storage.h"
 #include "aster/query/topk.h"
@@ -17,6 +16,7 @@
 #include "aster/server/http_api.h"
 #include "aster/storage/manifest.h"
 #include "aster/storage/sstable.h"
+#include "aster/vector/distance.h"
 
 namespace aster {
 namespace {

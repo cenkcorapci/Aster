@@ -11,7 +11,7 @@
 
 namespace aster {
 
-// Bounded hot-page cache for sealed mmap extents (Milestone B).
+// Bounded hot-page cache for sealed mmap extents.
 // Copies genuinely hot pages into anonymous RAM so cold traversals do not
 // thrash the working set; cold misses remain zero-copy mmap views.
 class PageCache {

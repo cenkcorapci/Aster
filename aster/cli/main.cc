@@ -4,7 +4,7 @@
 //   bazel run //aster/cli:aster -- serve-rpc --data-dir PATH [--port 9090]
 //
 // `serve` is the Firebase-style HTTP API for local / single-node SaaS.
-// `serve-rpc` is the framed-TCP Thrift Aster service (M4-T02).
+// `serve-rpc` is the framed-TCP Thrift Aster service.
 // Container: ASTER_DATA_DIR=/data
 
 #include <signal.h>
@@ -21,6 +21,7 @@
 #include <string>
 #include <thread>
 
+#include "aster/cli/toml_config_loader.h"
 #include "aster/cluster/cluster_catalog.h"
 #include "aster/core/version.h"
 #include "aster/db/db.h"
@@ -28,9 +29,9 @@
 #include "aster/rpc/handler.h"
 #include "aster/rpc/server.h"
 #include "aster/server/catalog.h"
-#include "aster/server/partitioned_store.h"
 #include "aster/server/http_api.h"
-#include "aster/cli/toml_config_loader.h"
+#include "aster/server/http_server.h"
+#include "aster/server/partitioned_store.h"
 
 namespace {
 constexpr const char* kVersion = ASTER_VERSION_STRING;

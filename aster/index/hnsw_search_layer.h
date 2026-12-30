@@ -12,9 +12,9 @@
 #include <limits>
 #include <vector>
 
-#include "aster/index/distance.h"
 #include "aster/index/hnsw_graph.h"
-#include "aster/index/packed_scorer.h"
+#include "aster/vector/distance.h"
+#include "aster/vector/packed_scorer.h"
 
 // Building blocks shared by HNSW search (hnsw_search.cc), construction
 // (hnsw_build.cc) and the S3-pinned search (hnsw_pin.cc). A "scorer" is any

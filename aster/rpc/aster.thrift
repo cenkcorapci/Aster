@@ -1,12 +1,12 @@
 /**
  * Aster wire protocol (Apache Thrift IDL).
  *
- * This file is the single source of truth for every client library in
- * //clients/... — C++ stubs live in gen-cpp/ (see scripts/regen-thrift-cpp.sh;
- * M4-T01). Per-language client codegen is milestone M5. Transport is framed
- * TCP with optional TLS.
+ * This file is the single source of truth for the Thrift service and the
+ * stubs of //clients:thrift_stubs. C++ stubs live in gen-cpp/ (see
+ * scripts/regen-thrift-cpp.sh). The client libraries use HTTP instead.
+ * Transport is framed TCP with optional TLS.
  *
- * M5-T01: Thrift IDL freeze (wire compatibility contract).
+ * Thrift IDL freeze (wire compatibility contract).
  * 1) Field IDs are part of the wire protocol. Never reuse an existing field
  *    ID for a different meaning.
  * 2) Wire-compatible (non-breaking) changes:
@@ -83,9 +83,9 @@ struct CollectionConfig {
   2: required VectorConfig vector,
   3: optional HnswConfig hnsw,
   4: optional i32 replicationFactor = 1,
-  // M8-T03: optional storage cache mode (default HOT when absent).
+  // Optional storage cache mode (default HOT when absent).
   5: optional StorageMode storageMode = StorageMode.HOT,
-  // M8-T05: optional per-collection resource limits + isolation.
+  // Optional per-collection resource limits + isolation.
   6: optional ResourceLimits resourceLimits,
 }
 

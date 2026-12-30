@@ -8,13 +8,13 @@
 #include <string_view>
 #include <vector>
 
+#include "aster/columns/column.h"
 #include "aster/core/features.h"
+#include "aster/core/row_mask.h"
 #include "aster/core/status.h"
 #include "aster/core/types.h"
-#include "aster/index/column.h"
-#include "aster/index/row_mask.h"
-#include "aster/index/vector_encoding.h"
 #include "aster/storage/segment.h"
+#include "aster/vector/vector_encoding.h"
 
 #if ASTER_ENABLE_HNSW
 #include "aster/index/hnsw_build.h"

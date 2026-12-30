@@ -1,4 +1,4 @@
-// M1-T14: kill -9 / crash-recovery fuzz harness.
+// Kill -9 / crash-recovery fuzz harness.
 //
 // Random Upsert / Flush / interrupt cycles. Interrupts are either:
 //   - in-process close-without-flush (destroy Db while WAL has acked rows)

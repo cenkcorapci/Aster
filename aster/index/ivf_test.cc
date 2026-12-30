@@ -11,8 +11,8 @@
 #include <vector>
 
 #include "aster/core/crc32.h"
-#include "aster/index/distance.h"
 #include "aster/index/row_table.h"
+#include "aster/vector/distance.h"
 
 namespace aster {
 namespace {

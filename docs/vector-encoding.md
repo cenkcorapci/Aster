@@ -158,7 +158,7 @@ separately; mmap RSS is reclaimable page cache, not a hard working-set claim.
 
 ## Tests
 
-- `//aster/index:vector_encoding_test` — sizes for 200k×512, round-trips, RMSE
+- `//aster/vector:vector_encoding_test` — sizes for 200k×512, round-trips, RMSE
 - `//aster/storage:storage_test` — SSTable encodings, mmap cold/pinned, packed search
 - `//aster/integration:integration_test` — durable int8 + binary disk size
 - `//aster/bench:ram_efficiency_bench` — anonymous heap vs logical payload after reopen

@@ -4,7 +4,7 @@ Normative reference for vector indexing: HNSW and IVF, immutable per-segment
 indexes inside the LSM engine, and distributed search behavior.
 
 **Implementation status:** segmented HNSW and IVF are implemented (PENDING exact →
-READY graph search; see [`development-plan.md`](development-plan.md)).
+READY graph search).
 Sealed vector payloads default to **mmap / cold residency**
 ([`vector-encoding.md`](vector-encoding.md);
 [`ram-efficiency.md`](ram-efficiency.md)). Lifecycle invariants are
@@ -78,7 +78,7 @@ auto hits = db->TrySearch(request);
 ```
 
 Uniform scoring rule: Aster converts every metric to a "higher is better"
-score (`Score()` in `aster/index/distance.h`), i.e. `-L2²`, `-L1`, `dot`,
+score (`Score()` in `aster/vector/distance.h`), i.e. `-L2²`, `-L1`, `dot`,
 `cosine`, minus the differing bits (`kHamming`) or the Jaccard similarity. This means merge logic across segments and replicas never
 branches on metric direction. It matters because merging happens in three
 places (segment → node → coordinator) and a single inverted comparison
@@ -355,7 +355,7 @@ A search in several vectors has two steps:
 | `kScore` | Mean of the scores mapped to 0–1, weighted by weight ÷ sum of weights |
 
 A row without one of the vectors gets nothing for it. The mapping for `kScore` is
-`NormalizedScore()` in `aster/index/distance.h`.
+`NormalizedScore()` in `aster/vector/distance.h`.
 
 ### 4.5 Inverted indexes: words and sparse vectors
 
@@ -458,7 +458,7 @@ live rows. Strategies, in order of implementation:
 
 | Strategy | How | When |
 | --- | --- | --- |
-| **Rebuild** (M2 default) | Build a fresh graph from scratch over merged rows | Always correct; cost `O(N log N)`; done off the hot path, so throughput not latency |
+| **Rebuild** (default) | Build a fresh graph from scratch over merged rows | Always correct; cost `O(N log N)`; done off the hot path, so throughput not latency |
 | **Insert-into-largest** | Reuse the largest input graph; unlink rows that are gone, then insert the other inputs' live rows (standard HNSW inserts on the *private, not-yet-published* copy) | When one input dominates (e.g. L2 + small L0s). Lucene uses this trick for segment merges. Idle merges always use it; elsewhere it is off by default (`hnsw_compaction_insert_into_largest`). When more than `hnsw_compaction_staleness_debt_threshold` of that graph's nodes are gone (default 0.3), compaction rebuilds from the live rows instead |
 | **Connectivity-aware relayout** (not implemented) | During rebuild, order nodes by graph traversal locality (BFS from entry point) so adjacent nodes share pages | HDD/S3 tiers; turns random I/O into ~sequential (section 10.3) |
 
@@ -705,7 +705,7 @@ compaction (not implemented yet) — neighbors share pages, cutting page faults 
 immutable segment objects, range-GET for adjacency pages, local block
 cache (the same design DiskANN validated for SSD-resident graphs).
 
-#### 10.3.1 S3 upper-layer pin (M8-T02)
+#### 10.3.1 S3 upper-layer pin
 
 For S3-backed `.hnsw` objects, Aster extracts an `HnswUpperLayerPin` at
 segment open: entry point, node table, and all adjacency for **layers ≥ 1**.
@@ -720,7 +720,7 @@ MUST NOT re-fetch the full `.hnsw` object. Upper-layer traversal performs
 neighbor lists of visited layer-0 nodes (worst case on the order of
 `ef_search · M0` degree fields; typically far fewer once blocks warm).
 Under FakeS3 (loopback), cold search with the pin held and the LRU cleared
-MUST complete in **≤ 100 ms** for the M8-T02 fixture (`kHnswS3ColdSearchBoundMs`
+MUST complete in **≤ 100 ms** for the test fixture (`kHnswS3ColdSearchBoundMs`
 in `aster/index/hnsw_pin.h`), verified by `//aster/index:hnsw_pin_test`.
 Pinned upper-layer `ReadRange`s MUST be served from the pin cache (zero
 additional Range GETs) after `ClearCache`.

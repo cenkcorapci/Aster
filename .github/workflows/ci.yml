@@ -95,10 +95,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: deploy/compare-milvus/driver/requirements.txt
+          cache-dependency-path: benchmarks/compare-milvus/driver/requirements.txt
 
       - name: Install comparison driver dependencies
-        run: pip install -r deploy/compare-milvus/driver/requirements.txt
+        run: pip install -r benchmarks/compare-milvus/driver/requirements.txt
 
       - name: Run offline comparison and installer tests
         run: |
@@ -128,7 +128,7 @@ jobs:
           make bench-lab-test
           make bench-verify-docs
 
-  # Native aarch64 + Edge profile (ARM NEON distance kernels). M3-T06.
+  # Native aarch64 + Edge profile (ARM NEON distance kernels).
   # Local equivalents: bazel test --config=raspberry_pi //aster/...
   #   or ./scripts/build-matrix.sh --full (zig cross from non-Pi hosts).
   edge-arm64:
@@ -189,7 +189,7 @@ jobs:
           fail-on-error: false
           fail-on-empty: false
 
-  # M5-T02: generate Thrift stubs for every client language via Bazel.
+  # Generate Thrift stubs for every client language via Bazel.
   client-thrift-codegen:
     name: Client Thrift codegen
     runs-on: ubuntu-latest

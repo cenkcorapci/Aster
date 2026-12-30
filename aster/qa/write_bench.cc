@@ -1,4 +1,4 @@
-// Laptop write microbench: upserts/sec with flush + compaction (M1-T14).
+// Laptop write microbench: upserts/sec with flush + compaction.
 //
 //   bazel run //aster/qa:write_bench -- [flags]
 //

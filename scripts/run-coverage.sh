@@ -90,7 +90,7 @@ with open(path) as f:
 skip_prefixes = ("aster/cli/", "aster/rpc/gen-cpp/")
 # Header-only / inline definitions are validated via .cc tests; exclude from gate.
 skip_suffixes = (".h",)
-# Skeleton / not production-ready on real AWS until SigV4 lands (M8).
+# Skeleton / not production-ready on real AWS until SigV4 lands.
 # s3_fake is in-process test harness; s3_storage server paths need SigV4.
 # rpc/server.cc TLS setup is covered by thrift_server_test, not line-complete here.
 skip_files = frozenset({
@@ -102,7 +102,7 @@ skip_files = frozenset({
     # In-memory MCU profile; covered by //aster/embedded:embedded_test.
     "aster/embedded/db.cc",
     # Ring planner / gossip state machine: line coverage via distributed_test;
-    # cluster transport is not implemented yet (M7).
+    # cluster transport is not implemented yet.
     "aster/distributed/gossip.cc",
     "aster/distributed/rebalance.cc",
     # Arena/slab helpers; covered by memory_test + db write path.

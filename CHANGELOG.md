@@ -530,7 +530,7 @@ clients share the single version `1.0.0` (see [versioning.md](docs/versioning.md
 - `compaction_backlog` gauge is now populated (segments above the tier
   threshold); `gets_total` is now incremented.
 - GHCR multi-arch image workflow (`.github/workflows/publish-image.yml`).
-- M2-T10: HNSW recall@10 CI gate (`//aster/qa:recall_gate_test`, nightly
+- HNSW recall@10 CI gate (`//aster/qa:recall_gate_test`, nightly
   `//aster/qa:recall_gate_nightly_test`) — SIFT/GloVe-like subsets must
   reach ≥ 0.95 @ ef=128 vs exact; workflows `.github/workflows/recall-gate.yml`
   and `recall-nightly.yml`.
@@ -545,9 +545,8 @@ clients share the single version `1.0.0` (see [versioning.md](docs/versioning.md
   here; see [docs/versioning.md](docs/versioning.md) § Embedded C++ API.
 
 ## [0.1.0] - 2026-08-07
-- M1-T14: kill-9 crash-recovery fuzz (`//aster/qa:kill9_fuzz_test`) + laptop write bench (`//aster/qa:write_bench`, `docs/bench-write.md`).
-- Claim wave-1 parallel tasks: M1-T01, M3-T05, M4-T06, M6-T07.
-- Complete M0 foundation: Bazel C++ engine, clients, TLA+, task board.
+- Kill-9 crash-recovery fuzz (`//aster/qa:kill9_fuzz_test`) + laptop write bench (`//aster/qa:write_bench`, `docs/bench-write.md`).
+- Bazel C++ engine, clients, TLA+.
 - Design docs.
 - Initial commit
 

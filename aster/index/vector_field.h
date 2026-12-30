@@ -5,7 +5,7 @@
 
 #include "aster/core/features.h"
 #include "aster/core/types.h"
-#include "aster/index/vector_encoding.h"
+#include "aster/vector/vector_encoding.h"
 
 #if ASTER_ENABLE_HNSW
 #include "aster/index/hnsw_graph.h"

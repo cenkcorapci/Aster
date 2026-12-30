@@ -9,9 +9,9 @@
 #include <utility>
 
 #include "aster/core/thread_pool.h"
-#include "aster/index/distance.h"
 #include "aster/index/hnsw_search_layer.h"
-#include "aster/index/packed_scorer.h"
+#include "aster/vector/distance.h"
+#include "aster/vector/packed_scorer.h"
 
 namespace aster {
 namespace {

@@ -1,8 +1,8 @@
 """Expose the host Apache Thrift compiler as @thrift_compiler//:thrift.
 
 Full hermetic Thrift compiler builds need flex/bison + a large CMake graph;
-M4/M5 keep the C++ *runtime* hermetic via @apache_thrift and use a host (or
-CI-installed) thrift binary for codegen only. Prefer Thrift 0.24.x to match
+the C++ *runtime* is hermetic via @apache_thrift, and codegen alone uses a host (or
+CI-installed) thrift binary. Prefer Thrift 0.24.x to match
 @apache_thrift and the checked-in aster/rpc/gen-cpp stubs.
 """
 

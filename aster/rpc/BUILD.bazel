@@ -1,4 +1,4 @@
-# Thrift IDL + checked-in C++ stubs (M4-T01) + framed TCP server (M4-T02).
+# Thrift IDL + checked-in C++ stubs + framed TCP server.
 #
 # Stubs under gen-cpp/ are produced by scripts/regen-thrift-cpp.sh from
 # aster.thrift. They are checked in so builds stay hermetic without a Thrift

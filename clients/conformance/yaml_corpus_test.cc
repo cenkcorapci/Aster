@@ -1,8 +1,8 @@
-// YAML conformance corpus runner (M5-T03).
+// YAML conformance corpus runner.
 //
-// Starts the M4-T02 Thrift server as a fixture and drives each corpus file
-// through the generated AsterClient (wire-level C++ reference until the
-// idiomatic //clients/cpp transport lands in M5-T04).
+// Starts the Thrift server as a fixture and drives each corpus file through the
+// generated AsterClient. The client libraries speak HTTP and have tests of their
+// own (scripts/test-clients.sh).
 
 #include <gtest/gtest.h>
 

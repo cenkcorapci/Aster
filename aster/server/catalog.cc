@@ -20,7 +20,7 @@
 #include <thread>
 #include <utility>
 
-#include "aster/index/text_analyzer.h"
+#include "aster/columns/text_analyzer.h"
 #include "aster/storage/atomic_file.h"
 
 namespace aster {

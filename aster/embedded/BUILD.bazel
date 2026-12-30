@@ -16,6 +16,7 @@ cc_library(
         "//aster/platform:memory",
         "//aster/query",
         "//aster/storage:memory",
+        "//aster/vector",
     ],
 )
 

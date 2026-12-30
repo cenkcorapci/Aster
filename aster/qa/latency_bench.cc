@@ -1,4 +1,4 @@
-// M2-T11: latency_bench
+// Latency_bench
 //
 // Usage:
 //   bazel run -c opt //aster/qa:latency_bench -- --scale=smoke

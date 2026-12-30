@@ -1,0 +1,51 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "vector",
+    srcs = [
+        "code_kernels.cc",
+        "distance.cc",
+        "packed_scorer.cc",
+        "vector_encoding.cc",
+    ],
+    hdrs = [
+        "code_kernels.h",
+        "distance.h",
+        "packed_scorer.h",
+        "vector_encoding.h",
+    ],
+    deps = ["//aster/core"],
+)
+
+cc_test(
+    name = "distance_test",
+    size = "small",
+    srcs = ["distance_test.cc"],
+    deps = [
+        ":vector",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "primitives_test",
+    size = "small",
+    srcs = ["primitives_test.cc"],
+    deps = [
+        ":vector",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "vector_encoding_test",
+    size = "small",
+    srcs = ["vector_encoding_test.cc"],
+    deps = [
+        ":vector",
+        "@googletest//:gtest_main",
+    ],
+)

@@ -9,7 +9,7 @@ namespace aster {
 
 // Collection storage cache modes (docs/design.md).
 //
-// Semantics implemented for M8-T03 (mode switch is safe online):
+// Semantics (the mode can be switched while the collection is in use):
 //
 //   HOT  — default. Local durable path only (RAM + SSD). No object-store I/O.
 //   WARM — keep the searchable index local; also mirror segment/index objects

@@ -18,6 +18,7 @@
 #include "aster/cluster/cluster_catalog.h"
 #include "aster/server/catalog.h"
 #include "aster/server/http_api.h"
+#include "aster/server/http_server.h"
 
 namespace aster::client {
 namespace {

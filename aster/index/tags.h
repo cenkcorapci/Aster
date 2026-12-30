@@ -16,7 +16,7 @@ namespace aster {
 
 // Sparse bitmap over row ordinals with a roaring-compatible API.
 //
-// M2 skeleton: sorted unique uint32 ordinals + dense little-endian bitset
+// Sorted unique uint32 ordinals + dense little-endian bitset
 // serialization matching docs/sstable-format.md §7.6 `roaring_blob` (the
 // format already written by SSTables). Call sites use Add / Contains / And /
 // Cardinality / Serialize so a future CRoaring backend can drop in without

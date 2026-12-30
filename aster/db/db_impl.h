@@ -31,9 +31,9 @@
 #include <thread>
 #include <vector>
 
+#include "aster/columns/search_terms.h"
+#include "aster/core/row_mask.h"
 #include "aster/db/db.h"
-#include "aster/index/row_mask.h"
-#include "aster/index/search_terms.h"
 #include "aster/storage/concurrent_memtable.h"
 #include "aster/storage/segment_merge.h"
 

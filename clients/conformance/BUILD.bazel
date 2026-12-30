@@ -1,9 +1,7 @@
-# Language-agnostic RPC conformance corpus (M5-T03).
+# Language-agnostic RPC conformance corpus.
 #
-# YAML cases under corpus/ exercise the Thrift wire ops shared by all
-# //clients/* libraries. The C++ runner boots the M4-T02 Thrift server
-# fixture and drives ops via generated AsterClient (reference until the
-# idiomatic //clients/cpp transport lands in M5-T04).
+# YAML cases under corpus/ exercise the operations of the Thrift service. The C++
+# runner boots the Thrift server and drives them through the generated client.
 
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 

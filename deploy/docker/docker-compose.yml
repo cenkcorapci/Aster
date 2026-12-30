@@ -1,15 +1,17 @@
+# One server with its HTTP API on localhost:8080:
+#   docker compose -f deploy/docker/docker-compose.yml up
+#   curl -H 'X-Api-Key: change-me' localhost:8080/v1/collections
+# To run an image built from this checkout (./scripts/docker-build.sh), set
+# ASTER_IMAGE=aster:local.
 services:
   aster:
-    image: aster:local
-    build:
-      context: .
-      dockerfile: Dockerfile
-    volumes:
-      - aster-data:/data
+    image: ${ASTER_IMAGE:-ghcr.io/cenkcorapci/aster:latest}
+    restart: unless-stopped
     environment:
-      ASTER_DATA_DIR: /data
-    # One-shot demo today; replace with long-running server when M4 RPC lands.
-    restart: "no"
+      ASTER_MODE: serve
+      ASTER_API_KEY: ${ASTER_API_KEY:-change-me}
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["aster-data:/data"]
 
 volumes:
   aster-data:

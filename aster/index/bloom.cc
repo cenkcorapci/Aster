@@ -34,7 +34,8 @@ BloomFilter::BloomFilter(uint32_t num_bits, uint32_t num_hashes, uint64_t seed)
 
 BloomFilter BloomFilter::ForKeyCount(size_t keys, double fpp) {
   const uint32_t n = static_cast<uint32_t>(std::max<size_t>(keys, 1));
-  // m ≈ -n ln(p) / (ln2)^2 ; RFC recommends max(64, next_pow2(n*10)) for M1.
+  // m ≈ -n ln(p) / (ln2)^2 ; the format recommends
+  // max(64, next_pow2(n*10)): docs/sstable-format.md §7.1.
   uint32_t bits = NextPow2(n * 10);
   if (fpp > 0.0 && fpp < 1.0) {
     const double m =

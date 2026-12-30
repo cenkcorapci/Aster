@@ -17,6 +17,5 @@ Typed values, full-text and sparse search, expiry: [columns](../columns.md).
 What reads, writes and crashes guarantee: [consistency](../consistency.md).
 Several servers with copies of each other's data: [clusters](../cluster.md).
 
-For architecture and roadmap, see [design](../design.md),
-[vector encodings](../vector-encoding.md), and the
-[development plan](../development-plan.md).
+For architecture, see [design](../design.md), [code structure](../code-structure.md) and
+[vector encodings](../vector-encoding.md).

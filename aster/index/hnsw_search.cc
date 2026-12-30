@@ -8,11 +8,11 @@
 #include <vector>
 
 #include "aster/core/memory.h"
+#include "aster/core/topk_heap.h"
 #include "aster/index/hnsw_build.h"
 #include "aster/index/hnsw_search_layer.h"
-#include "aster/index/packed_scorer.h"
-#include "aster/index/topk_heap.h"
 #include "aster/index/vector_index.h"
+#include "aster/vector/packed_scorer.h"
 
 namespace aster {
 namespace {

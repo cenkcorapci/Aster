@@ -1,4 +1,4 @@
-// M2-T10: HNSW recall@10 evaluation vs exact (SIFT/GloVe-like subsets).
+// HNSW recall@10 evaluation vs exact (SIFT/GloVe-like subsets).
 
 #include "aster/qa/recall_gate_lib.h"
 

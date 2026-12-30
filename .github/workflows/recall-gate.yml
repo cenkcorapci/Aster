@@ -1,4 +1,4 @@
-# M2-T10: HNSW recall@10 CI gate (SIFT/GloVe-like subsets, ef_search=128).
+# HNSW recall@10 CI gate (SIFT/GloVe-like subsets, ef_search=128).
 #
 # PR / push: fast deterministic subsets (regression gate).
 # Covered again by unit-tests (`bazel test //aster/...`); this job makes the

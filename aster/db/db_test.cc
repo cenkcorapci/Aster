@@ -13,13 +13,13 @@
 #include <unistd.h>
 #include <vector>
 
-#include "aster/db/db.h"
 #include "aster/core/features.h"
 #include "aster/core/memory.h"
 #include "aster/core/status.h"
-#include "aster/index/distance.h"
+#include "aster/db/db.h"
 #include "aster/index/tags.h"
 #include "aster/storage/segment.h"
+#include "aster/vector/distance.h"
 
 namespace aster {
 namespace {
@@ -788,7 +788,7 @@ TEST(Db, SizeTieredPartialMergeLeavesOlderTierIntact) {
   EXPECT_TRUE(db.Get("s3").has_value());
 }
 
-// M1-T11 / tla NoResurrection: size-tiered partial merge must keep
+// NoResurrection in tla/: size-tiered partial merge must keep
 // tombstones so an older live row in a non-participating segment cannot
 // resurface; full Compact() may purge them.
 TEST(Db, SizeTieredPartialMergeKeepsTombstonesFullCompactPurges) {
@@ -836,7 +836,7 @@ TEST(Db, SizeTieredPartialMergeKeepsTombstonesFullCompactPurges) {
 }
 
 #if ASTER_ENABLE_HNSW
-// M2-T04: flushed segments start PENDING (exact search); BuildPendingIndexes
+// Flushed segments start PENDING (exact search); BuildPendingIndexes
 // advances PENDING→BUILDING→READY and switches Search onto the HNSW graph.
 TEST(Db, SegStatePendingThenReadySwitchesSearchPath) {
   Db::Options options = SmallDb();
@@ -938,7 +938,7 @@ TEST(Db, DurableReadyGraphSurvivesReopen) {
   EXPECT_EQ(hits[0].id, "r");
 }
 
-// M2-T05: Compact rebuilds one READY graph over live rows (no background
+// Compact rebuilds one READY graph over live rows (no background
 // index thread required). Deleted rows are not searchable after compact.
 TEST(Db, CompactRebuildsSingleReadyGraphOverLiveRows) {
   Db::Options options = SmallDb();
@@ -980,7 +980,7 @@ TEST(Db, CompactRebuildsSingleReadyGraphOverLiveRows) {
   }
 }
 
-// M2-T06: insert-into-largest can keep deleted ids as traversal ghosts.
+// Insert-into-largest can keep deleted ids as traversal ghosts.
 // With staleness debt threshold = 0, compaction must force rebuild-from-rows.
 TEST(Db, CompactInsertIntoLargestStalenessDebtForcesRebuild) {
   Db::Options options = SmallDb();

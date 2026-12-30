@@ -9,8 +9,8 @@
 #include "aster/core/hash.h"
 #include "aster/core/memory.h"
 #include "aster/core/status.h"
-#include "aster/index/vector_encoding.h"
 #include "aster/storage/segment_merge.h"
+#include "aster/vector/vector_encoding.h"
 
 namespace aster {
 namespace {

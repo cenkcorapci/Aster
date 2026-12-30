@@ -30,8 +30,7 @@ struct HnswParams {
 
 // Product-level accuracy presets (docs/design.md).
 //
-// M8-T04 requires that picking a profile deterministically maps onto concrete
-// HNSW build/search parameters:
+// Each profile stands for fixed HNSW build and search parameters:
 //   - index build: HnswParams::m, ef_construction, max_layers
 //   - query default: HnswParams::ef_search_default (used when ef_search=0)
 enum class AccuracyProfile : uint8_t {

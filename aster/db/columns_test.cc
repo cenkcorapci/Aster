@@ -14,12 +14,12 @@
 #include <string>
 #include <thread>
 
-#include "aster/db/row_codec.h"
+#include "aster/columns/column.h"
+#include "aster/columns/postings.h"
 #include "aster/db/db.h"
 #include "aster/db/db_test_util.h"
-#include "aster/index/column.h"
-#include "aster/index/distance.h"
-#include "aster/index/postings.h"
+#include "aster/db/row_codec.h"
+#include "aster/vector/distance.h"
 
 namespace aster {
 namespace {

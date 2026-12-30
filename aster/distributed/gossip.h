@@ -100,7 +100,7 @@ struct EndpointState {
 };
 
 // Full membership map carried in a gossip round (digest optimization is
-// deferred; small clusters exchange state directly for M7-T01).
+// deferred; small clusters exchange state directly).
 struct GossipMessage {
   NodeId from;
   std::map<NodeId, EndpointState> states;

@@ -1,5 +1,5 @@
-# Aggregate client Thrift stub codegen (M5-T02).
-# Packaging rulesets (wheels, crates, Maven, npm) arrive in M6.
+# Generated Thrift stubs of all client languages. The packages themselves are
+# built with the tools of each language: see docs/publishing.md.
 
 package(default_visibility = ["//visibility:public"])
 

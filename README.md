@@ -190,8 +190,6 @@ meet a condition. Aster finds documents by vectors and by
 | [Cluster](docs/cluster.md): replication and failover, set per collection | Available since 1.8.0 |
 | [Virtual nodes](docs/cluster.md#virtual-nodes): one collection over several nodes | Available since 1.9.0 |
 
-Milestones are in the [development plan](docs/development-plan.md).
-
 ## Install
 
 ### One-line source install
@@ -314,7 +312,7 @@ run the offline suite:
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
-pip install -r deploy/compare-milvus/driver/requirements.txt
+pip install -r benchmarks/compare-milvus/driver/requirements.txt
 make bench-vs-test
 make install-test
 ```
@@ -331,9 +329,10 @@ building a real release.
 | --- | --- |
 | `aster/` | Core database, storage, index, RPC, CLI, and embedded targets |
 | `clients/` | Client libraries and the Thrift conformance corpus |
-| `benchmarks/` | Performance lab harness |
-| `deploy/` | kind, MinIO, comparison, scale, and simulation harnesses |
-| `docs/` | Guides, operation, architecture, and roadmap |
+| `benchmarks/` | Performance lab, soak and scale runs, comparisons |
+| `simulations/` | Arduino under QEMU, a Kubernetes cluster with Grafana |
+| `deploy/` | Docker image and Compose files |
+| `docs/` | Guides, operation, architecture, and file formats |
 | `tutorials/` | Complete example programs, tested against a server |
 | `tla/` | TLA+ specifications |
 | `scripts/` | Build, coverage, image, release, and installer tooling |
@@ -359,6 +358,6 @@ Programs to start from, such as document search with a language model, are in
 
 ## Contributing and license
 
-Read the [development plan](docs/development-plan.md), keep changes covered by
+Start with the [code structure](docs/code-structure.md), keep changes covered by
 the relevant test target, and run the narrowest applicable checks before
 opening a pull request. Aster is licensed under [AGPL-3.0](LICENSE).

@@ -25,6 +25,7 @@ cc_binary(
     deps = [
         "//aster/db",
         "//aster/storage",
+        "//aster/vector",
     ],
 )
 
@@ -38,6 +39,7 @@ cc_binary(
     deps = [
         "//aster/db",
         "//aster/index",
+        "//aster/vector",
     ],
 )
 
@@ -52,6 +54,7 @@ cc_binary(
         "//aster/db",
         "//aster/distributed",
         "//aster/storage",
+        "//aster/vector",
     ],
 )
 
@@ -112,6 +115,7 @@ cc_binary(
     name = "text_bench",
     srcs = ["text_bench.cc"],
     deps = [
+        "//aster/columns",
         "//aster/core",
         "//aster/index",
     ],

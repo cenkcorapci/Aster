@@ -1,7 +1,7 @@
-# Laptop write microbench (M1-T14)
+# Laptop write microbench
 
 Measures durable `Db::Upsert` throughput with periodic `Flush()` and
-size-tiered compaction enabled — the M1 exit criterion of
+size-tiered compaction enabled. The target is
 **≥100k upserts/sec on a laptop**.
 
 ## Harness
@@ -89,7 +89,7 @@ trigger; a final `Flush()` seals the last memtable.
 # CI default (~15s)
 bazel test //aster/qa:kill9_fuzz_test
 
-# 1h soak (M1 exit criterion)
+# 1h soak
 ASTER_FUZZ_SECONDS=3600 bazel test //aster/qa:kill9_fuzz_test --test_timeout=4000
 ```
 
