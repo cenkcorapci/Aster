@@ -848,6 +848,18 @@ TEST_F(ClusterTest, StrangersAreRefused) {
   EXPECT_NE(ask("n1", "wrong").find("wrong API key"), std::string::npos);
   EXPECT_NE(ask("n1", "").find("wrong API key"), std::string::npos);
   EXPECT_NE(ask("n2", "secret").find("belongs to node n1"), std::string::npos);
+  const auto greet = [&](const std::string& from) {
+    Peer peer({from, "n1", node.host, node.port, "secret"});
+    Writer payload;
+    payload.U64(0);
+    payload.Bool(false);
+    return peer
+        .Call(2, payload.str(), Clock::now() + std::chrono::seconds(2),
+              /*even_if_down=*/true)
+        .status.message();
+  };
+  EXPECT_NE(greet("").find("invalid node id"), std::string::npos);
+  EXPECT_NE(greet("n/1").find("invalid node id"), std::string::npos);
 }
 
 TEST_F(ClusterTest, ColumnsMatchesAndExpiry) {

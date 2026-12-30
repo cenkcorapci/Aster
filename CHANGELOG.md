@@ -16,6 +16,9 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   layouts have enough ready replicas.
 - The internode protocol and cluster state format changed. Back up the cluster and upgrade all
   nodes together. See [cluster upgrades](docs/cluster.md#operation).
+- Internode greetings name a valid node id, gossip and votes are bound to that id, and pushed
+  records follow membership and topology rules. Cluster addresses accept letters, digits and
+  the characters used by host names and IPv6.
 
 ### Docs
 - Cluster docs describe seed discovery, racks, data centers and online virtual-node changes.

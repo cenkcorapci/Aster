@@ -21,6 +21,7 @@
 #include <utility>
 
 #include "aster/cluster/wire.h"
+#include "aster/server/catalog.h"
 
 namespace aster::cluster {
 namespace {
@@ -259,6 +260,8 @@ void InternodeServer::Serve(int fd) {
     error = "wrong API key";
   } else if (protocol != kProtocol) {
     error = "incompatible release";
+  } else if (!hello.Done() || !Catalog::ValidateName(from).ok()) {
+    error = "invalid node id";
   } else if (!target.empty() && target != options_.node_id) {
     error = "this address belongs to node " + options_.node_id;
   }

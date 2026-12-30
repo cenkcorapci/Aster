@@ -25,6 +25,13 @@ Result<NodeAddress> ParseAddress(const std::string& text) {
     address.host = address.host.substr(1, address.host.size() - 2);
   }
   if (address.host.empty()) return bad("host missing");
+  if (address.host.size() > 253) return bad("host too long");
+  for (unsigned char c : address.host) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+                    c == '_' || c == ':' || c == '%';
+    if (!ok) return bad("invalid host");
+  }
   const std::string port = text.substr(colon + 1);
   uint32_t number = 0;
   for (char c : port) {

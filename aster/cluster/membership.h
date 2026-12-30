@@ -23,7 +23,11 @@ namespace aster::cluster {
 struct NodeAddress {
   std::string host;
   uint16_t port = 0;
-  std::string ToString() const { return host + ":" + std::to_string(port); }
+  std::string ToString() const {
+    const std::string shown =
+        host.find(':') == std::string::npos ? host : "[" + host + "]";
+    return shown + ":" + std::to_string(port);
+  }
 };
 
 // Parses "host:port". An IPv6 address must be in brackets.

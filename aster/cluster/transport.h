@@ -107,7 +107,9 @@ class Peer {
 
   const std::string& id() const { return options_.id; }
   std::string address() const {
-    return options_.host + ":" + std::to_string(options_.port);
+    const bool ipv6 = options_.host.find(':') != std::string::npos;
+    const std::string host = ipv6 ? "[" + options_.host + "]" : options_.host;
+    return host + ":" + std::to_string(options_.port);
   }
 
   // Whether the gossip thread found it up, and not long ago: that thread may

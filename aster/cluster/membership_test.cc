@@ -165,8 +165,13 @@ TEST(Membership, ParsesAddressesAndRefusesBadOnes) {
   ASSERT_TRUE(ipv6.ok()) << ipv6.status().message();
   EXPECT_EQ(ipv6.value().host, "::1");
   EXPECT_EQ(ipv6.value().port, 7946);
+  EXPECT_EQ(ipv6.value().ToString(), "[::1]:7946");
+  EXPECT_TRUE(ParseAddress("aster-0.cluster.local:7946").ok());
 
   EXPECT_FALSE(ParseAddress("127.0.0.1").ok());
+  EXPECT_FALSE(ParseAddress("bad host:7946").ok());
+  EXPECT_FALSE(ParseAddress("foo/bar:7946").ok());
+  EXPECT_FALSE(ParseAddress("foo@bar:7946").ok());
   EXPECT_FALSE(ParseAddress(":7946").ok());
   EXPECT_FALSE(ParseAddress("[]:7946").ok());
   EXPECT_FALSE(ParseAddress("127.0.0.1:").ok());
