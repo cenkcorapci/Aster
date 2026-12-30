@@ -240,12 +240,20 @@ void ClusterCatalog::MergeGossip(const GossipWire& message) const {
     std::lock_guard lock(gossip_mu_);
     GossipMessage accepted;
     if (direct) accepted.from = message.from;
+    const bool sender_member =
+        message.from == self_ || FindMember(*topology, message.from) != nullptr;
     for (const auto& [id, state] : message.states) {
       if (id == self_ && state.app.address != options_.address) {
         // Somebody else has this id, or had it. TryJoin decides.
         if (!twin_ || twin_->heartbeat != state.heartbeat) {
           twin_ = Twin{state.heartbeat, state.app.address, Clock::now()};
         }
+      }
+      // Once the cluster is known, only a member may speak of another node.
+      // A stranger with the key must not rewrite an address or a heartbeat.
+      // Before that, a seed may introduce the members it knows.
+      if (id != message.from && !sender_member && topology->seq != 0) {
+        continue;
       }
       // A node that is neither a member nor known is not taken from hearsay:
       // one that was removed would come back for ever.
@@ -285,13 +293,17 @@ Reply ClusterCatalog::Gossip(std::string_view payload,
   return {Status::Ok(), false, GossipState()};
 }
 
-bool ClusterCatalog::GossipAnswered(const Reply& reply, Peer* seed) const {
+bool ClusterCatalog::GossipAnswered(const Reply& reply, Peer* seed,
+                                    const std::string& asked) const {
   if (!reply.ok()) return false;
   Reader in(reply.body);
   const auto decoded = DecodeGossip(&in);
   if (!decoded.ok()) return false;
   const GossipWire& message = decoded.value();
   if (message.from == self_) return false;
+  // The answer comes from the node that was asked, or from whoever is at a
+  // seed. It must not claim another id.
+  if (!asked.empty() && message.from != asked) return false;
   if (message.has_topology) cluster_exists_.store(true);
   MergeGossip(message);
   Writer payload;
@@ -433,7 +445,7 @@ void ClusterCatalog::GossipRound() {
     if (const auto peer = FindPeer(id)) {
       peer->Send(
           kGossip, payload, deadline,
-          [this](Reply reply) { GossipAnswered(reply, nullptr); },
+          [this, id](Reply reply) { GossipAnswered(reply, nullptr, id); },
           /*even_if_down=*/true);
     }
   }
@@ -447,7 +459,7 @@ void ClusterCatalog::GossipRound() {
     (*peer)->Send(
         kGossip, payload, deadline,
         [this, seed = peer->get(), pending_clear, all_seeds](Reply reply) {
-          const bool clear = GossipAnswered(reply, seed);
+          const bool clear = GossipAnswered(reply, seed, {});
           if (all_seeds && clear && pending_clear->fetch_sub(1) == 1) {
             seeds_clear_.store(true);
             Wake();

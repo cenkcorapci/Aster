@@ -373,7 +373,8 @@ class ClusterCatalog : public CollectionStore {
   Reply Gossip(std::string_view payload, const std::string& from) const;
   // The answer to a request of this node. Gets the records of the other one if
   // they differ. `seed`: the peer that was asked, if by its address only.
-  bool GossipAnswered(const Reply& reply, Peer* seed) const;
+  bool GossipAnswered(const Reply& reply, Peer* seed,
+                      const std::string& asked) const;
   // Until this returns true, the node knows less than it should: section 6 of
   // the design. Sets join_error_ otherwise.
   bool TryJoin();
