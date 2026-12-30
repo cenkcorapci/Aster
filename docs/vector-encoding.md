@@ -61,6 +61,9 @@ candidates that remain are scored again with all ten bits, so it is the order of
 that improves. A scan does the same and uses a bound on the error, so it returns what a scan with
 all bits would.
 
+Scoring with all ten bits first turns the codes back into floats. AVX2, AVX-512 and NEON do that
+in SIMD registers, other CPUs with a table; all give the same bits.
+
 Recall@10 against the exact neighbors, and searches per second, one client, in process on an
 Apple M4, `ef_construction` 128, `ef_search` 256, 2,000 queries, one run:
 

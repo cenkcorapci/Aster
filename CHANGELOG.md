@@ -3,6 +3,12 @@
 All notable changes to Aster (server and clients) are documented in this file.
 The project follows a single-version policy; see [docs/versioning.md](docs/versioning.md).
 
+## [Unreleased]
+
+### Performance
+- AVX2, AVX-512, and NEON decode `int10` vectors in parallel while preserving the original decoded
+  float values.
+
 ## [1.10.2] - 2026-12-30
 
 Made for large loads and small memory. The API and the clients work as in 1.10.1.

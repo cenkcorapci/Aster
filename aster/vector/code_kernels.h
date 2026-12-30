@@ -31,6 +31,8 @@ float Int8FloatDot(const float* query, const int8_t* codes, size_t n);
 // are the 2 bits in extras, 4 dimensions per byte, lowest bits first.
 void Int10Decode(float scale, const int8_t* codes, const uint8_t* extras,
                  size_t n, float* out);
+void Int10DecodeScalar(float scale, const int8_t* codes, const uint8_t* extras,
+                       size_t n, float* out);
 
 // Query in float32 against little-endian IEEE binary16 codes (any alignment).
 float Float16L2Squared(const float* query, const uint8_t* codes, size_t n);

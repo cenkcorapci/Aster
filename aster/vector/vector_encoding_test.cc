@@ -1,12 +1,17 @@
 #include "aster/vector/vector_encoding.h"
 
+#include <sys/mman.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <vector>
 
+#include "aster/vector/code_kernels.h"
 #include "gtest/gtest.h"
 
 namespace aster {
@@ -339,6 +344,142 @@ TEST(VectorLayout, PacksPartsAndRemembersMissingOnes) {
   EXPECT_EQ(bits->Decode(1).value(),
             std::vector<float>(full.begin() + 8, full.end()));
   EXPECT_FALSE(CompactVectorStore::FromPayload(layout, 3, payload).ok());
+}
+
+// `size` bytes that end right before, or start right after, a page that may not
+// be touched: a kernel that reaches past its buffer crashes.
+class Guarded {
+ public:
+  Guarded(size_t size, bool at_end)
+      : page_(static_cast<size_t>(sysconf(_SC_PAGESIZE))),
+        span_((size / page_ + 1) * page_) {
+    void* map = mmap(nullptr, span_ + 2 * page_, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    EXPECT_NE(map, MAP_FAILED);
+    map_ = static_cast<uint8_t*>(map);
+    EXPECT_EQ(mprotect(map_, page_, PROT_NONE), 0);
+    EXPECT_EQ(mprotect(map_ + page_ + span_, page_, PROT_NONE), 0);
+    data_ = map_ + page_ + (at_end ? span_ - size : 0);
+  }
+  Guarded(const Guarded&) = delete;
+  ~Guarded() { munmap(map_, span_ + 2 * page_); }
+  uint8_t* data() const { return data_; }
+
+ private:
+  size_t page_;
+  size_t span_;
+  uint8_t* map_;
+  uint8_t* data_;
+};
+
+// The formula of the int10 layout, one dimension at a time.
+std::vector<float> Int10Reference(float scale, const int8_t* codes,
+                                  const uint8_t* extras, size_t n) {
+  std::vector<float> out(n);
+  const float step = scale / 4.0f;
+  for (size_t i = 0; i < n; ++i) {
+    const int extra = (extras[i / 4] >> (2 * (i % 4))) & 3;
+    out[i] = step * static_cast<float>(4 * codes[i] + extra - 2);
+  }
+  return out;
+}
+
+void ExpectSameBits(const float* got, const std::vector<float>& want) {
+  if (want.empty()) return;
+  ASSERT_EQ(std::memcmp(got, want.data(), want.size() * sizeof(float)), 0);
+}
+
+// The decoder of this CPU and the portable one against the formula.
+void CheckInt10(float scale, const int8_t* codes, const uint8_t* extras,
+                size_t n) {
+  const auto want = Int10Reference(scale, codes, extras, n);
+  std::vector<float> got(n + 2, 123.0f);
+  Int10Decode(scale, codes, extras, n, got.data() + 1);
+  ExpectSameBits(got.data() + 1, want);
+  EXPECT_EQ(got.front(), 123.0f);
+  EXPECT_EQ(got.back(), 123.0f);
+  Int10DecodeScalar(scale, codes, extras, n, got.data() + 1);
+  ExpectSameBits(got.data() + 1, want);
+  EXPECT_EQ(got.front(), 123.0f);
+  EXPECT_EQ(got.back(), 123.0f);
+}
+
+const float kInt10Scales[] = {0.0f,
+                              -0.0f,
+                              1.0f,
+                              -1.7f,
+                              0.0123f,
+                              1e-30f,
+                              std::numeric_limits<float>::denorm_min(),
+                              std::numeric_limits<float>::min(),
+                              1e30f,
+                              std::numeric_limits<float>::max(),
+                              std::numeric_limits<float>::infinity(),
+                              -std::numeric_limits<float>::infinity(),
+                              std::numeric_limits<float>::quiet_NaN()};
+
+TEST(Int10Decode, EveryLengthAndScale) {
+  std::mt19937 rng(11);
+  std::vector<int8_t> codes(1100);
+  std::vector<uint8_t> extras(275);
+  for (int8_t& c : codes)
+    c = static_cast<int8_t>(static_cast<int>(rng() % 256));
+  for (uint8_t& e : extras) e = static_cast<uint8_t>(rng());
+  for (size_t n = 0; n <= 1100; ++n) {
+    for (const float scale : kInt10Scales) {
+      CheckInt10(scale, codes.data(), extras.data(), n);
+    }
+  }
+}
+
+TEST(Int10Decode, EveryCodeWithEveryExtrasByteInEveryLane) {
+  // 64 dimensions fill every lane of the widest kernel four times; 15 more are
+  // left to the loop over the rest.
+  constexpr size_t kDims = 64 + 15;
+  std::vector<int8_t> codes(kDims);
+  std::vector<uint8_t> extras((kDims + 3) / 4);
+  std::vector<float> got(kDims);
+  for (int code = -128; code <= 127; ++code) {
+    std::fill(codes.begin(), codes.end(), static_cast<int8_t>(code));
+    for (int byte = 0; byte < 256; ++byte) {
+      std::fill(extras.begin(), extras.end(), static_cast<uint8_t>(byte));
+      Int10Decode(0.37f, codes.data(), extras.data(), kDims, got.data());
+      ExpectSameBits(got.data(),
+                     Int10Reference(0.37f, codes.data(), extras.data(), kDims));
+    }
+  }
+}
+
+TEST(Int10Decode, AnyAlignmentAndNothingBeyondTheBuffers) {
+  std::mt19937 rng(12);
+  for (size_t n = 1; n <= 70; ++n) {
+    for (const bool at_end : {true, false}) {
+      const Guarded codes(n, at_end);
+      const Guarded extras((n + 3) / 4, at_end);
+      const Guarded out(n * sizeof(float), at_end);
+      for (size_t i = 0; i < n; ++i) codes.data()[i] = rng() & 0xFF;
+      for (size_t i = 0; i < (n + 3) / 4; ++i) extras.data()[i] = rng() & 0xFF;
+      const auto* c = reinterpret_cast<const int8_t*>(codes.data());
+      auto* to = reinterpret_cast<float*>(out.data());
+      Int10Decode(0.5f, c, extras.data(), n, to);
+      ExpectSameBits(to, Int10Reference(0.5f, c, extras.data(), n));
+      Int10DecodeScalar(0.5f, c, extras.data(), n, to);
+      ExpectSameBits(to, Int10Reference(0.5f, c, extras.data(), n));
+    }
+  }
+  std::vector<uint8_t> bytes(300);
+  for (uint8_t& b : bytes) b = static_cast<uint8_t>(rng());
+  for (size_t shift = 0; shift < 16; ++shift) {
+    CheckInt10(0.25f, reinterpret_cast<const int8_t*>(bytes.data() + shift),
+               bytes.data() + 200 + shift, 129);
+    std::vector<float> out(129 + 4);
+    float* const to = out.data() + shift % 4;
+    Int10Decode(0.25f, reinterpret_cast<const int8_t*>(bytes.data()),
+                bytes.data() + 200, 129, to);
+    ExpectSameBits(
+        to, Int10Reference(0.25f, reinterpret_cast<const int8_t*>(bytes.data()),
+                           bytes.data() + 200, 129));
+  }
 }
 
 }  // namespace

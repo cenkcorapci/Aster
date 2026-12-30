@@ -1,6 +1,7 @@
 // First the portable versions, then those for NEON, then AVX2, AVX-512 and
 // F16C. SelectKernels() at the end picks one of each kind. Functions with a
-// target attribute may only run after the CPU was asked for that feature.
+// target attribute may only run after the CPU was asked for that feature. The
+// portable int10 decoder is public and among the functions after it.
 
 #include "aster/vector/code_kernels.h"
 
@@ -156,7 +157,48 @@ template <float (*kOne)(const float*, const uint8_t*, size_t), size_t kCount>
   for (size_t i = 0; i < n; ++i) out[i] = LoadF16(c, i);
 }
 
+// The dimensions of int10 codes from `i` on, one at a time.
+[[maybe_unused]] void Int10DecodeRest(float step, const int8_t* codes,
+                                      const uint8_t* extras, size_t i, size_t n,
+                                      float* out) {
+  for (; i < n; ++i) {
+    const int extra = extras[i / 4] >> (2 * (i % 4)) & 3;
+    out[i] = step * static_cast<float>(4 * codes[i] + extra - 2);
+  }
+}
+
 #if defined(ASTER_CODES_NEON)
+
+void Int10DecodeNeon(float scale, const int8_t* codes, const uint8_t* extras,
+                     size_t n, float* out) {
+  // Each of 4 bytes of extras four times over, then each copy shifted down to
+  // its 2 bits.
+  static constexpr uint8_t kRepeat[16] = {0, 0, 0, 0, 1, 1, 1, 1,
+                                          2, 2, 2, 2, 3, 3, 3, 3};
+  static constexpr int8_t kShift[16] = {0, -2, -4, -6, 0, -2, -4, -6,
+                                        0, -2, -4, -6, 0, -2, -4, -6};
+  const uint8x16_t repeat = vld1q_u8(kRepeat);
+  const int8x16_t shift = vld1q_s8(kShift);
+  const float step = scale / 4.0f;
+  const auto put = [step](int16x8_t u, float* to) {
+    vst1q_f32(to, vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(u))), step));
+    vst1q_f32(to + 4, vmulq_n_f32(vcvtq_f32_s32(vmovl_high_s16(u)), step));
+  };
+  size_t i = 0;
+  for (; i + 16 <= n; i += 16) {
+    uint32_t bits;
+    std::memcpy(&bits, extras + i / 4, 4);
+    const uint8x16_t bytes =
+        vqtbl1q_u8(vreinterpretq_u8_u32(vdupq_n_u32(bits)), repeat);
+    const int8x16_t extra =
+        vreinterpretq_s8_u8(vandq_u8(vshlq_u8(bytes, shift), vdupq_n_u8(3)));
+    const int8x16_t rest = vsubq_s8(extra, vdupq_n_s8(2));
+    const int8x16_t c = vld1q_s8(codes + i);
+    put(vaddw_s8(vshll_n_s8(vget_low_s8(c), 2), vget_low_s8(rest)), out + i);
+    put(vaddw_high_s8(vshll_high_n_s8(c, 2), rest), out + i + 8);
+  }
+  Int10DecodeRest(step, codes, extras, i, n, out);
+}
 
 Dot32 DotNormNeon(const int8_t* a, const int8_t* b, size_t n) {
   int32x4_t dot = vdupq_n_s32(0), norm = vdupq_n_s32(0);
@@ -545,6 +587,59 @@ ASTER_F16C_FN float I8FloatDotAvx2(const float* q, const int8_t* c, size_t n) {
   return sum + I8FloatDotScalar(q + i, c + i, n - i);
 }
 
+// 8 dimensions at a time: their 16 bits of extras go to every lane, and each
+// lane shifts out its own two.
+__attribute__((target("avx2"))) void Int10DecodeAvx2(float scale,
+                                                     const int8_t* codes,
+                                                     const uint8_t* extras,
+                                                     size_t n, float* out) {
+  const float step = scale / 4.0f;
+  const __m256 k = _mm256_set1_ps(step);
+  const __m256i shift = _mm256_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14);
+  size_t i = 0;
+  for (; i + 8 <= n; i += 8) {
+    uint16_t bits;
+    std::memcpy(&bits, extras + i / 4, 2);
+    const __m256i extra =
+        _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(bits), shift),
+                         _mm256_set1_epi32(3));
+    const __m256i c = _mm256_cvtepi8_epi32(
+        _mm_loadl_epi64(reinterpret_cast<const __m128i*>(codes + i)));
+    const __m256i u = _mm256_add_epi32(
+        _mm256_slli_epi32(c, 2), _mm256_sub_epi32(extra, _mm256_set1_epi32(2)));
+    _mm256_storeu_ps(out + i, _mm256_mul_ps(k, _mm256_cvtepi32_ps(u)));
+  }
+  _mm256_zeroupper();
+  Int10DecodeRest(step, codes, extras, i, n, out);
+}
+
+// The same, 16 dimensions and 32 bits of extras at a time.
+__attribute__((target("avx512f"))) void Int10DecodeAvx512(float scale,
+                                                          const int8_t* codes,
+                                                          const uint8_t* extras,
+                                                          size_t n,
+                                                          float* out) {
+  const float step = scale / 4.0f;
+  const __m512 k = _mm512_set1_ps(step);
+  const __m512i shift = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20,
+                                          22, 24, 26, 28, 30);
+  size_t i = 0;
+  for (; i + 16 <= n; i += 16) {
+    uint32_t bits;
+    std::memcpy(&bits, extras + i / 4, 4);
+    const __m512i extra = _mm512_and_si512(
+        _mm512_srlv_epi32(_mm512_set1_epi32(static_cast<int>(bits)), shift),
+        _mm512_set1_epi32(3));
+    const __m512i c = _mm512_cvtepi8_epi32(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(codes + i)));
+    const __m512i u = _mm512_add_epi32(
+        _mm512_slli_epi32(c, 2), _mm512_sub_epi32(extra, _mm512_set1_epi32(2)));
+    _mm512_storeu_ps(out + i, _mm512_mul_ps(k, _mm512_cvtepi32_ps(u)));
+  }
+  _mm256_zeroupper();
+  Int10DecodeRest(step, codes, extras, i, n, out);
+}
+
 // The portable loops again, compiled with the POPCNT instruction.
 __attribute__((target("popcnt"))) uint32_t HammingPopcnt(const uint8_t* a,
                                                          const uint8_t* b,
@@ -599,6 +694,8 @@ struct Kernels {
   F16Kernel f16_l2_4 = &F16Singles<&F16L2Scalar, 4>;
   F16Kernel f16_dot_4 = &F16Singles<&F16DotScalar, 4>;
   void (*f16_decode)(const uint8_t*, size_t, float*) = &F16DecodeScalar;
+  void (*i10_decode)(float, const int8_t*, const uint8_t*, size_t,
+                     float*) = &Int10DecodeScalar;
   uint32_t (*hamming)(const uint8_t*, const uint8_t*,
                       size_t) = &HammingPortable;
   uint32_t (*common)(const uint8_t*, const uint8_t*,
@@ -615,6 +712,7 @@ Kernels SelectKernels() {
   k.f16_l2_4 = &F16Neon<true, 4>;
   k.f16_dot_4 = &F16Neon<false, 4>;
   k.f16_decode = &F16DecodeNeon;
+  k.i10_decode = &Int10DecodeNeon;
   if (CpuHasDotprod()) {
     k.dot_norm = &DotNormDotprod;
     k.dot = &DotDotprod;
@@ -634,6 +732,7 @@ Kernels SelectKernels() {
     k.dot_norm = &DotNormAvx2;
     k.dot = &DotAvx2;
     k.int8_name = "avx2";
+    k.i10_decode = &Int10DecodeAvx2;
     // Every AVX2 CPU also has F16C; FMA is checked because VIA parts lack it.
     if (__builtin_cpu_supports("fma")) {
       k.i8_l2 = &I8L2Avx2;
@@ -645,6 +744,7 @@ Kernels SelectKernels() {
       k.f16_decode = &F16DecodeF16c;
     }
   }
+  if (__builtin_cpu_supports("avx512f")) k.i10_decode = &Int10DecodeAvx512;
   if (__builtin_cpu_supports("avx512bw") &&
       __builtin_cpu_supports("avx512vl") &&
       __builtin_cpu_supports("avx512vnni")) {
@@ -729,8 +829,8 @@ void Float16Dot4(const float* query, const uint8_t* const* codes, size_t n,
   Active().f16_dot_4(query, codes, n, out);
 }
 
-void Int10Decode(float scale, const int8_t* codes, const uint8_t* extras,
-                 size_t n, float* out) {
+void Int10DecodeScalar(float scale, const int8_t* codes, const uint8_t* extras,
+                       size_t n, float* out) {
   // The 4 extras of a byte, one per output byte.
   static const std::array<uint32_t, 256> kSpread = [] {
     std::array<uint32_t, 256> spread{};
@@ -756,6 +856,11 @@ void Int10Decode(float scale, const int8_t* codes, const uint8_t* extras,
       to[j] = step * static_cast<float>(4 * code[j] + extra[j] - 2);
     }
   }
+}
+
+void Int10Decode(float scale, const int8_t* codes, const uint8_t* extras,
+                 size_t n, float* out) {
+  Active().i10_decode(scale, codes, extras, n, out);
 }
 
 void Float16Decode(const uint8_t* codes, size_t n, float* out) {
