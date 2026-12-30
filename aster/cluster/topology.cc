@@ -272,10 +272,15 @@ void ClusterCatalog::MergeGossip(const GossipWire& message) const {
   met_.insert(message.from);
 }
 
-Reply ClusterCatalog::Gossip(std::string_view payload) const {
+Reply ClusterCatalog::Gossip(std::string_view payload,
+                             const std::string& from) const {
   Reader in(payload);
   const auto message = DecodeGossip(&in);
-  if (!message.ok()) return Malformed();
+  // The greeting names the sender. Gossip that claims another id would let a
+  // node with the key take over somebody else's address.
+  if (!message.ok() || from.empty() || message.value().from != from) {
+    return Malformed();
+  }
   MergeGossip(message.value());
   return {Status::Ok(), false, GossipState()};
 }

@@ -365,7 +365,7 @@ class ClusterCatalog : public CollectionStore {
   // Takes in what another node knows.
   void MergeGossip(const GossipWire& message) const;
   // The request of another node: both tell all.
-  Reply Gossip(std::string_view payload) const;
+  Reply Gossip(std::string_view payload, const std::string& from) const;
   // The answer to a request of this node. Gets the records of the other one if
   // they differ. `seed`: the peer that was asked, if by its address only.
   bool GossipAnswered(const Reply& reply, Peer* seed) const;

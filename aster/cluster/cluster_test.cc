@@ -1348,6 +1348,18 @@ TEST_F(ClusterTest, MalformedGossipAndNonMembersAreRefused) {
   const auto deadline = Clock::now() + std::chrono::seconds(2);
   const Reply gossip = peer.Call(1, "bad", deadline, true);
   EXPECT_EQ(gossip.status.code(), StatusCode::kInvalidArgument);
+  GossipWire spoof;
+  spoof.from = "n1";
+  Writer forged;
+  Encode(spoof, &forged);
+  Peer pretender({"n3", "n1", node.host, node.port, "secret"});
+  const Reply stolen = pretender.Call(1, forged.str(), deadline, true);
+  EXPECT_EQ(stolen.status.code(), StatusCode::kInvalidArgument);
+  GossipWire own;
+  own.from = "n2";
+  Writer honest;
+  Encode(own, &honest);
+  EXPECT_TRUE(peer.Call(1, honest.str(), deadline, true).status.ok());
   ASSERT_TRUE(At(0).RemoveNode("n3", true).ok());
   ASSERT_TRUE(Eventually([&] { return SeenBy(At(0)).size() == 2; }));
   Peer stranger({"n3", "n1", node.host, node.port, "secret"});

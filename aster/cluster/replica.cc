@@ -80,7 +80,7 @@ Reply ClusterCatalog::Handle(uint8_t op, std::string_view payload,
   // a node joins. The rest is for members.
   switch (op) {
     case kGossip:
-      return Gossip(payload);
+      return Gossip(payload, from);
     case kRecords:
       return Records(payload);
     case kPrepare:
