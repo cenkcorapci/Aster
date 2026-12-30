@@ -70,6 +70,19 @@ http_archive(
 #endif /* CONFIG_H */
 EOF
 """,
+        # Thread::join reads state_ without the monitor, while the worker
+        # writes it in setState. Read through getState so the two agree.
+        """python3 - <<'PY'
+from pathlib import Path
+p = Path('lib/cpp/src/thrift/concurrency/Thread.h')
+s = p.read_text()
+old = '    if (!detached_ && state_ != uninitialized) {'
+new = '    if (!detached_ && getState() != uninitialized) {'
+if old not in s and new not in s:
+  raise SystemExit('Thread::join state check not found')
+p.write_text(s.replace(old, new, 1))
+PY
+""",
         # Upstream TUuid.cpp pulls Boost.UUID; Aster IDL does not use UUID.
         # Provide a boost-free implementation so the C++ runtime stays lean.
         """cat > lib/cpp/src/thrift/TUuid.cpp << 'EOF'
