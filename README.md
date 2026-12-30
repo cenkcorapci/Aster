@@ -187,8 +187,8 @@ meet a condition. Aster finds documents by vectors and by
 | One API key per server | Available; no per-user keys or roles |
 | TLS on HTTP | Not available; terminate it in a proxy |
 | Object storage tiers | Engine code only, not reachable from `aster serve` |
-| [Cluster](docs/cluster.md): replication and failover, set per collection | Available since 1.8.0 |
-| [Virtual nodes](docs/cluster.md#virtual-nodes): one collection over several nodes | Available since 1.9.0 |
+| [Cluster](docs/cluster.md): gossip discovery, racks and data centers, replication and failover | Available since 1.8.0 |
+| [Virtual nodes](docs/cluster.md#virtual-nodes): one collection over several nodes, resizable online | Available since 1.9.0 |
 
 ## Install
 

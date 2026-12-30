@@ -64,8 +64,9 @@ read_consistency = "quorum"
 
 ## Settings of a collection
 
-Four settings are given when a collection is created and stay as they are, over the [HTTP API](tutorials/http-api.md) and in all
-[client libraries](tutorials/client-libraries.md#clusters):
+Collections take these settings when they are created, over the [HTTP API](tutorials/http-api.md) and in all
+[client libraries](tutorials/client-libraries.md#clusters). In a cluster, `PATCH` can later change
+`replication_factor`, `datacenters`, the consistency defaults and `virtual_nodes`:
 
 ```bash
 curl -s -H 'X-Api-Key: secret' -X PUT http://10.0.0.1:8080/v1/collections/products \
@@ -266,7 +267,7 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
 | Placement | Rows, by a hash ring | Whole collections or their virtual nodes, by rendezvous hashing |
 | Nodes | Found by gossip from seeds | Found by gossip from seeds |
 | Virtual nodes | Per node, 16 by default | Per collection, 1 by default |
-| Replication | Per keyspace | Per collection, decided when it is created |
+| Replication | Per keyspace | Per collection, and changeable later |
 | Consistency | Per request | Default per collection, overridden per request |
 | Deletes | Forgotten after `gc_grace_seconds` | Forgotten when all copies have them |
 | Schema and membership | Paxos (since 5.1) | Paxos for collections, their copies and voter membership |

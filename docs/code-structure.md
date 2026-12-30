@@ -21,7 +21,7 @@ aster/
 ├── cli/            the `aster` binary: serve, serve-rpc, demo
 ├── rpc/            aster.thrift and the Thrift server (`aster serve-rpc`)
 ├── embedded/       in-memory Db for Arduino and bare metal
-├── distributed/    hash ring, gossip, replication as a library; the servers do not use it
+├── distributed/    gossip used by the cluster; hash ring and replication remain a library
 ├── bench/          benchmark programs
 ├── qa/             crash fuzzing, damaged files, recall and latency gates
 └── integration/    end-to-end tests

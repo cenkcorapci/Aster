@@ -5,8 +5,9 @@ storage and **per-segment HNSW** indexes. C++20, Bazel, CPU-only search.
 
 This page describes the target, not only what ships. What a cluster of servers does today is in
 [cluster.md](cluster.md): it places whole collections, or the
-[virtual nodes](cluster.md#virtual-nodes) that a collection is split into. The ring, gossip and
-rebalancing described here are library code that the servers do not use. The README has a
+[virtual nodes](cluster.md#virtual-nodes) that a collection is split into. Nodes discover each
+other by gossip from seed addresses. The ring and rebalancing described here remain library
+code that the servers do not use. The README has a
 [feature status table](../README.md#feature-status).
 
 Normative indexing lifecycle: [indexing.md](indexing.md) + `tla/`.  

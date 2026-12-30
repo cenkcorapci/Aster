@@ -568,10 +568,11 @@ The scan uses several cores and the graph one. With an `ivf` or `flat` index, an
 
 ## 8. Distributed indexing and search
 
-This section describes the target, in which a collection is split over nodes. Its ring, gossip
-and rebalancing exist as library code in `aster/distributed`. The servers replicate since
-1.8.0 and, since 1.9.0, can split a collection into a fixed number of
-[virtual nodes](cluster.md#virtual-nodes) by the hash of the id. They do not use the ring.
+This section describes the target, in which a collection is split over nodes. The ring and
+rebalancing in `aster/distributed` remain library code. Cluster servers discover peers by
+gossip from seed addresses and, since 1.9.0, split a collection into
+[virtual nodes](cluster.md#virtual-nodes) by the hash of the id. The number of virtual nodes
+can change while the collection is in use. They do not use the ring.
 Without virtual nodes a collection is whole on each of its nodes, and a search needs no
 scatter-gather.
 

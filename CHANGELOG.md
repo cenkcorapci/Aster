@@ -17,6 +17,9 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 - The internode protocol and cluster state format changed. Back up the cluster and upgrade all
   nodes together. See [cluster upgrades](docs/cluster.md#operation).
 
+### Docs
+- Cluster docs describe seed discovery, racks, data centers and online virtual-node changes.
+
 ### Performance
 - IVF training skips redundant centroid comparisons for vectors with at least 128 dimensions
   and produces byte-identical indexes.
