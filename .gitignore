@@ -120,3 +120,6 @@ clients/javascript/package-lock.json
 
 # Written by simulations/grafana/run.sh
 simulations/grafana/.kind-config.generated.yaml
+
+# Plans and handoff notes of agent sessions.
+plan/
