@@ -59,8 +59,10 @@ class NodeIdentity {
   // seed.
   bool Confirm(std::string_view nonce, std::string_view confirmer);
   // Records a nonce from a greeting this node accepted. False if it was
-  // already used, or if too many nonces are still remembered.
-  bool AcceptNonce(std::string_view nonce);
+  // already used, or if too many nonces are still remembered. `keep` is a
+  // greeting from a member: those nonces stay when the table is full, and
+  // the others are dropped first.
+  bool AcceptNonce(std::string_view nonce, bool keep);
 
   std::string Known(const std::string& id) const;
   // True if the stored key changed.
@@ -82,8 +84,11 @@ class NodeIdentity {
     std::chrono::steady_clock::time_point until;
   };
   std::map<std::string, Pending, std::less<>> pending_;
-  std::map<std::string, std::chrono::steady_clock::time_point, std::less<>>
-      seen_;
+  struct Seen {
+    std::chrono::steady_clock::time_point until;
+    bool keep = false;
+  };
+  std::map<std::string, Seen, std::less<>> seen_;
   std::map<std::string, std::string> keys_;
 };
 

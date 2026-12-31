@@ -4,7 +4,7 @@
 // connection begins with the shared key, the ids of both ends, and a greeting
 // signed by the sender. A member whose key is already known is accepted from
 // that signature. A member whose key is new must confirm the nonce at the
-// address gossip already knows. Not encrypted. ClusterCatalog has one
+// address that member bound. Not encrypted. ClusterCatalog has one
 // InternodeServer and a Peer for every other node; what the requests mean is
 // its business.
 
@@ -63,6 +63,12 @@ class InternodeServer {
         admit;
     // After the greeting was accepted. May write the sender's public key.
     std::function<void(const Greeting& greeting)> admitted;
+    // True if `from` is a member of the cluster this node knows.
+    std::function<bool(const std::string& from)> member;
+    // False if this connection must end: the id is a member, and the key
+    // on the greeting is not the key stored for that member.
+    std::function<bool(const std::string& from, std::string_view public_key)>
+        bound;
   };
 
   InternodeServer(Options options, Handler handler);

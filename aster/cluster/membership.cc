@@ -143,12 +143,13 @@ Status CheckTopologyChange(const Record& current, const Record& next) {
     if (added) {
       if (now == nullptr || now->voter != true ||
           now->datacenter != was->datacenter || now->rack != was->rack ||
-          now->state != was->state) {
+          now->state != was->state || now->address != was->address) {
         return refuse("a new voter keeps its place");
       }
     } else if (now != nullptr &&
                (now->voter || now->datacenter != was->datacenter ||
-                now->rack != was->rack || now->state != was->state)) {
+                now->rack != was->rack || now->state != was->state ||
+                now->address != was->address)) {
       return refuse("a former voter keeps its place");
     }
     for (const Member& old : current.topology) {
@@ -171,7 +172,7 @@ Status CheckTopologyChange(const Record& current, const Record& next) {
   }
   const auto same_except = [&](const Member& member, const Member& other) {
     return member.id == other.id && member.datacenter == other.datacenter &&
-           member.voter == other.voter;
+           member.voter == other.voter && member.address == other.address;
   };
   if (next.topology == current.topology) {
     if (next.settled == current.settled) {

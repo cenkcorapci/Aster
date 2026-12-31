@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "aster/cluster/membership.h"
 #include "aster/server/catalog.h"
 
 namespace aster::cluster {
@@ -60,6 +61,7 @@ void Encode(const Record& record, Writer* out) {
       out->Bytes(member.id);
       out->Bytes(member.datacenter);
       out->Bytes(member.rack);
+      out->Bytes(member.address);
       out->U8(static_cast<uint8_t>(member.state));
       out->Bool(member.voter);
     }
@@ -105,8 +107,8 @@ Result<Record> DecodeRecord(Reader* in) {
   }
   members_ok &= record.replica_datacenters.size() == record.Members().size();
   if (record.is_topology()) {
-    // Three lengths, the state and the flag.
-    record.topology.resize(in->Count(14));
+    // Four lengths, the state and the flag.
+    record.topology.resize(in->Count(18));
     const std::string* before = nullptr;
     for (Member& member : record.topology) {
       member.id = in->String();
@@ -115,12 +117,15 @@ Result<Record> DecodeRecord(Reader* in) {
       before = &member.id;
       member.datacenter = in->String();
       member.rack = in->String();
+      member.address = in->String();
       const uint8_t state = in->U8();
       member.voter = in->Bool();
-      members_ok = members_ok && state >= 1 && state <= 2 &&
-                   Catalog::ValidateName(member.id).ok() &&
-                   Catalog::ValidateName(member.datacenter).ok() &&
-                   Catalog::ValidateName(member.rack).ok();
+      members_ok =
+          members_ok && state >= 1 && state <= 2 &&
+          Catalog::ValidateName(member.id).ok() &&
+          Catalog::ValidateName(member.datacenter).ok() &&
+          Catalog::ValidateName(member.rack).ok() &&
+          (member.address.empty() || ParseAddress(member.address).ok());
       member.state = static_cast<MemberState>(state);
     }
     record.settled = in->Bool();

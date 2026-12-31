@@ -186,6 +186,13 @@ Status ClusterCatalog::Start(Catalog::Options local) {
   server.admitted = [this](const Greeting& greeting) {
     RememberGreeting(greeting);
   };
+  server.member = [this](const std::string& from) {
+    const RecordPtr topology = Topology();
+    return topology->seq > 0 && FindMember(*topology, from) != nullptr;
+  };
+  server.bound = [this](const std::string& from, std::string_view public_key) {
+    return GreetingStillBound(from, public_key);
+  };
   server_ = std::make_unique<InternodeServer>(
       server,
       [this](uint8_t op, std::string_view payload, const std::string& from) {

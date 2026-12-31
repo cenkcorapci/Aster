@@ -379,7 +379,9 @@ void InternodeServer::Serve(int fd) {
         error = "node " + from + " did not confirm the greeting";
       }
     }
-    if (error.empty() && !options_.identity->AcceptNonce(greeting.nonce)) {
+    const bool keep = options_.member && options_.member(from);
+    if (error.empty() &&
+        !options_.identity->AcceptNonce(greeting.nonce, keep)) {
       error = "the greeting was replayed";
     }
   }
@@ -388,7 +390,14 @@ void InternodeServer::Serve(int fd) {
     return;
   }
   if (options_.admitted) options_.admitted(greeting);
+  // The cluster may become known after the greeting. A connection that
+  // named a member then has to carry that member's stored key.
+  const auto still_bound = [&] {
+    return !options_.bound || options_.bound(from, greeting.public_key);
+  };
+  if (!still_bound()) return;
   while (ReceiveFrame(fd, kMaxFrame, kForever, stopped, &tag, &payload)) {
+    if (!still_bound()) return;
     Reply reply;
     try {
       reply = handler_(tag, payload, from);

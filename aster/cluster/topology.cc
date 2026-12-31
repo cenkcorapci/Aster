@@ -29,7 +29,8 @@ std::string ClusterCatalog::AdmitGreeting(const Greeting& greeting,
   const RecordPtr topology = Topology();
   // A node that is not a member yet, and a node that does not know the
   // cluster yet, may greet. The signature still has to match the key in the
-  // greeting.
+  // greeting. That greeting does not store a member key, and the connection
+  // ends once the id is a member and the stored key is another one.
   if (topology->seq == 0 || FindMember(*topology, greeting.from) == nullptr) {
     return {};
   }
@@ -38,28 +39,105 @@ std::string ClusterCatalog::AdmitGreeting(const Greeting& greeting,
   // The nonce is single-use, so a replay of that greeting is refused.
   if (known == greeting.public_key) return {};
   // The key is new: the node lost its disk, or this one has not stored the
-  // key yet. Confirm at the address gossip already knows, not at the one the
-  // greeting claims.
-  std::string address;
-  {
-    std::lock_guard lock(gossip_mu_);
-    const auto& endpoints = gossiper_.endpoint_states();
-    const auto it = endpoints.find(greeting.from);
-    if (it != endpoints.end()) address = it->second.app.address;
-  }
+  // key yet. Confirm at the address that member bound, not at one gossip
+  // heard. A caller that is not the member can gossip its own id.
+  const std::string address = DialAddress(greeting.from);
   if (address.empty()) {
     return "node " + greeting.from + " did not confirm the greeting";
   }
-  *confirm = std::move(address);
+  *confirm = address;
   return {};
 }
 
 void ClusterCatalog::RememberGreeting(const Greeting& greeting) {
-  // A node greets before it is a member, and that connection stays open.
-  // The key has to be kept then, or a later greeting after a move has no
-  // stored key and confirmation is sent to the address the node left.
-  if (!identity_->RememberKey(greeting.from, greeting.public_key)) return;
-  (void)Save();
+  // Only a current member's key is kept. A greeting before that would let a
+  // caller plant a key and then speak as the member.
+  const RecordPtr topology = Topology();
+  if (FindMember(*topology, greeting.from) == nullptr) return;
+  const bool key_changed =
+      identity_->RememberKey(greeting.from, greeting.public_key);
+  bool address_changed = false;
+  if (!greeting.address.empty() && ParseAddress(greeting.address).ok()) {
+    const std::string before = BoundAddress(greeting.from);
+    {
+      std::lock_guard lock(bound_mu_);
+      bound_addresses_[greeting.from] = greeting.address;
+    }
+    address_changed = before != greeting.address;
+  }
+  if (address_changed) {
+    std::lock_guard lock(peers_mu_);
+    const auto it = peers_.find(greeting.from);
+    if (it != peers_.end() && it->second->address() != greeting.address) {
+      auto found = it;
+      RetirePeer(&found);
+    }
+  }
+  if (key_changed || address_changed) (void)Save();
+}
+
+std::string ClusterCatalog::DialAddress(const std::string& id) const {
+  if (id == self_) return options_.address;
+  const std::string bound = BoundAddress(id);
+  if (!bound.empty()) return bound;
+  const RecordPtr topology = Topology();
+  if (const Member* const member = FindMember(*topology, id);
+      member != nullptr) {
+    // A member is dialled at the address it joined with, or the one its last
+    // accepted greeting named. Gossip is not that address.
+    return ParseAddress(member->address).ok() ? member->address : std::string();
+  }
+  std::lock_guard lock(gossip_mu_);
+  const auto& endpoints = gossiper_.endpoint_states();
+  const auto it = endpoints.find(id);
+  if (it == endpoints.end()) return {};
+  return it->second.app.address;
+}
+
+void ClusterCatalog::BindMemberAddresses(const Record& topology) const {
+  for (const Member& member : topology.topology) {
+    if (member.id == self_ || !ParseAddress(member.address).ok()) continue;
+    if (BoundAddress(member.id).empty()) {
+      (void)BindAddress(member.id, member.address);
+    }
+  }
+}
+
+std::string ClusterCatalog::BoundAddress(const std::string& id) const {
+  std::lock_guard lock(bound_mu_);
+  const auto it = bound_addresses_.find(id);
+  return it == bound_addresses_.end() ? std::string() : it->second;
+}
+
+bool ClusterCatalog::BindAddress(const std::string& id,
+                                 const std::string& address) const {
+  std::lock_guard lock(bound_mu_);
+  std::string& stored = bound_addresses_[id];
+  if (!stored.empty() && stored != address) return false;
+  stored = address;
+  return true;
+}
+
+bool ClusterCatalog::GreetingStillBound(const std::string& from,
+                                        std::string_view public_key) const {
+  const RecordPtr topology = Topology();
+  if (topology->seq == 0 || FindMember(*topology, from) == nullptr) {
+    return true;
+  }
+  return identity_->Known(from) == public_key;
+}
+
+void ClusterCatalog::ForgetHeardAddresses() const {
+  std::vector<std::string> ids;
+  {
+    std::lock_guard lock(gossip_mu_);
+    for (const auto& [id, state] : gossiper_.endpoint_states()) {
+      if (id != self_) ids.push_back(id);
+    }
+    for (const std::string& id : ids) gossiper_.Remove(id);
+  }
+  std::lock_guard lock(peers_mu_);
+  for (auto it = peers_.begin(); it != peers_.end();) RetirePeer(&it);
 }
 
 RecordPtr ClusterCatalog::Topology() const {
@@ -70,27 +148,25 @@ RecordPtr ClusterCatalog::Topology() const {
 // A node seen in gossip gets its peer here if the gossip round has not made it
 // yet: a message can bring the address before the next round does.
 std::shared_ptr<Peer> ClusterCatalog::FindPeer(const std::string& id) const {
-  {
-    std::lock_guard lock(peers_mu_);
-    const auto it = peers_.find(id);
-    if (it != peers_.end()) return it->second;
-  }
-  std::string address;
+  const std::string address = DialAddress(id);
+  if (address.empty() || !ParseAddress(address).ok()) return nullptr;
   bool up = false;
   uint32_t level = 0;
   {
     std::lock_guard lock(gossip_mu_);
     const auto& endpoints = gossiper_.endpoint_states();
     const auto it = endpoints.find(id);
-    if (it == endpoints.end()) return nullptr;
-    address = it->second.app.address;
-    level = it->second.app.level;
-    up = gossiper_.IsUp(id);
+    if (it != endpoints.end()) {
+      level = it->second.app.level;
+      up = gossiper_.IsUp(id);
+    }
   }
-  // Addresses in gossip were checked when they were decoded.
-  if (address.empty()) return nullptr;
   const NodeAddress parsed = ParseAddress(address).value();
   std::lock_guard lock(peers_mu_);
+  auto found = peers_.find(id);
+  if (found != peers_.end() && found->second->address() != address) {
+    RetirePeer(&found);
+  }
   std::shared_ptr<Peer>& peer = peers_[id];
   if (peer == nullptr) {
     Peer::Options options;
@@ -237,7 +313,7 @@ Status ClusterCatalog::RemoveNode(const std::string& id, bool force) {
 // ---------------------------------------------------------------------------
 
 void ClusterCatalog::RetirePeer(
-    std::map<std::string, std::shared_ptr<Peer>>::iterator* it) {
+    std::map<std::string, std::shared_ptr<Peer>>::iterator* it) const {
   (*it)->second->set_up(false);
   retired_.push_back(std::move((*it)->second));
   *it = peers_.erase(*it);
@@ -437,8 +513,13 @@ void ClusterCatalog::GossipRound() {
   std::vector<std::string> came_up, went_down, live, down;
   std::set<std::string> up_now;
   {
-    std::map<std::string_view, std::string_view> addresses;
-    for (const Seen& node : seen) addresses[node.id] = node.address;
+    std::map<std::string, std::string> addresses;
+    for (const Seen& node : seen) {
+      const std::string dial = DialAddress(node.id);
+      // A member is not dialled at an address gossip named.
+      if (dial.empty() && FindMember(*topology, node.id) != nullptr) continue;
+      addresses[node.id] = dial.empty() ? node.address : dial;
+    }
     std::lock_guard lock(peers_mu_);
     for (auto it = peers_.begin(); it != peers_.end();) {
       const auto now = addresses.find(it->first);
@@ -451,8 +532,9 @@ void ClusterCatalog::GossipRound() {
     for (const Seen& node : seen) {
       std::shared_ptr<Peer>& peer = peers_[node.id];
       if (peer == nullptr) {
-        // DecodeGossip has checked the address.
-        const NodeAddress address = ParseAddress(node.address).value();
+        const std::string& dial = addresses[node.id];
+        if (!ParseAddress(dial).ok()) continue;
+        const NodeAddress address = ParseAddress(dial).value();
         Peer::Options options;
         options.self = self_;
         options.id = node.id;
@@ -472,10 +554,13 @@ void ClusterCatalog::GossipRound() {
     }
   }
   // Nobody can get hold of a retired peer any more, so one that only this
-  // list has is not in use.
-  std::erase_if(retired_, [](const std::shared_ptr<Peer>& peer) {
-    return peer.use_count() == 1;
-  });
+  // list has is not in use. Learning the cluster can retire a peer too.
+  {
+    std::lock_guard lock(peers_mu_);
+    std::erase_if(retired_, [](const std::shared_ptr<Peer>& peer) {
+      return peer.use_count() == 1;
+    });
+  }
   for (const std::string& id : up_now) {
     if (was_up_.count(id) == 0) came_up.push_back(id);
   }
@@ -589,7 +674,7 @@ bool ClusterCatalog::TryJoin() {
   }
   // The addition can land after the ask returns. This process asked to join,
   // so seeing the id now is that join, not a restart after a lost disk.
-  // Ask again: the member answers from the gossip address, and another
+  // Ask again: the member answers from the address it bound, and another
   // process with the same id is refused.
   if (!freshly_added_ && asked_join_) {
     if (const Status asked = AskAdmit(); !asked.ok()) {
@@ -675,13 +760,7 @@ Reply ClusterCatalog::QueueJoin(std::string_view payload,
             {}};
   }
   if (FindMember(*Topology(), from) != nullptr) {
-    std::string known;
-    {
-      std::lock_guard lock(gossip_mu_);
-      const auto& endpoints = gossiper_.endpoint_states();
-      const auto it = endpoints.find(from);
-      if (it != endpoints.end()) known = it->second.app.address;
-    }
+    const std::string known = DialAddress(from);
     if (!known.empty() && known != asked.address) {
       return {Status::Unavailable("a node with the id " + from + " runs at " +
                                   known),
@@ -692,6 +771,14 @@ Reply ClusterCatalog::QueueJoin(std::string_view payload,
       return {Status::Unavailable("changed meanwhile"), false, {}};
     }
     return {Status::Ok(), false, {}};
+  }
+  // The first address that asks to join is the one a later greeting confirms
+  // at. Gossip is not that address: another caller can speak that id first.
+  if (!BindAddress(from, asked.address)) {
+    return {Status::Unavailable("a node with the id " + from + " runs at " +
+                                BoundAddress(from)),
+            false,
+            {}};
   }
   {
     std::lock_guard lock(admit_mu_);
@@ -721,7 +808,7 @@ bool ClusterCatalog::AdmitPending() {
           }
           Record next = current;
           PutMember(&next, {id, asked.datacenter, asked.rack,
-                            MemberState::kNormal, false});
+                            MemberState::kNormal, false, asked.address});
           return next;
         });
     if (proposed.ok()) added = true;
@@ -751,8 +838,10 @@ bool ClusterCatalog::Bootstrap() {
   {
     std::lock_guard lock(mu_);
     if (topology_->known->seq > 0 || cluster_exists_.load()) return false;
-    topology = std::make_shared<KnownRecord>(FirstTopology(
-        {self_, options_.datacenter, options_.rack}, RandomBits()));
+    topology = std::make_shared<KnownRecord>(
+        FirstTopology({self_, options_.datacenter, options_.rack,
+                       MemberState::kNormal, true, options_.address},
+                      RandomBits()));
     topology_->known = topology;
     topology_->value = topology;
     // Collections that a single server made stay, with this node as their only
@@ -778,6 +867,8 @@ bool ClusterCatalog::Bootstrap() {
     }
   }
   freshly_added_ = true;
+  ForgetHeardAddresses();
+  BindMemberAddresses(*topology);
   if (!FinishJoin(topology)) return false;
   announce_.store(true);
   return true;

@@ -377,10 +377,30 @@ class ClusterCatalog : public CollectionStore {
   // must confirm the nonce. Called on a connection thread.
   std::string AdmitGreeting(const Greeting& greeting,
                             std::string* confirm) const;
-  // Stores the public key of a member whose greeting was accepted.
+  // Stores the public key of a member whose greeting was accepted, and the
+  // address that greeting named.
   void RememberGreeting(const Greeting& greeting);
+  // Address a changed member key must confirm at. Empty if none is bound.
+  std::string BoundAddress(const std::string& id) const;
+  // Bound address, or the address the topology recorded when the node joined.
+  // Empty if neither is known. Gossip is not used: another caller can speak
+  // that id.
+  std::string DialAddress(const std::string& id) const;
+  // Records that address unless another one is already bound. False if a
+  // different address is bound.
+  bool BindAddress(const std::string& id, const std::string& address) const;
+  // Binds each member address the topology recorded, when none is bound yet.
+  void BindMemberAddresses(const Record& topology) const;
+  // True while a connection that greeted as `from` may still speak. A member
+  // may do so only with the key stored for that member.
+  bool GreetingStillBound(const std::string& from,
+                          std::string_view public_key) const;
+  // Drops addresses heard before this node knew the cluster. Those greetings
+  // were not bound to a member key.
+  void ForgetHeardAddresses() const;
   // Drops a peer whose address is gone or has changed. Holds peers_mu_.
-  void RetirePeer(std::map<std::string, std::shared_ptr<Peer>>::iterator* it);
+  void RetirePeer(
+      std::map<std::string, std::shared_ptr<Peer>>::iterator* it) const;
   // All that this node knows, as a GossipWire.
   std::string GossipState() const;
   // Takes in what another node knows. `from_seed`: the answer came from a
@@ -584,6 +604,10 @@ class ClusterCatalog : public CollectionStore {
   };
   mutable std::mutex admit_mu_;
   mutable std::map<std::string, Admission> admissions_;
+  // Address a member greeting must confirm at when the key changed. Gossip
+  // does not choose it: a caller that is not that member can gossip.
+  mutable std::mutex bound_mu_;
+  mutable std::map<std::string, std::string> bound_addresses_;
 
   std::unique_ptr<NodeIdentity> identity_;
   std::unique_ptr<InternodeServer> server_;
@@ -593,7 +617,7 @@ class ClusterCatalog : public CollectionStore {
   // and is destroyed by the gossip thread, never by one of its own callbacks.
   mutable std::mutex peers_mu_;
   mutable std::map<std::string, std::shared_ptr<Peer>> peers_;
-  std::vector<std::shared_ptr<Peer>> retired_;  // the gossip thread's
+  mutable std::vector<std::shared_ptr<Peer>> retired_;  // under peers_mu_
   // The seeds other than this node, greeted without an id. Set by Start().
   std::vector<std::unique_ptr<Peer>> seed_peers_;
 };

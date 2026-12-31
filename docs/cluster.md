@@ -261,7 +261,12 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   clock skew the cluster already allows. Once the cluster is known, a greeting that
   names a member is accepted from that signature when the member's key is already
   known. A member whose key changed, as after a lost disk, confirms the greeting at
-  the address gossip already knows. A replay of a greeting is refused.
+  the address that member bound: the address the topology recorded when it
+  joined, or the one its last accepted greeting named. Gossip does not choose
+  that address, and a member is dialled there rather than at an address gossip
+  heard. A greeting accepted before the cluster is known, or before that id is
+  a member, does not become the member's key. Addresses heard then are dropped
+  when the cluster becomes known. A replay of a greeting is refused.
   A node that is not a member cannot rewrite another node's address. A node that does not
   know the cluster yet learns the topology by asking a seed or a voter, and ignores a
   topology that is pushed to it. Until then, gossip that did not come from a seed this

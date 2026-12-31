@@ -33,6 +33,13 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   node asks a member to add it.
 - The nodes greet with `ASTER_CLUSTER_KEY`, `--cluster-key` or `cluster.key`. That key
   is separate from the API key clients send.
+- A greeting accepted before the cluster is known, or before the id is a member,
+  does not become that member's key. Addresses heard then are dropped when the
+  cluster becomes known.
+- A member whose key changed confirms the greeting at the address that member
+  bound, not at an address gossip heard. The topology records the address a
+  node joined with, and a later accepted greeting may bind another one. A
+  caller that is not the member cannot choose that address.
 - Gossip from a node that is not a member cannot pose as a duplicate of this node.
 - A topology accept cannot replace a newer value that a voter has not learned yet.
 - A pushed collection record has to be the next legal change of that collection.

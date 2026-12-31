@@ -162,22 +162,34 @@ bool NodeIdentity::Confirm(std::string_view nonce, std::string_view confirmer) {
   return true;
 }
 
-bool NodeIdentity::AcceptNonce(std::string_view nonce) {
+bool NodeIdentity::AcceptNonce(std::string_view nonce, bool keep) {
   if (nonce.size() != kNodeNonceBytes) return false;
   const auto now = std::chrono::steady_clock::now();
   std::lock_guard lock(mu_);
   for (auto it = seen_.begin(); it != seen_.end();) {
-    if (it->second <= now) {
+    if (it->second.until <= now) {
       it = seen_.erase(it);
     } else {
       ++it;
     }
   }
   if (seen_.contains(nonce)) return false;
-  // Forgetting a nonce that is still inside the time window would let that
-  // greeting be replayed. Refuse the greeting instead.
+  // A caller that is not a member must not fill the table and then keep a
+  // member from greeting. Those nonces go first. A member nonce that is
+  // still inside the time window is not forgotten: that would let the
+  // greeting be replayed.
+  if (seen_.size() >= kMaxSeen && keep) {
+    for (auto it = seen_.begin();
+         it != seen_.end() && seen_.size() >= kMaxSeen;) {
+      if (!it->second.keep) {
+        it = seen_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
   if (seen_.size() >= kMaxSeen) return false;
-  seen_[std::string(nonce)] = now + kSeenLife;
+  seen_[std::string(nonce)] = Seen{now + kSeenLife, keep};
   return true;
 }
 

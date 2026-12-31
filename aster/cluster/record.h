@@ -31,14 +31,15 @@ inline const std::string kTopologyName = "$topology";
 // until the topology has it; no record says so.
 enum class MemberState : uint8_t { kJoining = 0, kNormal = 1, kLeaving = 2 };
 
-// A node of the cluster, in the topology record. Its address is not here: the
-// nodes tell it each other by gossip.
+// A node of the cluster, in the topology record. `address` is the one it
+// joined with. A later greeting may bind another one; gossip does not.
 struct Member {
   std::string id;
   std::string datacenter;
   std::string rack;
   MemberState state = MemberState::kNormal;
   bool voter = false;  // takes part in agreement
+  std::string address;
   bool operator==(const Member&) const = default;
 };
 

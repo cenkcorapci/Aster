@@ -462,6 +462,7 @@ Status ClusterCatalog::AllowPushedLearn(const Record& record,
 Status ClusterCatalog::Learn(const Record& record, bool sync_topology) const {
   const EntryPtr entry = GetEntry(record.name);
   bool topology_changed = false;
+  bool learned_cluster = false;
   {
     std::lock_guard lock(mu_);
     if (record.seq > entry->known->seq && record.is_topology()) {
@@ -475,6 +476,7 @@ Status ClusterCatalog::Learn(const Record& record, bool sync_topology) const {
           return st;
         }
       }
+      learned_cluster = entry->known->seq == 0;
       // The topology has no files representing a collection.
       entry->known = std::make_shared<KnownRecord>(record);
       topology_changed = true;
@@ -484,6 +486,10 @@ Status ClusterCatalog::Learn(const Record& record, bool sync_topology) const {
     }
   }
   if (record.is_topology()) {
+    // Addresses heard while the cluster was unknown were not bound to a
+    // member key. The seeds and the members say them again.
+    if (learned_cluster) ForgetHeardAddresses();
+    if (topology_changed) BindMemberAddresses(record);
     const Status st = Save();
     if (topology_changed) Wake();
     return st;
@@ -1194,8 +1200,8 @@ Result<std::shared_ptr<const CollectionShape>> ClusterCatalog::Shape(
 
 // The file: [kStateHeader][u64 hash of the rest][node id][joined][u32 n], then
 // n x [record][complete][ready][wipe][applied][promised][accepted]
-//     [bool value][record], then the public keys of members. The topology is
-// one of the records.
+//     [bool value][record], then the public keys of members, then the
+// addresses those members bound. The topology is one of the records.
 Status ClusterCatalog::Save(const RecordPtr& joining_topology) const {
   // Also while writing, so that an older state cannot replace a newer one.
   std::lock_guard save_lock(save_mu_);
@@ -1223,6 +1229,14 @@ Status ClusterCatalog::Save(const RecordPtr& joining_topology) const {
     }
   }
   identity_->WriteKeys(&out);
+  {
+    std::lock_guard lock(bound_mu_);
+    out.U32(static_cast<uint32_t>(bound_addresses_.size()));
+    for (const auto& [id, address] : bound_addresses_) {
+      out.Bytes(id);
+      out.Bytes(address);
+    }
+  }
   Writer sum;
   sum.U64(Hash64(out.str()));
   return WriteFileAtomic(state_path_,
@@ -1251,38 +1265,63 @@ Status ClusterCatalog::Load() {
     return Status::InvalidArgument("this data directory belongs to node " +
                                    node + ", not " + self_);
   }
-  std::lock_guard lock(mu_);
-  joined_ = in.Bool();
-  const uint32_t n = in.U32();
-  for (uint32_t i = 0; i < n; ++i) {
-    auto known = DecodeRecord(&in);
-    if (!known.ok()) return bad;
-    auto entry = std::make_shared<Entry>();
-    entry->copy.complete = in.Bool();
-    entry->copy.ready = in.Bool();
-    entry->copy.wipe = in.Bool();
-    entry->copy.applied = in.Bool();
-    for (Ballot* ballot : {&entry->promised, &entry->accepted}) {
-      ballot->round = in.U64();
-      ballot->node = in.String();
-      max_round_ = std::max(max_round_.load(), ballot->round);
+  Record loaded_topology;
+  {
+    std::lock_guard lock(mu_);
+    joined_ = in.Bool();
+    const uint32_t n = in.U32();
+    for (uint32_t i = 0; i < n; ++i) {
+      auto known = DecodeRecord(&in);
+      if (!known.ok()) return bad;
+      auto entry = std::make_shared<Entry>();
+      entry->copy.complete = in.Bool();
+      entry->copy.ready = in.Bool();
+      entry->copy.wipe = in.Bool();
+      entry->copy.applied = in.Bool();
+      for (Ballot* ballot : {&entry->promised, &entry->accepted}) {
+        ballot->round = in.U64();
+        ballot->node = in.String();
+        max_round_ = std::max(max_round_.load(), ballot->round);
+      }
+      if (in.Bool()) {
+        auto value = DecodeRecord(&in);
+        if (!value.ok()) return bad;
+        entry->value = std::make_shared<KnownRecord>(std::move(value).value());
+      }
+      const Record& record = known.value();
+      if (record.Has(self_) && record.info.configured() &&
+          entry->copy.applied && !local_->GetCollection(record.name)) {
+        // Somebody deleted the files.
+        entry->copy = {};
+      }
+      entry->known = std::make_shared<KnownRecord>(record);
+      entries_[record.name] = std::move(entry);
     }
-    if (in.Bool()) {
-      auto value = DecodeRecord(&in);
-      if (!value.ok()) return bad;
-      entry->value = std::make_shared<KnownRecord>(std::move(value).value());
+    if (const auto it = entries_.find(kTopologyName); it != entries_.end()) {
+      loaded_topology = *it->second->known;
     }
-    const Record& record = known.value();
-    if (record.Has(self_) && record.info.configured() && entry->copy.applied &&
-        !local_->GetCollection(record.name)) {
-      // Somebody deleted the files.
-      entry->copy = {};
-    }
-    entry->known = std::make_shared<KnownRecord>(record);
-    entries_[record.name] = std::move(entry);
   }
   if (!identity_->ReadKeys(&in)) return bad;
-  return in.Done() ? Status::Ok() : bad;
+  std::map<std::string, std::string> bound;
+  if (!in.Done()) {
+    const uint32_t addresses = in.Count(4);
+    for (uint32_t i = 0; i < addresses; ++i) {
+      std::string id = in.String();
+      std::string address = in.String();
+      if (!in.ok() || !Catalog::ValidateName(id).ok() ||
+          !ParseAddress(address).ok()) {
+        return bad;
+      }
+      bound[std::move(id)] = std::move(address);
+    }
+  }
+  if (!in.Done()) return bad;
+  {
+    std::lock_guard bound_lock(bound_mu_);
+    bound_addresses_ = std::move(bound);
+  }
+  if (loaded_topology.seq > 0) BindMemberAddresses(loaded_topology);
+  return Status::Ok();
 }
 
 }  // namespace aster::cluster
