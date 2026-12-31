@@ -344,12 +344,11 @@ bool ClusterCatalog::LearnFrom(const std::vector<Answer>& answers) const {
   bool stale = false;
   for (const Answer& answer : answers) {
     if (!answer.reply.status.ok() || !answer.reply.stale) continue;
-    Reader in(answer.reply.body);
-    const auto record = DecodeRecord(&in);
-    if (!record.ok()) continue;
-    (void)Learn(record.value());
+    // The body is whatever that node sent back. The chosen record is the one
+    // the voters stored, so a stale answer only starts that refresh.
     stale = true;
   }
+  if (stale) (void)RefreshFromVoters();
   return stale;
 }
 

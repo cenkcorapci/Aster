@@ -259,7 +259,9 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   A request about a copy cannot install a topology or skip a collection change.
   A voter accepts a collection record only when it repeats the value already
   accepted, or when it is the next legal change of that collection. A voter
-  learns a pushed topology only after it has accepted that record.
+  learns a pushed topology only after it has accepted that record. After a
+  node knows the cluster, it learns records from a voter. A stale answer
+  starts that refresh instead of installing the record it carried.
   The traffic is not encrypted. Keep their port inside a private network, or use
   WireGuard or the like.
 - **Limits of a collection** are checked by each copy. `max_qps` therefore counts the searches

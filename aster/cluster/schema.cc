@@ -339,16 +339,16 @@ void ClusterCatalog::LearnAll(std::string_view records,
   }
   (void)ForEachRecord(records, [&](Record known, Votes) {
     if (known.seq == 0 || (topology_only && !known.is_topology())) return;
-    // Once this node knows the cluster, a topology comes from a voter.
-    // Anybody with the key can answer, and a later seq would stick.
-    if (known.is_topology()) {
-      const RecordPtr topology = Topology();
-      if (topology->seq > 0) {
-        const Member* const voter = FindMember(*topology, from);
-        const bool previous =
-            !topology->settled && Contains(topology->previous_voters, from);
-        if ((voter == nullptr || !voter->voter) && !previous) return;
-      }
+    // Once this node knows the cluster, records come from a voter. Anybody
+    // with the key can answer, and a later seq would stick. A jump is how a
+    // node that missed changes catches up, so the answer has to be one a
+    // voter stored.
+    const RecordPtr topology = Topology();
+    if (topology->seq > 0) {
+      const Member* const voter = FindMember(*topology, from);
+      const bool previous =
+          !topology->settled && Contains(topology->previous_voters, from);
+      if ((voter == nullptr || !voter->voter) && !previous) return;
     }
     (void)Learn(known);
   });
