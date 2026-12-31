@@ -1618,6 +1618,61 @@ TEST_F(ClusterTest, StrangersCannotFreezeTopologyBallots) {
   EXPECT_EQ(SeenBy(At(0)).size(), 3u);
 }
 
+TEST_F(ClusterTest, TopologyAcceptCannotReplaceANewerValue) {
+  StartAll(3);
+  const NodeAddress node = ParseAddress(addresses_[0]).value();
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  const uint64_t epoch = At(0).Cluster()->epoch;
+  Peer peer({"n2", "n1", node.host, node.port, "secret"});
+  Writer ask;
+  ask.U64(0);
+  ask.Bool(true);
+  const Reply records = peer.Call(2, ask.str(), deadline, true);
+  ASSERT_TRUE(records.status.ok()) << records.status.message();
+  Record topology;
+  {
+    Reader in(records.body);
+    (void)in.Bool();
+    (void)in.U64();
+    const uint32_t n = in.U32();
+    for (uint32_t i = 0; i < n; ++i) {
+      auto known = DecodeRecord(&in);
+      for (int vote = 0; vote < 2; ++vote) {
+        (void)in.U64();
+        (void)in.String();
+      }
+      if (in.Bool()) (void)DecodeRecord(&in);
+      if (known.ok() && known.value().is_topology()) {
+        topology = std::move(known).value();
+      }
+    }
+  }
+  ASSERT_GT(topology.seq, 0u);
+  Record next = topology;
+  next.seq = topology.seq + 1;
+  PutMember(&next, {"n4", "dc1", "rack1", MemberState::kNormal, false});
+  Writer newer;
+  newer.U64(1 << 20);
+  newer.Bytes("n2");
+  newer.U64(epoch);
+  newer.U64(topology.seq);
+  Encode(next, &newer);
+  const Reply accepted = peer.Call(4, newer.str(), deadline, true);
+  ASSERT_TRUE(accepted.status.ok()) << accepted.status.message();
+  EXPECT_TRUE(Reader(accepted.body).Bool());
+
+  Writer older;
+  older.U64((1 << 20) + 1);
+  older.Bytes("n2");
+  older.U64(epoch);
+  older.U64(topology.seq);
+  Encode(topology, &older);
+  EXPECT_EQ(peer.Call(4, older.str(), deadline, true).status.code(),
+            StatusCode::kInvalidArgument);
+  EXPECT_EQ(SeenBy(At(0)).size(), 3u);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
+}
+
 TEST_F(ClusterTest, VotesBindTheSenderAndRefuseIllegalTopology) {
   StartAll(3);
   ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());

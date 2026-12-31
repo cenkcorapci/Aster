@@ -253,7 +253,8 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   topology that is pushed to it. Until then, gossip that did not come from a seed this
   node dialled may speak only of the sender. A node that is not a member cannot promise
   a topology ballot far ahead of the round already promised. Gossip from a
-  node that is not a member cannot pose as a duplicate of this node. The
+  node that is not a member cannot pose as a duplicate of this node. A voter
+  does not accept a topology older than the one it has already accepted. The
   traffic is not encrypted. Keep their port inside a private network, or use
   WireGuard or the like.
 - **Limits of a collection** are checked by each copy. `max_qps` therefore counts the searches

@@ -535,6 +535,11 @@ Reply ClusterCatalog::Accept(std::string_view payload,
     if (record.value().is_topology()) {
       const Record& known = *topology_->known;
       const Record& next = record.value();
+      // The accepted value can be newer than what this node has learned.
+      // Taking the older learned record again would move the choice back.
+      if (entry->value != nullptr && next.seq < entry->value->seq) {
+        return {Status::InvalidArgument("malformed request"), false, {}};
+      }
       const bool same =
           next.seq == known.seq && next.topology == known.topology &&
           next.previous_voters == known.previous_voters &&
