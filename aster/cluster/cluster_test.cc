@@ -1794,6 +1794,37 @@ TEST_F(ClusterTest, AMemberCannotFreezeBallots) {
   ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
 }
 
+TEST(ClusterBallot, AFarReplyOrPromiseIsNotAdopted) {
+  EXPECT_TRUE(BallotReplyAdoptable(4, 3));
+  EXPECT_FALSE(BallotReplyAdoptable(0, 3));
+  EXPECT_FALSE(BallotReplyAdoptable(UINT64_MAX, 3));
+  EXPECT_FALSE(BallotReplyAdoptable(3 + kMaxBallotJump + 1, 3));
+  EXPECT_EQ(RecoveredPromise({5, 6, UINT64_MAX}), 6u);
+  EXPECT_EQ(RecoveredPromise({5, 5 + kMaxBallotJump + 1}), 5u);
+  EXPECT_EQ(RecoveredPromise({UINT64_MAX}), 0u);
+}
+
+TEST(ClusterIdentity, AFullNonceTableStillAdmitsAJoin) {
+  auto identity = NodeIdentity::Ephemeral();
+  ASSERT_TRUE(identity.ok()) << identity.status().message();
+  const auto nonce = [](uint32_t n) {
+    std::string out(kNodeNonceBytes, '\0');
+    out[0] = static_cast<char>(n);
+    out[1] = static_cast<char>(n >> 8);
+    out[2] = static_cast<char>(n >> 16);
+    out[3] = static_cast<char>(n >> 24);
+    return out;
+  };
+  constexpr uint32_t kSeen = 65536;
+  for (uint32_t i = 0; i < kSeen; ++i) {
+    ASSERT_TRUE(identity.value()->AcceptNonce(nonce(i), false)) << i;
+  }
+  EXPECT_FALSE(identity.value()->AcceptNonce(nonce(0), false));
+  EXPECT_TRUE(identity.value()->AcceptNonce(nonce(kSeen), false));
+  EXPECT_TRUE(identity.value()->AcceptNonce(nonce(kSeen + 1), true));
+  EXPECT_FALSE(identity.value()->AcceptNonce(nonce(kSeen + 1), true));
+}
+
 TEST_F(ClusterTest, TopologyAcceptCannotReplaceANewerValue) {
   StartAll(3);
   const uint64_t epoch = At(0).Cluster()->epoch;

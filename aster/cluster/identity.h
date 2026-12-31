@@ -59,9 +59,10 @@ class NodeIdentity {
   // seed.
   bool Confirm(std::string_view nonce, std::string_view confirmer);
   // Records a nonce from a greeting this node accepted. False if it was
-  // already used, or if too many nonces are still remembered. `keep` is a
-  // greeting from a member: those nonces stay when the table is full, and
-  // the others are dropped first.
+  // already used, or if too many member nonces are still remembered. `keep`
+  // is a greeting from a member: those nonces stay when the table is full,
+  // and the others are dropped first. A greeting that is not from a member
+  // drops the oldest nonce that is not a member's, so a join can still greet.
   bool AcceptNonce(std::string_view nonce, bool keep);
 
   std::string Known(const std::string& id) const;

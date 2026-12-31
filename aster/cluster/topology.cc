@@ -921,17 +921,21 @@ RecordPtr ClusterCatalog::TakeOver() {
                               Deadline(), [&](const std::vector<Answer>& got) {
                                 return got.size() == nodes.size();
                               });
+  struct Heard {
+    Record known;
+    Votes votes;
+  };
+  std::vector<std::pair<std::string, std::vector<Heard>>> heard;
   std::set<std::string> recovered;
   for (const Answer& answer : answers) {
     if (!answer.reply.ok() || !Reader(answer.reply.body).Bool()) continue;
     bool stored = true;
+    std::vector<Heard> records;
     const bool valid =
         ForEachRecord(answer.reply.body, [&](Record known, Votes votes) {
           const EntryPtr entry = GetEntry(known.name);
           {
             std::lock_guard lock(mu_);
-            max_round_ = std::max(max_round_.load(), votes.promised.round);
-            entry->promised = std::max(entry->promised, votes.promised);
             if (votes.value != nullptr &&
                 (entry->value == nullptr || entry->accepted < votes.accepted ||
                  (entry->accepted == votes.accepted &&
@@ -941,8 +945,36 @@ RecordPtr ClusterCatalog::TakeOver() {
             }
           }
           if (known.seq > 0) stored = Learn(known).ok() && stored;
+          records.push_back({std::move(known), std::move(votes)});
         });
-    if (valid && stored) recovered.insert(answer.node);
+    if (valid && stored) {
+      recovered.insert(answer.node);
+      heard.push_back({answer.node, std::move(records)});
+    }
+  }
+  // A voter that reports a promise far ahead of the others must not freeze
+  // the node that is recovering its disk.
+  std::map<std::string, std::vector<Ballot>> promises;
+  for (const auto& [node, records] : heard) {
+    (void)node;
+    for (const Heard& record : records) {
+      promises[record.known.name].push_back(record.votes.promised);
+    }
+  }
+  for (const auto& [name, ballots] : promises) {
+    std::vector<uint64_t> rounds;
+    rounds.reserve(ballots.size());
+    for (const Ballot& ballot : ballots) rounds.push_back(ballot.round);
+    const uint64_t chosen = RecoveredPromise(rounds);
+    if (chosen == 0) continue;
+    Ballot adopted;
+    for (const Ballot& ballot : ballots) {
+      if (ballot.round == chosen) adopted = std::max(adopted, ballot);
+    }
+    const EntryPtr entry = GetEntry(name);
+    std::lock_guard lock(mu_);
+    max_round_ = std::max(max_round_.load(), adopted.round);
+    entry->promised = std::max(entry->promised, adopted);
   }
 
   std::lock_guard lock(mu_);

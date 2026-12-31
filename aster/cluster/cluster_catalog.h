@@ -5,6 +5,7 @@
 // that implement it are listed at the class. docs/cluster.md describes the
 // cluster to its users, and docs/consistency.md why it works.
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -31,6 +32,50 @@
 #include "aster/server/catalog.h"
 
 namespace aster::cluster {
+
+// A ballot round of 0 or the largest value is not used. A round more than
+// this far past the round already seen is refused.
+inline constexpr uint64_t kMaxBallotJump = 1 << 20;
+
+inline bool BallotRoundUnusable(uint64_t round) {
+  return round == 0 || round == UINT64_MAX;
+}
+
+// True if `round` is unusable, or farther ahead of `seen` than an honest
+// ballot moves.
+inline bool BallotRoundTooFar(uint64_t round, uint64_t seen) {
+  if (BallotRoundUnusable(round)) return true;
+  return round > seen && round - seen > kMaxBallotJump;
+}
+
+// A voter reply may name a round ahead of this node. A round far ahead is
+// ignored, so the reply cannot freeze later ballots.
+inline bool BallotReplyAdoptable(uint64_t round, uint64_t seen) {
+  if (round == 0 || round == UINT64_MAX) return false;
+  return round <= seen || round - seen <= kMaxBallotJump;
+}
+
+// Highest promised round that is not farther ahead of the other reports
+// than an honest ballot moves. A report of the largest round is dropped.
+inline uint64_t RecoveredPromise(const std::vector<uint64_t>& rounds) {
+  uint64_t best = 0;
+  for (size_t i = 0; i < rounds.size(); ++i) {
+    const uint64_t round = rounds[i];
+    if (round == 0 || round == UINT64_MAX) continue;
+    uint64_t others = 0;
+    bool any_other = false;
+    for (size_t j = 0; j < rounds.size(); ++j) {
+      if (j == i || rounds[j] == 0 || rounds[j] == UINT64_MAX) continue;
+      others = std::max(others, rounds[j]);
+      any_other = true;
+    }
+    if (any_other && round > others && round - others > kMaxBallotJump) {
+      continue;
+    }
+    best = std::max(best, round);
+  }
+  return best;
+}
 
 struct ClusterOptions {
   std::string node_id;

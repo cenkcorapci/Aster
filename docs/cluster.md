@@ -273,7 +273,9 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   topology that is pushed to it. Until then, gossip that did not come from a seed this
   node dialled may speak only of the sender. A node that is not a member cannot
   prepare or accept a topology ballot. A joining node asks a member to add it.
-  A ballot round far ahead of the round already promised is refused.
+  A ballot round far ahead of the round already promised is refused. A voter
+  reply or a recovered promise that is far ahead of the others is not
+  adopted. A full greeting nonce table still admits a join.
   Gossip from a
   node that is not a member cannot pose as a duplicate of this node. A voter
   does not accept a topology older than the one it has already accepted. A

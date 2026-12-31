@@ -27,15 +27,8 @@ namespace {
 constexpr std::string_view kStateHeader = "ASTER-CLUSTER-3\n";
 // How long a change keeps trying while too few nodes answer.
 constexpr auto kPatience = std::chrono::seconds(3);
-// A prepare or accept may not jump farther than this past the round already
-// seen. Honest ballots move by one. A larger jump would let a member freeze
-// every later ballot.
-constexpr uint64_t kMaxRoundJump = 1 << 20;
-
 bool RoundTooFar(uint64_t round, uint64_t promised, uint64_t seen) {
-  if (round == 0 || round == std::numeric_limits<uint64_t>::max()) return true;
-  seen = std::max(promised, seen);
-  return round > seen && round - seen > kMaxRoundJump;
+  return BallotRoundTooFar(round, std::max(promised, seen));
 }
 
 bool EqualIgnoringCase(const std::string& a, const std::string& b) {
@@ -804,6 +797,9 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
         const bool yes = in.Bool();
         const uint64_t round = in.U64();
         uint64_t seen = max_round_.load();
+        // A voter that answers may be ahead. A round far ahead of the one
+        // already seen would let that voter freeze later ballots.
+        if (!BallotReplyAdoptable(round, seen)) continue;
         while (seen < round && !max_round_.compare_exchange_weak(seen, round)) {
         }
         if (!yes && in.More() &&

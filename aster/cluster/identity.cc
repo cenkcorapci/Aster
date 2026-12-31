@@ -166,11 +166,15 @@ bool NodeIdentity::AcceptNonce(std::string_view nonce, bool keep) {
   if (nonce.size() != kNodeNonceBytes) return false;
   const auto now = std::chrono::steady_clock::now();
   std::lock_guard lock(mu_);
-  for (auto it = seen_.begin(); it != seen_.end();) {
-    if (it->second.until <= now) {
-      it = seen_.erase(it);
-    } else {
-      ++it;
+  // Expired nonces are dropped when the table is full. Until then a replay
+  // is still refused, and each greeting does not scan the whole table.
+  if (seen_.size() >= kMaxSeen) {
+    for (auto it = seen_.begin(); it != seen_.end();) {
+      if (it->second.until <= now) {
+        it = seen_.erase(it);
+      } else {
+        ++it;
+      }
     }
   }
   if (seen_.contains(nonce)) return false;
@@ -187,6 +191,19 @@ bool NodeIdentity::AcceptNonce(std::string_view nonce, bool keep) {
         ++it;
       }
     }
+  }
+  // A caller that is not a member must not fill the table and then keep a
+  // join from greeting. The oldest nonce that is not a member's is dropped.
+  // A member nonce stays, so that greeting cannot be replayed.
+  if (seen_.size() >= kMaxSeen && !keep) {
+    auto oldest = seen_.end();
+    for (auto it = seen_.begin(); it != seen_.end(); ++it) {
+      if (it->second.keep) continue;
+      if (oldest == seen_.end() || it->second.until < oldest->second.until) {
+        oldest = it;
+      }
+    }
+    if (oldest != seen_.end()) seen_.erase(oldest);
   }
   if (seen_.size() >= kMaxSeen) return false;
   seen_[std::string(nonce)] = Seen{now + kSeenLife, keep};
