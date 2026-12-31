@@ -26,6 +26,8 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   asking a seed or a voter.
 - Before the topology is known, gossip from a node that was not dialled as a seed may
   speak only of that node.
+- A node that is not a member cannot promise a topology ballot far ahead of the round
+  already promised.
 
 ### Docs
 - Cluster docs describe seed discovery, racks, data centers and online virtual-node changes.

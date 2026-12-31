@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -1547,6 +1548,48 @@ TEST_F(ClusterTest, StrangersCannotRewriteAMembersAddress) {
   ASSERT_NE(n2, seen.end());
   EXPECT_EQ(n2->address, addresses_[1]);
   EXPECT_TRUE(AllReady());
+}
+
+TEST_F(ClusterTest, StrangersCannotFreezeTopologyBallots) {
+  StartAll(3);
+  const NodeAddress node = ParseAddress(addresses_[0]).value();
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  const uint64_t epoch = At(0).Cluster()->epoch;
+  const uint64_t seq = [&] {
+    Writer payload;
+    payload.U64(0);
+    payload.Bool(false);
+    Peer peer({"n2", "n1", node.host, node.port, "secret"});
+    const Reply records = peer.Call(2, payload.str(), deadline, true);
+    Reader in(records.body);
+    (void)in.Bool();
+    (void)in.U64();
+    const uint32_t n = in.U32();
+    for (uint32_t i = 0; i < n; ++i) {
+      auto known = DecodeRecord(&in);
+      for (int vote = 0; vote < 2; ++vote) {
+        (void)in.U64();
+        (void)in.String();
+      }
+      if (in.Bool()) (void)DecodeRecord(&in);
+      if (known.ok() && known.value().is_topology()) return known.value().seq;
+    }
+    return uint64_t{0};
+  }();
+  ASSERT_GT(seq, 0u);
+  Writer prepare;
+  prepare.Bytes("$topology");
+  prepare.U64(std::numeric_limits<uint64_t>::max());
+  prepare.Bytes("n4");
+  prepare.U64(epoch);
+  prepare.U64(seq);
+  Peer stranger({"n4", "n1", node.host, node.port, "secret"});
+  const Reply promised = stranger.Call(3, prepare.str(), deadline, true);
+  ASSERT_TRUE(promised.status.ok()) << promised.status.message();
+  Reader answer(promised.body);
+  EXPECT_FALSE(answer.Bool());
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
+  EXPECT_EQ(SeenBy(At(0)).size(), 3u);
 }
 
 TEST_F(ClusterTest, VotesBindTheSenderAndRefuseIllegalTopology) {

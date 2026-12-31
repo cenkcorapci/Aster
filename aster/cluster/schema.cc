@@ -11,7 +11,9 @@
 // while in use" and "Why the nodes of a cluster can change".
 
 #include <algorithm>
+#include <cstdint>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <sstream>
 
@@ -25,6 +27,18 @@ namespace {
 constexpr std::string_view kStateHeader = "ASTER-CLUSTER-2\n";
 // How long a change keeps trying while too few nodes answer.
 constexpr auto kPatience = std::chrono::seconds(3);
+// A node that is not a member may catch up to the rounds the voters already
+// promised, and a little past them. A jump to the end of the range would
+// freeze every later ballot, including after a restart.
+constexpr uint64_t kStrangerRoundJump = 1 << 20;
+
+bool StrangerRoundTooFar(uint64_t round, uint64_t promised) {
+  if (round == 0 || round == std::numeric_limits<uint64_t>::max()) return true;
+  if (promised > std::numeric_limits<uint64_t>::max() - kStrangerRoundJump) {
+    return round > promised;
+  }
+  return round > promised + kStrangerRoundJump;
+}
 
 bool EqualIgnoringCase(const std::string& a, const std::string& b) {
   return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
@@ -460,6 +474,14 @@ Reply ClusterCatalog::Prepare(std::string_view payload,
     std::lock_guard lock(mu_);
     if (!joined_) return {Joining(), false, {}};
     if (auto refused = RefuseVoteLocked(epoch, topology_seq)) return *refused;
+    const bool member =
+        from == self_ || FindMember(*topology_->known, from) != nullptr;
+    if (name == kTopologyName && !member &&
+        StrangerRoundTooFar(ballot.round, entry->promised.round)) {
+      out.Bool(false);
+      out.U64(entry->promised.round);
+      return {Status::Ok(), false, out.Take()};
+    }
     if (ballot < entry->promised) {
       out.Bool(false);
       out.U64(entry->promised.round);
@@ -502,6 +524,14 @@ Reply ClusterCatalog::Accept(std::string_view payload,
     std::lock_guard lock(mu_);
     if (!joined_) return {Joining(), false, {}};
     if (auto refused = RefuseVoteLocked(epoch, topology_seq)) return *refused;
+    const bool voter_member =
+        from == self_ || FindMember(*topology_->known, from) != nullptr;
+    if (record.value().is_topology() && !voter_member &&
+        StrangerRoundTooFar(ballot.round, entry->promised.round)) {
+      out.Bool(false);
+      out.U64(entry->promised.round);
+      return {Status::Ok(), false, out.Take()};
+    }
     if (record.value().is_topology()) {
       const Record& known = *topology_->known;
       const Record& next = record.value();
@@ -594,6 +624,9 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
                    });
     };
     // Phase 1: a majority promises to ignore earlier rounds.
+    if (max_round_.load() >= std::numeric_limits<uint64_t>::max() - 1) {
+      return Status::Unavailable("ballot rounds exhausted");
+    }
     const Ballot ballot{max_round_.fetch_add(1) + 1, self_};
     Writer prepare;
     prepare.Bytes(name);
