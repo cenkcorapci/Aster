@@ -28,6 +28,7 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   speak only of that node.
 - A node that is not a member cannot promise a topology ballot far ahead of the round
   already promised.
+- Gossip from a node that is not a member cannot pose as a duplicate of this node.
 
 ### Docs
 - Cluster docs describe seed discovery, racks, data centers and online virtual-node changes.

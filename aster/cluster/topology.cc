@@ -244,12 +244,6 @@ void ClusterCatalog::MergeGossip(const GossipWire& message,
     const bool sender_member =
         message.from == self_ || FindMember(*topology, message.from) != nullptr;
     for (const auto& [id, state] : message.states) {
-      if (id == self_ && state.app.address != options_.address) {
-        // Somebody else has this id, or had it. TryJoin decides.
-        if (!twin_ || twin_->heartbeat != state.heartbeat) {
-          twin_ = Twin{state.heartbeat, state.app.address, Clock::now()};
-        }
-      }
       // Only a member may speak of another node. A stranger with the key
       // must not rewrite an address or a heartbeat. Before the topology is
       // known nobody is a member yet; a seed that this node dialled may
@@ -257,6 +251,12 @@ void ClusterCatalog::MergeGossip(const GossipWire& message,
       if (id != message.from && !sender_member &&
           !(from_seed && topology->seq == 0)) {
         continue;
+      }
+      if (id == self_ && state.app.address != options_.address) {
+        // Somebody else has this id, or had it. TryJoin decides.
+        if (!twin_ || twin_->heartbeat != state.heartbeat) {
+          twin_ = Twin{state.heartbeat, state.app.address, Clock::now()};
+        }
       }
       // A node that is neither a member nor known is not taken from hearsay:
       // one that was removed would come back for ever.

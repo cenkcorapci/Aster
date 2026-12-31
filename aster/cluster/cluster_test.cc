@@ -1521,6 +1521,32 @@ TEST_F(ClusterTest, StrangersCannotRewriteAnAddressBeforeJoin) {
   EXPECT_EQ(n1->address, addresses_[0]);
 }
 
+TEST_F(ClusterTest, StrangersCannotPoseAsADuplicate) {
+  Name(2);
+  StartNode(1);
+  const NodeAddress node = ParseAddress(addresses_[1]).value();
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  Peer stranger({"n3", "n2", node.host, node.port, "secret"});
+  GossipWire forged;
+  forged.from = "n3";
+  EndpointState self;
+  self.heartbeat.generation = 1;
+  self.heartbeat.version = 1;
+  self.app.address = "127.0.0.1:1";
+  forged.states["n3"] = self;
+  EndpointState twin;
+  twin.heartbeat.generation = 1'000'000;
+  twin.heartbeat.version = 1'000'000;
+  twin.app.address = "127.0.0.1:1";
+  forged.states["n2"] = twin;
+  Writer payload;
+  Encode(forged, &payload);
+  EXPECT_TRUE(stranger.Call(1, payload.str(), deadline, true).status.ok());
+  StartNode(0);
+  ASSERT_TRUE(AllReady());
+  EXPECT_EQ(SeenBy(At(1)).size(), 2u);
+}
+
 TEST_F(ClusterTest, StrangersCannotRewriteAMembersAddress) {
   StartAll(3);
   const NodeAddress node = ParseAddress(addresses_[0]).value();
