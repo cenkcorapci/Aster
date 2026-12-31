@@ -41,6 +41,8 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   node joined with, and a later accepted greeting may bind another one. A
   caller that is not the member cannot choose that address. A join that is
   not accepted does not keep that address.
+- A ballot round far ahead of the round already promised is refused, so a
+  member cannot freeze later changes.
 - Gossip from a node that is not a member cannot pose as a duplicate of this node.
 - A topology accept cannot replace a newer value that a voter has not learned yet.
 - A pushed collection record has to be the next legal change of that collection.

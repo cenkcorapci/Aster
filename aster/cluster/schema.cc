@@ -27,6 +27,16 @@ namespace {
 constexpr std::string_view kStateHeader = "ASTER-CLUSTER-3\n";
 // How long a change keeps trying while too few nodes answer.
 constexpr auto kPatience = std::chrono::seconds(3);
+// A prepare or accept may not jump farther than this past the round already
+// seen. Honest ballots move by one. A larger jump would let a member freeze
+// every later ballot.
+constexpr uint64_t kMaxRoundJump = 1 << 20;
+
+bool RoundTooFar(uint64_t round, uint64_t promised, uint64_t seen) {
+  if (round == 0 || round == std::numeric_limits<uint64_t>::max()) return true;
+  seen = std::max(promised, seen);
+  return round > seen && round - seen > kMaxRoundJump;
+}
 
 bool EqualIgnoringCase(const std::string& a, const std::string& b) {
   return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
@@ -656,6 +666,11 @@ Reply ClusterCatalog::Prepare(std::string_view payload,
     std::lock_guard lock(mu_);
     if (!joined_) return {Joining(), false, {}};
     if (auto refused = RefuseVoteLocked(epoch, topology_seq)) return *refused;
+    // A member can propose, and a round far ahead of the one already seen
+    // would let that member freeze every later ballot.
+    if (RoundTooFar(ballot.round, entry->promised.round, max_round_.load())) {
+      return {Status::Unavailable("ballot round is too far ahead"), false, {}};
+    }
     if (ballot < entry->promised) {
       out.Bool(false);
       out.U64(entry->promised.round);
@@ -698,6 +713,9 @@ Reply ClusterCatalog::Accept(std::string_view payload,
     std::lock_guard lock(mu_);
     if (!joined_) return {Joining(), false, {}};
     if (auto refused = RefuseVoteLocked(epoch, topology_seq)) return *refused;
+    if (RoundTooFar(ballot.round, entry->promised.round, max_round_.load())) {
+      return {Status::Unavailable("ballot round is too far ahead"), false, {}};
+    }
     if (record.value().is_topology()) {
       const Record& known = *topology_->known;
       const Record& next = record.value();

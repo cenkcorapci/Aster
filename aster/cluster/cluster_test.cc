@@ -1747,6 +1747,53 @@ TEST_F(ClusterTest, StrangersCannotFreezeTopologyBallots) {
   EXPECT_EQ(SeenBy(At(0)).size(), 4u);
 }
 
+TEST_F(ClusterTest, AMemberCannotFreezeBallots) {
+  StartAll(3);
+  Name(4);
+  StartNode(3);
+  ASSERT_TRUE(AllReady());
+  uint64_t promised = 0;
+  uint64_t seq = 0;
+  const auto read_vote = [&] {
+    Writer payload;
+    payload.U64(0);
+    payload.Bool(false);
+    const Reply records = At(1).AskForTest("n1", 2, payload.str());
+    Reader in(records.body);
+    (void)in.Bool();
+    (void)in.U64();
+    const uint32_t n = in.U32();
+    promised = 0;
+    seq = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+      auto known = DecodeRecord(&in);
+      const uint64_t round = in.U64();
+      (void)in.String();
+      (void)in.U64();
+      (void)in.String();
+      if (in.Bool()) (void)DecodeRecord(&in);
+      if (known.ok() && known.value().is_topology()) {
+        seq = known.value().seq;
+        promised = round;
+      }
+    }
+  };
+  read_vote();
+  ASSERT_GT(seq, 0u);
+  const uint64_t before = promised;
+  Writer prepare;
+  prepare.Bytes("$topology");
+  prepare.U64(std::numeric_limits<uint64_t>::max());
+  prepare.Bytes("n4");
+  prepare.U64(At(0).Cluster()->epoch);
+  prepare.U64(seq);
+  const Reply refused = At(3).AskForTest("n1", 3, prepare.str());
+  EXPECT_FALSE(refused.status.ok()) << refused.status.message();
+  read_vote();
+  EXPECT_EQ(promised, before);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
+}
+
 TEST_F(ClusterTest, TopologyAcceptCannotReplaceANewerValue) {
   StartAll(3);
   const uint64_t epoch = At(0).Cluster()->epoch;
