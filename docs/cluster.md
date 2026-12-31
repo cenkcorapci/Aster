@@ -223,6 +223,7 @@ To move a server to another data center, drain it and join it with a new node ID
 
 For a node that is already lost, add `?force=true` to skip draining. This still requires
 a voter majority. Data that only the lost node held cannot be recovered.
+A change of the voters waits while the cluster is still settling the previous one.
 
 ### Grow a single server
 

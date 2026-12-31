@@ -126,8 +126,7 @@ Status CheckTopologyChange(const Record& current, const Record& next) {
     // R2: the latest values of all records are with a majority of the voters
     // of this epoch only after the settle pass.
     if (!current.settled) {
-      return Status::Unavailable(
-          "the cluster is settling a change of its voters");
+      return Status::Unavailable(std::string(kSettlingVoters));
     }
     if (next.epoch() != current.epoch() + 1 || next.settled ||
         next.previous_voters != before) {

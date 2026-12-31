@@ -12,6 +12,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "aster/cluster/record.h"
@@ -59,6 +60,11 @@ enum class Vote : uint8_t {
   kAhead = 3,     // the proposer must learn the topology of this node
 };
 Vote JudgeVote(const Record& topology, const std::string& self, uint64_t epoch);
+
+// Returned while the previous change of the voters is not settled yet. That
+// wait ends by itself, so the same change may be tried again.
+inline constexpr std::string_view kSettlingVoters =
+    "the cluster is settling a change of its voters";
 
 // R1 and R2: whether `next` may follow `current` as the topology. The voters
 // change by one node at most, only when the topology is settled, and exactly

@@ -5,6 +5,10 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 
 ## [Unreleased]
 
+### Fixed
+- Removing a voter waits while the cluster is still settling the previous change
+  of its voters, instead of failing that request.
+
 ## [1.10.3] - 2026-12-31
 
 Nodes find each other from seeds, replicas can span racks and data centers, and a collection can change its virtual-node count while it is in use. The internode protocol changed: back up the cluster and upgrade every node together.

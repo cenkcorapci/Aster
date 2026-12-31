@@ -3103,7 +3103,8 @@ TEST_F(ClusterTest, TwoJoinersRaceTheSameId) {
     const auto seen = SeenBy(At(0));
     if (std::any_of(seen.begin(), seen.end(),
                     [](const NodeState& node) { return node.id == "n4"; })) {
-      ASSERT_TRUE(At(0).RemoveNode("n4", true).ok());
+      const Status removed = At(0).RemoveNode("n4", true);
+      ASSERT_TRUE(removed.ok()) << removed.message();
       ASSERT_TRUE(Eventually([&] { return SeenBy(At(0)).size() == 3; }));
     }
     std::filesystem::remove_all(root_ / "3");

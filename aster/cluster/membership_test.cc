@@ -238,8 +238,9 @@ TEST(Membership, RefusesTopologyChangesThatBreakTheRules) {
                            .voter = false});
   Record unsettled = ApplyVoterStep(two_members, {.add = true, .node = "b"});
   Record again = ApplyVoterStep(unsettled, {.add = true, .node = "c"});
-  EXPECT_EQ(CheckTopologyChange(unsettled, again).code(),
-            StatusCode::kUnavailable);
+  const Status settling = CheckTopologyChange(unsettled, again);
+  EXPECT_EQ(settling.code(), StatusCode::kUnavailable);
+  EXPECT_EQ(settling.message(), kSettlingVoters);
 
   Record bumped = first;
   bumped.stage += 1;

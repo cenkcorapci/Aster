@@ -1103,7 +1103,16 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     if (auto st = Learn(next); !st.ok()) return st;
-    if (!refused.ok()) return refused;
+    if (!refused.ok()) {
+      // The voters change only after the previous change is settled. That
+      // wait ends by itself, so the same change is tried again.
+      if (refused.code() == StatusCode::kUnavailable &&
+          refused.message() == kSettlingVoters && Clock::now() < deadline) {
+        why = refused;
+        continue;
+      }
+      return refused;
+    }
     if (!next.is_topology() && !learned_enough(learned)) {
       return Status::Unavailable("the change takes effect with a delay");
     }
