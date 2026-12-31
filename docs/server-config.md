@@ -62,8 +62,9 @@ process at once.
 - `serve-rpc` has no key. `--tls --tls-cert CERT --tls-key KEY` encrypts, but still takes
   unencrypted clients. With `--tls-ca CA` as well, clients need a certificate signed by
   that CA, and unencrypted ones are refused. `--tls-insecure` turns that check off again.
-- In a [cluster](cluster.md) the key in `ASTER_API_KEY` is required, also for `serve-rpc`,
-  because the nodes check it of each other. What they send each other is not encrypted.
+- In a [cluster](cluster.md) the key in `ASTER_CLUSTER_KEY` or `--cluster-key` is required,
+  also for `serve-rpc`. The nodes check that key of each other. It is not the API key.
+  What they send each other is not encrypted.
 
 ## Precedence rules
 
@@ -72,7 +73,8 @@ For each knob, precedence is:
 1) explicit CLI flags (e.g. `--host`, `--port`, `--data-dir`)
 2) `--config` TOML
 3) environment defaults (`ASTER_DATA_DIR`, etc.). `ASTER_NODE_ID`, `ASTER_CLUSTER_ADDRESS`,
-   `ASTER_CLUSTER_SEEDS`, `ASTER_DATACENTER` and `ASTER_RACK` take precedence over the file
+   `ASTER_CLUSTER_SEEDS`, `ASTER_CLUSTER_KEY`, `ASTER_DATACENTER` and `ASTER_RACK` take
+   precedence over the file
 4) built-in defaults: host `127.0.0.1`; port 8080 for `serve`, 9090 for `serve-rpc`;
    `wal_sync` is `every_ms`
 

@@ -462,6 +462,8 @@ Result<TomlConfig> ParseToml(std::string_view source_name,
         st = number(9, &cluster.voters);
       } else if (key == "host") {
         st = text(&cluster.host);
+      } else if (key == "key") {
+        st = text(&cluster.key);
       } else if (key == "replication_factor") {
         st = number(64, &cluster.replication_factor);
       } else if (key == "write_consistency") {

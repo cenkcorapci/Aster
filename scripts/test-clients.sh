@@ -23,13 +23,15 @@ servers=("$!")
 "$bin" serve --data-dir "$work/auth" --port "$((port + 1))" --api-key "$ASTER_AUTH_KEY" \
   >"$work/auth.log" 2>&1 &
 servers+=("$!")
-# Three nodes of a cluster, with the same key.
+# Three nodes of a cluster. The client key and the cluster key differ.
 export ASTER_CLUSTER_URL="http://127.0.0.1:$((port + 2))"
+export ASTER_CLUSTER_KEY=integration-cluster
 seed="127.0.0.1:$((port + 5))"
 for n in 1 2 3; do
   datacenter=west
   [[ $n != 3 ]] || datacenter=east
   "$bin" serve --data-dir "$work/n$n" --port "$((port + 1 + n))" --api-key "$ASTER_AUTH_KEY" \
+    --cluster-key "$ASTER_CLUSTER_KEY" \
     --node-id "n$n" --cluster-address "127.0.0.1:$((port + 4 + n))" --cluster-seeds "$seed" \
     --datacenter "$datacenter" --rack "rack$n" >"$work/n$n.log" 2>&1 &
   servers+=("$!")

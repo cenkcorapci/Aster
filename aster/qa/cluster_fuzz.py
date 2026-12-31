@@ -95,6 +95,7 @@ class Node:
         env = dict(
             os.environ,
             ASTER_API_KEY=KEY,
+            ASTER_CLUSTER_KEY=KEY,
             ASTER_NODE_ID=ids[self.i],
             ASTER_CLUSTER_ADDRESS=addresses[self.i],
             ASTER_CLUSTER_SEEDS=seeds,

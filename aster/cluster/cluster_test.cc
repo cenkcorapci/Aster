@@ -887,8 +887,8 @@ TEST_F(ClusterTest, StrangersAreRefused) {
         .status.message();
   };
   EXPECT_EQ(ask("n1", "secret"), "");
-  EXPECT_NE(ask("n1", "wrong").find("wrong API key"), std::string::npos);
-  EXPECT_NE(ask("n1", "").find("wrong API key"), std::string::npos);
+  EXPECT_NE(ask("n1", "wrong").find("wrong cluster key"), std::string::npos);
+  EXPECT_NE(ask("n1", "").find("wrong cluster key"), std::string::npos);
   EXPECT_NE(ask("n2", "secret").find("belongs to node n1"), std::string::npos);
   const auto greet = [&](const std::string& from) {
     Peer peer(Stranger(from, "n1", node, "secret"));

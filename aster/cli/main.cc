@@ -52,33 +52,34 @@ uint16_t ParsePortOrExit(const char* text) {
 }
 
 void PrintUsage(const char* argv0) {
-  std::fprintf(
-      stderr,
-      "Usage:\n"
-      "  %s demo [--data-dir PATH]\n"
-      "  %s serve --data-dir PATH [--host 127.0.0.1] [--port 8080] "
-      "[--api-key KEY] [--config PATH]\n"
-      "  %s serve-rpc --data-dir PATH [--host 127.0.0.1] "
-      "[--port 9090] [--config PATH] [--tls] [--tls-insecure] "
-      "[--tls-cert PATH] [--tls-key PATH] [--tls-ca PATH]\n"
-      "  %s [--data-dir PATH]          # same as demo\n"
-      "\n"
-      "Environment:\n"
-      "  ASTER_DATA_DIR   Default data directory\n"
-      "  ASTER_API_KEY    Optional API key for serve; required in a cluster\n"
-      "\n"
-      "Cluster (docs/cluster.md), for serve and serve-rpc:\n"
-      "  --node-id ID                      or ASTER_NODE_ID\n"
-      "  --cluster-address HOST:PORT       or ASTER_CLUSTER_ADDRESS\n"
-      "  --cluster-seeds HOST:PORT,...     or ASTER_CLUSTER_SEEDS\n"
-      "  --datacenter NAME                 or ASTER_DATACENTER\n"
-      "  --rack NAME                       or ASTER_RACK\n"
-      "\n"
-      "TOML config:\n"
-      "  --config PATH    Loads server, catalog and cluster knobs\n"
-      "\n"
-      "Aster %s\n",
-      argv0, argv0, argv0, argv0, kVersion);
+  std::fprintf(stderr,
+               "Usage:\n"
+               "  %s demo [--data-dir PATH]\n"
+               "  %s serve --data-dir PATH [--host 127.0.0.1] [--port 8080] "
+               "[--api-key KEY] [--config PATH]\n"
+               "  %s serve-rpc --data-dir PATH [--host 127.0.0.1] "
+               "[--port 9090] [--config PATH] [--tls] [--tls-insecure] "
+               "[--tls-cert PATH] [--tls-key PATH] [--tls-ca PATH]\n"
+               "  %s [--data-dir PATH]          # same as demo\n"
+               "\n"
+               "Environment:\n"
+               "  ASTER_DATA_DIR   Default data directory\n"
+               "  ASTER_API_KEY    Optional API key for serve\n"
+               "  ASTER_CLUSTER_KEY  Required in a cluster; not the API key\n"
+               "\n"
+               "Cluster (docs/cluster.md), for serve and serve-rpc:\n"
+               "  --node-id ID                      or ASTER_NODE_ID\n"
+               "  --cluster-address HOST:PORT       or ASTER_CLUSTER_ADDRESS\n"
+               "  --cluster-seeds HOST:PORT,...     or ASTER_CLUSTER_SEEDS\n"
+               "  --cluster-key KEY                 or ASTER_CLUSTER_KEY\n"
+               "  --datacenter NAME                 or ASTER_DATACENTER\n"
+               "  --rack NAME                       or ASTER_RACK\n"
+               "\n"
+               "TOML config:\n"
+               "  --config PATH    Loads server, catalog and cluster knobs\n"
+               "\n"
+               "Aster %s\n",
+               argv0, argv0, argv0, argv0, kVersion);
 }
 
 // Fills a small Db, searches and compacts it, and prints what happens.
@@ -199,6 +200,7 @@ struct ClusterFlags {
   std::string seeds;  // separated by commas
   std::string datacenter;
   std::string rack;
+  std::string key;
 
   ClusterFlags() {
     const auto env = [](const char* name, std::string* to) {
@@ -207,6 +209,7 @@ struct ClusterFlags {
     env("ASTER_NODE_ID", &node_id);
     env("ASTER_CLUSTER_ADDRESS", &address);
     env("ASTER_CLUSTER_SEEDS", &seeds);
+    env("ASTER_CLUSTER_KEY", &key);
     env("ASTER_DATACENTER", &datacenter);
     env("ASTER_RACK", &rack);
   }
@@ -216,6 +219,7 @@ struct ClusterFlags {
          {std::pair{"--node-id", &node_id},
           std::pair{"--cluster-address", &address},
           std::pair{"--cluster-seeds", &seeds},
+          std::pair{"--cluster-key", &key},
           std::pair{"--datacenter", &datacenter}, std::pair{"--rack", &rack}}) {
       if (std::strcmp(argv[*i], flag) != 0) continue;
       if (*i + 1 >= argc) {
@@ -232,6 +236,7 @@ struct ClusterFlags {
     if (!address.empty()) config->address = address;
     if (!datacenter.empty()) config->datacenter = datacenter;
     if (!rack.empty()) config->rack = rack;
+    if (!key.empty()) config->key = key;
     if (seeds.empty()) return;
     config->seeds.emplace();
     for (size_t begin = 0; begin <= seeds.size();) {
@@ -246,8 +251,7 @@ struct ClusterFlags {
 
 // The collections of this server, or those of the cluster it is a node of.
 aster::Result<std::unique_ptr<aster::CollectionStore>> OpenStore(
-    const std::string& data_dir, const aster::cli::TomlConfig& config,
-    const std::string& api_key) {
+    const std::string& data_dir, const aster::cli::TomlConfig& config) {
   aster::Catalog::Options local;
   local.data_dir = data_dir;
   const auto take = [](const auto& from, auto* to) {
@@ -280,7 +284,13 @@ aster::Result<std::unique_ptr<aster::CollectionStore>> OpenStore(
         std::make_unique<aster::PartitionedStore>(std::move(catalog).value()));
   }
   aster::cluster::ClusterOptions options;
-  options.key = api_key;
+  // The API key opens the client port. The nodes greet with the cluster key.
+  if (!cluster.key || cluster.key->empty()) {
+    return aster::Status::InvalidArgument(
+        "cluster: a cluster key is required (cluster.key, --cluster-key or "
+        "ASTER_CLUSTER_KEY)");
+  }
+  options.key = *cluster.key;
   take(cluster.node_id, &options.node_id);
   take(cluster.address, &options.address);
   take(cluster.seeds, &options.seeds);
@@ -383,7 +393,7 @@ int RunServe(int argc, char** argv) {
 
   cluster.ApplyTo(&toml_cfg.cluster);
   BlockStopSignals();
-  auto catalog = OpenStore(data_dir, toml_cfg, api_key);
+  auto catalog = OpenStore(data_dir, toml_cfg);
   if (!catalog.ok()) {
     std::fprintf(stderr, "error: %s\n", catalog.status().message().c_str());
     return 1;
@@ -419,7 +429,6 @@ int RunServe(int argc, char** argv) {
 
 int RunServeRpc(int argc, char** argv) {
   ClusterFlags cluster;
-  const char* env_key = std::getenv("ASTER_API_KEY");
   const char* env_dir = std::getenv("ASTER_DATA_DIR");
   std::string data_dir = env_dir ? env_dir : "";
   std::string host = "127.0.0.1";
@@ -510,7 +519,7 @@ int RunServeRpc(int argc, char** argv) {
 
   cluster.ApplyTo(&toml_cfg.cluster);
   BlockStopSignals();
-  auto catalog = OpenStore(data_dir, toml_cfg, env_key ? env_key : "");
+  auto catalog = OpenStore(data_dir, toml_cfg);
   if (!catalog.ok()) {
     std::fprintf(stderr, "error: %s\n", catalog.status().message().c_str());
     return 1;

@@ -8,6 +8,7 @@ x-node: &node
 x-environment: &environment
   ASTER_MODE: serve
   ASTER_API_KEY: ${ASTER_API_KEY:-change-me}
+  ASTER_CLUSTER_KEY: ${ASTER_CLUSTER_KEY:-change-me-cluster}
   ASTER_CLUSTER_SEEDS: n1:7946,n2:7946,n3:7946
 
 services:

@@ -118,6 +118,7 @@ datacenter = "east"
 rack = "r2"
 voters = 3
 host = "0.0.0.0"
+key = "cluster-secret"
 replication_factor = 2
 write_consistency = "all"
 read_consistency = "one"
@@ -133,6 +134,7 @@ repair_interval_seconds = 60
   EXPECT_EQ(cluster.datacenter, "east");
   EXPECT_EQ(cluster.rack, "r2");
   EXPECT_EQ(cluster.voters, 3u);
+  EXPECT_EQ(cluster.key, "cluster-secret");
   EXPECT_EQ(cluster.replication_factor, 2u);
   EXPECT_EQ(cluster.write_consistency, Consistency::kAll);
   EXPECT_EQ(cluster.read_consistency, Consistency::kOne);
@@ -143,7 +145,7 @@ repair_interval_seconds = 60
         "voters = 0", "nodes = [\"a=b:1\"]", "leaving = []", "address = \"\"",
         "rack = 1", "write_consistency = \"two\"", "replication_factor = 0",
         "replication_factor = 65", "request_timeout_ms = 60001", "x = 1",
-        "node_id = \"\"", "node_id = \"a\"\nnode_id = \"b\""}) {
+        "node_id = \"\"", "node_id = \"a\"\nnode_id = \"b\"", "key = \"\""}) {
     EXPECT_FALSE(LoadTomlConfigText("c", std::string("[cluster]\n") + bad).ok())
         << bad;
   }

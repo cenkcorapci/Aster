@@ -45,7 +45,7 @@ struct ClusterOptions {
   // How many nodes take part in agreement on records, if there are as many.
   uint32_t voters = 5;
   std::string host = "0.0.0.0";  // to listen on
-  std::string key;               // the same on all nodes; required
+  std::string key;               // cluster key, the same on all nodes; required
   // For collections that do not say.
   uint32_t replication_factor = 3;  // or the number of nodes, while fewer
   Consistency write_consistency = Consistency::kQuorum;

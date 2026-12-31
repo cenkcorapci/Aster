@@ -31,6 +31,8 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   speak only of that node.
 - A node that is not a member cannot prepare or accept a topology ballot. A joining
   node asks a member to add it.
+- The nodes greet with `ASTER_CLUSTER_KEY`, `--cluster-key` or `cluster.key`. That key
+  is separate from the API key clients send.
 - Gossip from a node that is not a member cannot pose as a duplicate of this node.
 - A topology accept cannot replace a newer value that a voter has not learned yet.
 - A pushed collection record has to be the next legal change of that collection.

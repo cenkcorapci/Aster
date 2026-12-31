@@ -44,7 +44,8 @@ if [ "$#" -eq 0 ]; then
       --data-dir "$ASTER_DATA_DIR" \
       --host "${ASTER_HOST:-0.0.0.0}" \
       --port "${ASTER_PORT:-8080}"
-    # It reads ASTER_API_KEY itself; as an argument, ps would show the key.
+    # It reads ASTER_API_KEY and ASTER_CLUSTER_KEY itself; as arguments, ps
+    # would show the keys.
   else
     set -- --data-dir "$ASTER_DATA_DIR"
   fi

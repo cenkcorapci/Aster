@@ -124,7 +124,7 @@ Result<std::unique_ptr<ClusterCatalog>> ClusterCatalog::Open(
     return bad("failure_timeout_ms must not be less than gossip_interval_ms");
   }
   if (options.key.empty()) {
-    return bad("an API key is required, the same on all nodes");
+    return bad("a cluster key is required, the same on all nodes");
   }
   if (options.replication_factor < 1 || options.replication_factor > 64) {
     return bad("replication_factor must be between 1 and 64");

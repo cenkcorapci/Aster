@@ -344,7 +344,7 @@ void InternodeServer::Serve(int fd) {
   }
   std::string error;
   if (magic != kMagic || !SameKey(key, options_.key)) {
-    error = "wrong API key";
+    error = "wrong cluster key";
   } else if (protocol != kProtocol) {
     error = "incompatible release";
   } else if (kind != kSession && kind != kConfirm) {

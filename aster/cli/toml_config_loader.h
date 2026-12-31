@@ -43,6 +43,7 @@ struct TomlClusterConfig {
   std::optional<std::string> rack;
   std::optional<uint32_t> voters;
   std::optional<std::string> host;
+  std::optional<std::string> key;  // shared by the nodes; not the API key
   std::optional<uint32_t> replication_factor;
   std::optional<Consistency> write_consistency;
   std::optional<Consistency> read_consistency;

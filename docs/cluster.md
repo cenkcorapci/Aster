@@ -4,9 +4,10 @@ Several servers that keep copies of the same collections. When one of them fails
 go on with everything that was acknowledged. Available since 1.8.0, with `aster serve` and
 `aster serve-rpc`.
 
-Give each server a unique ID, its own advertised address and the same API key. Seed
-addresses let nodes discover the cluster. Clients can connect to any ready node. By default
-a collection has up to three copies, and a write waits for a majority.
+Give each server a unique ID, its own advertised address, the same cluster key
+and, if clients must authenticate, the same API key. Seed addresses let nodes
+discover the cluster. Clients can connect to any ready node. By default a
+collection has up to three copies, and a write waits for a majority.
 
 ## Start three nodes
 
@@ -15,6 +16,7 @@ cluster after the other configured seeds report that they know of no existing cl
 
 ```bash
 export ASTER_API_KEY=secret
+export ASTER_CLUSTER_KEY=cluster-secret
 export ASTER_CLUSTER_SEEDS=10.0.0.1:7946,10.0.0.2:7946,10.0.0.3:7946
 
 # Run each command on the corresponding host.
@@ -40,6 +42,7 @@ A TOML example for the first node:
 node_id = "n1"
 address = "10.0.0.1:7946"
 seeds = ["10.0.0.1:7946", "10.0.0.2:7946", "10.0.0.3:7946"]
+key = "cluster-secret"
 datacenter = "dc1"
 rack = "rack1"
 replication_factor = 3
@@ -56,6 +59,7 @@ read_consistency = "quorum"
 | `rack` | `rack1` | Rack within the data center. Also `--rack` or `ASTER_RACK` |
 | `voters` | 5 | Target number of nodes that vote on schema and membership changes, from 1 to 9 |
 | `host` | `0.0.0.0` | Bind address for cluster traffic, at the port in `address` |
+| `key` | | Cluster key, the same on every node. Also `--cluster-key` or `ASTER_CLUSTER_KEY`. Required. Not the API key |
 | `replication_factor` | 3, or the number of nodes if fewer | Copies of a collection that does not specify a factor |
 | `write_consistency` | `quorum` | Default number of copies a write waits for |
 | `read_consistency` | `quorum` | Default number of copies a read or a search asks |
@@ -249,8 +253,9 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   name as the id. Give each pod a service of its own with `publishNotReadyAddresses: true`, and
   use those as seed and advertised addresses. A headless service is not enough: the pods get new
   addresses when they restart, and the cluster's DNS can give out the old ones for half a minute.
-- **Security.** The nodes check the API key of each other, a greeting must name a valid
+- **Security.** The nodes check the cluster key of each other, a greeting must name a valid
   node id, and gossip, votes and pushed records follow that id and the topology rules.
+  The cluster key is separate from the API key that clients send.
   Each node keeps a key in `NODEKEY` in its data directory. A greeting is signed with
   that key, and carries a time. A greeting more than an hour off is refused, the same
   clock skew the cluster already allows. Once the cluster is known, a greeting that
