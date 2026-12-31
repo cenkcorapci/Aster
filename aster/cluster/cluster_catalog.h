@@ -464,10 +464,11 @@ class ClusterCatalog : public CollectionStore {
   Reply Here(uint8_t op, std::string_view payload) const {
     return Handle(op, payload, self_);
   }
-  Reply HandleCopy(uint8_t op, Reader in) const;
+  Reply HandleCopy(uint8_t op, Reader in, const std::string& from) const;
   // Lets a request with this record use the copy here. False: `reply` says
-  // why not.
-  bool Admit(const KnownRecord& record, Hold* hold, Reply* reply) const;
+  // why not. `from` is the node that sent the record.
+  bool Admit(const KnownRecord& record, const std::string& from, Hold* hold,
+             Reply* reply) const;
   // The record that a request begins with; null if it is malformed.
   RecordPtr TakeRecord(Reader* in) const;
   // `limited`: the limits of the collection hold, as for writes of clients.

@@ -1511,6 +1511,52 @@ TEST_F(ClusterTest, StrangersCannotPushRecords) {
   EXPECT_TRUE(At(0).Describe("c").ok());
 }
 
+TEST_F(ClusterTest, CopyRequestsCannotInstallUncheckedRecords) {
+  StartAll(3);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
+  const NodeAddress node = ParseAddress(addresses_[0]).value();
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  Peer member({"n2", "n1", node.host, node.port, "secret"});
+
+  Record topology = FirstTopology({"n1", "dc1", "rack1"}, 1);
+  topology.seq = 99;
+  topology.stage = 1;
+  topology.settled = true;
+  topology.topology = {{"n1", "dc1", "rack1", MemberState::kNormal, true}};
+  Writer steal;
+  Encode(topology, &steal);
+  EXPECT_EQ(member.Call(6, steal.str(), deadline, true).status.code(),
+            StatusCode::kInvalidArgument);
+  EXPECT_EQ(SeenBy(At(0)).size(), 3u);
+
+  Record jumped;
+  jumped.name = "c";
+  jumped.seq = 40;
+  jumped.incarnation = 1;
+  jumped.stage = 2;
+  jumped.dropped = true;
+  Writer drop;
+  Encode(jumped, &drop);
+  EXPECT_EQ(member.Call(6, drop.str(), deadline, true).status.code(),
+            StatusCode::kInvalidArgument);
+  EXPECT_TRUE(At(0).Describe("c").ok());
+
+  Record honest;
+  honest.name = "c";
+  honest.seq = 1;
+  honest.incarnation = 1;
+  honest.stage = 1;
+  honest.info = Plain("c", 3);
+  honest.replicas = {"n1", "n2", "n3"};
+  for (const std::string& id : honest.replicas) {
+    honest.replica_datacenters.emplace(id, "dc1");
+  }
+  Writer state;
+  Encode(honest, &state);
+  EXPECT_TRUE(member.Call(6, state.str(), deadline, true).status.ok());
+  EXPECT_TRUE(At(0).Describe("c").ok());
+}
+
 TEST_F(ClusterTest, StrangersCannotRewriteAnAddressBeforeJoin) {
   Name(2);
   StartNode(1);

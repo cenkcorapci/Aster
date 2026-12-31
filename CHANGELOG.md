@@ -31,6 +31,7 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 - Gossip from a node that is not a member cannot pose as a duplicate of this node.
 - A topology accept cannot replace a newer value that a voter has not learned yet.
 - A pushed collection record has to be the next legal change of that collection.
+- A request about a copy cannot install a topology or a collection record that skips a change.
 
 ### Docs
 - Cluster docs describe seed discovery, racks, data centers and online virtual-node changes.

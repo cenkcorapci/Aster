@@ -502,7 +502,7 @@ Status ClusterCatalog::Sync(const EntryPtr& entry, const RecordPtr& record,
   const auto with_copy = [&](const std::function<Status(Db&)>& use) -> Status {
     Hold hold;
     Reply refused;
-    if (!Admit(*record, &hold, &refused)) {
+    if (!Admit(*record, self_, &hold, &refused)) {
       return Status::Unavailable("the collection moved");
     }
     const auto db = local_->Open(record->name);

@@ -256,6 +256,7 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   node that is not a member cannot pose as a duplicate of this node. A voter
   does not accept a topology older than the one it has already accepted. A
   pushed collection record has to be the next legal change of that collection.
+  A request about a copy cannot install a topology or skip a collection change.
   The traffic is not encrypted. Keep their port inside a private network, or use
   WireGuard or the like.
 - **Limits of a collection** are checked by each copy. `max_qps` therefore counts the searches

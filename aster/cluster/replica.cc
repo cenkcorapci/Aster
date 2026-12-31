@@ -131,7 +131,7 @@ Reply ClusterCatalog::Handle(uint8_t op, std::string_view payload,
       return Answered(out);
     }
     default:
-      return HandleCopy(op, Reader(payload));
+      return HandleCopy(op, Reader(payload), from);
   }
 }
 
@@ -147,8 +147,8 @@ RecordPtr ClusterCatalog::TakeRecord(Reader* in) const {
                      : nullptr;
 }
 
-bool ClusterCatalog::Admit(const KnownRecord& record, Hold* hold,
-                           Reply* reply) const {
+bool ClusterCatalog::Admit(const KnownRecord& record, const std::string& from,
+                           Hold* hold, Reply* reply) const {
   {
     std::lock_guard lock(mu_);
     if (!joined_) {
@@ -156,6 +156,17 @@ bool ClusterCatalog::Admit(const KnownRecord& record, Hold* hold,
           Status::Unavailable("node " + self_ + " is joining the cluster"));
       return false;
     }
+  }
+  // A copy request is about one collection. The record has to be one this
+  // node may learn from that sender; a jump is left to the records it asks
+  // the voters for.
+  if (record.is_topology()) {
+    *reply = Malformed();
+    return false;
+  }
+  if (auto st = AllowPushedLearn(record, from); !st.ok()) {
+    *reply = Refuse(st);
+    return false;
   }
   // Does nothing unless the record is news. Before entering the gate, which it
   // may have to close.
@@ -258,12 +269,13 @@ Reply ClusterCatalog::ApplyRows(Hold& hold, Db& db, Reader& in,
 //   kExport [bit per bucket]-> [complete] and the same
 //   kFetch, kExportFetch [ids] -> [u32 ids looked at][rows]
 //   kDirty [node]           -> nothing
-Reply ClusterCatalog::HandleCopy(uint8_t op, Reader in) const {
+Reply ClusterCatalog::HandleCopy(uint8_t op, Reader in,
+                                 const std::string& from) const {
   const RecordPtr record = TakeRecord(&in);
   if (record == nullptr) return Malformed();
   Hold hold;
   Reply reply;
-  if (!Admit(*record, &hold, &reply)) return reply;
+  if (!Admit(*record, from, &hold, &reply)) return reply;
   const std::string& name = hold.record->name;
   if (op == kWrite || op == kCopy || op == kGet || op == kSearch ||
       op == kExport || op == kExportFetch) {
