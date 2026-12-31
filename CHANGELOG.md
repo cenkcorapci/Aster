@@ -38,6 +38,8 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   answer starts that refresh instead of installing the record it carried.
 - A voter learns a pushed collection record only after it has accepted that
   record. The other nodes learn it from a voter.
+- Once a node knows the cluster, a seed answer counts only as the member at
+  that seed's address.
 
 ### Docs
 - Cluster docs describe seed discovery, racks, data centers and online virtual-node changes.

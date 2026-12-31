@@ -263,7 +263,8 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   node knows the cluster, it learns records from a voter. A stale answer
   starts that refresh instead of installing the record it carried. A voter
   learns a pushed collection record only after it has accepted that record;
-  the other nodes learn it from a voter.
+  the other nodes learn it from a voter. Once a node knows the cluster, a
+  seed answer counts only as the member at that seed's address.
   The traffic is not encrypted. Keep their port inside a private network, or use
   WireGuard or the like.
 - **Limits of a collection** are checked by each copy. `max_qps` therefore counts the searches

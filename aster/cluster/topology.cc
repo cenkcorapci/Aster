@@ -307,6 +307,16 @@ bool ClusterCatalog::GossipAnswered(const Reply& reply, Peer* seed,
   // The answer comes from the node that was asked, or from whoever is at a
   // seed. It must not claim another id.
   if (!asked.empty() && message.from != asked) return false;
+  // A seed is greeted without an id. Once this node knows the cluster, that
+  // answer counts only as the member that says it is at the seed's address.
+  if (seed != nullptr && Topology()->seq > 0) {
+    const auto spoken = message.states.find(message.from);
+    if (FindMember(*Topology(), message.from) == nullptr ||
+        spoken == message.states.end() ||
+        spoken->second.app.address != seed->address()) {
+      return false;
+    }
+  }
   if (message.has_topology) cluster_exists_.store(true);
   MergeGossip(message, /*from_seed=*/seed != nullptr);
   Writer payload;
