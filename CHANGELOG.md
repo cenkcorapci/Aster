@@ -5,6 +5,10 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 
 ## [Unreleased]
 
+## [1.10.3] - 2026-12-31
+
+Nodes find each other from seeds, replicas can span racks and data centers, and a collection can change its virtual-node count while it is in use. The internode protocol changed: back up the cluster and upgrade every node together.
+
 ### Cluster
 - Nodes discover each other through gossip. Configure each node's advertised address and seed
   addresses, and use the cluster API to drain and remove nodes. A small set of voters agrees on
@@ -83,6 +87,7 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 - `NODEKEY` and `SEEN` are created with mode 0600, and an existing file that others can read is
   restricted before the node uses it. Creating a key or a greeting nonce fails if the system
   cannot give random bytes.
+- Empty column JSON is refused instead of being read past the start of the text.
 
 ### Performance
 - IVF training skips redundant centroid comparisons for vectors with at least 128 dimensions

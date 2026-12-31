@@ -8,7 +8,7 @@ Java 17 or newer.
 <dependency>
   <groupId>dev.asterdb</groupId>
   <artifactId>aster-client</artifactId>
-  <version>1.10.2</version>
+  <version>1.10.3</version>
 </dependency>
 ```
 

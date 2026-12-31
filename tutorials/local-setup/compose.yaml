@@ -1,6 +1,6 @@
 services:
   aster:
-    image: ghcr.io/cenkcorapci/aster:1.10.2
+    image: ghcr.io/cenkcorapci/aster:1.10.3
     command: serve --host 0.0.0.0 --port 8080
     environment:
       ASTER_DATA_DIR: /data
