@@ -1751,6 +1751,97 @@ TEST_F(ClusterTest, TopologyAcceptCannotReplaceANewerValue) {
   ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
 }
 
+TEST_F(ClusterTest, CollectionAcceptMustBeTheNextLegalChange) {
+  StartAll(3);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
+  const NodeAddress node = ParseAddress(addresses_[0]).value();
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  const uint64_t epoch = At(0).Cluster()->epoch;
+  Peer peer({"n2", "n1", node.host, node.port, "secret"});
+  Writer ask;
+  ask.U64(0);
+  ask.Bool(true);
+  const Reply records = peer.Call(2, ask.str(), deadline, true);
+  ASSERT_TRUE(records.status.ok()) << records.status.message();
+  Record topology;
+  Record collection;
+  {
+    Reader in(records.body);
+    (void)in.Bool();
+    (void)in.U64();
+    const uint32_t n = in.U32();
+    for (uint32_t i = 0; i < n; ++i) {
+      auto known = DecodeRecord(&in);
+      for (int vote = 0; vote < 2; ++vote) {
+        (void)in.U64();
+        (void)in.String();
+      }
+      if (in.Bool()) (void)DecodeRecord(&in);
+      if (!known.ok()) continue;
+      if (known.value().is_topology()) topology = known.value();
+      if (known.value().name == "c") collection = known.value();
+    }
+  }
+  ASSERT_GT(topology.seq, 0u);
+  ASSERT_GT(collection.seq, 0u);
+
+  auto accept = [&](const Record& record, uint64_t round) {
+    Writer out;
+    out.U64(round);
+    out.Bytes("n2");
+    out.U64(epoch);
+    out.U64(topology.seq);
+    Encode(record, &out);
+    return peer.Call(4, out.str(), deadline, true);
+  };
+
+  Record forged = collection;
+  forged.seq = collection.seq + 1;
+  forged.dropped = true;
+  forged.replicas.clear();
+  forged.target.clear();
+  forged.replica_datacenters.clear();
+  EXPECT_EQ(accept(forged, 1 << 20).status.code(),
+            StatusCode::kInvalidArgument);
+
+  Record jumped = collection;
+  jumped.seq = collection.seq + 5;
+  jumped.stage = collection.stage + 1;
+  jumped.dropped = true;
+  jumped.replicas.clear();
+  jumped.target.clear();
+  jumped.replica_datacenters.clear();
+  EXPECT_EQ(accept(jumped, (1 << 20) + 1).status.code(),
+            StatusCode::kInvalidArgument);
+
+  Record older = collection;
+  older.seq = collection.seq - 1;
+  EXPECT_EQ(accept(older, (1 << 20) + 2).status.code(),
+            StatusCode::kInvalidArgument);
+
+  Record rewritten = collection;
+  rewritten.info.ttl_seconds = collection.info.ttl_seconds + 1;
+  EXPECT_EQ(accept(rewritten, (1 << 20) + 3).status.code(),
+            StatusCode::kInvalidArgument);
+
+  const Reply again = accept(collection, (1 << 20) + 4);
+  ASSERT_TRUE(again.status.ok()) << again.status.message();
+  EXPECT_TRUE(Reader(again.body).Bool());
+
+  Record drop = collection;
+  drop.seq = collection.seq + 1;
+  drop.stage = collection.stage + 1;
+  drop.dropped = true;
+  drop.replicas.clear();
+  drop.target.clear();
+  drop.replica_datacenters.clear();
+  const Reply accepted = accept(drop, (1 << 20) + 5);
+  ASSERT_TRUE(accepted.status.ok()) << accepted.status.message();
+  EXPECT_TRUE(Reader(accepted.body).Bool());
+  EXPECT_TRUE(At(0).Describe("c").ok());
+  ASSERT_TRUE(At(0).CreateCollection(Plain("d")).ok());
+}
+
 TEST_F(ClusterTest, VotesBindTheSenderAndRefuseIllegalTopology) {
   StartAll(3);
   ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());

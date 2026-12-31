@@ -725,6 +725,27 @@ Reply ClusterCatalog::Accept(std::string_view payload,
                   {}};
         }
       }
+    } else {
+      // The accepted value can be newer than what this node has learned.
+      // A later ballot may repeat that value, or take the next legal change
+      // of it. Anything else would let a member plant a record that no
+      // honest change would make.
+      const Record& next = record.value();
+      const Record& known = *entry->known;
+      const Record& base =
+          entry->value != nullptr && entry->value->seq > known.seq
+              ? static_cast<const Record&>(*entry->value)
+              : known;
+      if (next.seq < base.seq || next.seq > base.seq + 1) {
+        return {Status::InvalidArgument("malformed request"), false, {}};
+      }
+      if (next.seq == base.seq) {
+        if (base.seq == 0 || Encoded(next) != Encoded(base)) {
+          return {Status::InvalidArgument("malformed request"), false, {}};
+        }
+      } else if (auto st = CheckCollectionChange(base, next); !st.ok()) {
+        return {st, false, {}};
+      }
     }
     if (ballot < entry->promised) {
       out.Bool(false);
