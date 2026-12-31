@@ -338,6 +338,26 @@ fn api_key() -> Result<()> {
 }
 
 #[test]
+fn metrics_and_failover() -> Result<()> {
+    let Ok(url) = std::env::var("ASTER_URL") else {
+        eprintln!("ASTER_URL not set; skipped");
+        return Ok(());
+    };
+    let text = Client::new(&url)?.metrics().send()?;
+    assert!(text.contains("aster_build_info"), "{text}");
+    let client = Client::builder("http://127.0.0.1:1")
+        .urls([url.as_str()])
+        .timeout(Duration::from_secs(1))
+        .build()?;
+    client.health().send()?;
+    if let (Ok(auth), Ok(_)) = (std::env::var("ASTER_AUTH_URL"), std::env::var("ASTER_AUTH_KEY")) {
+        let refused = Client::builder(auth).urls([url]).build()?.usage().send();
+        assert_eq!(status(refused), 401);
+    }
+    Ok(())
+}
+
+#[test]
 fn cluster() -> Result<()> {
     let (Ok(url), Ok(key)) = (std::env::var("ASTER_CLUSTER_URL"), std::env::var("ASTER_AUTH_KEY"))
     else {

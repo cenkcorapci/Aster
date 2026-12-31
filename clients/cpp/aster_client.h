@@ -1168,20 +1168,45 @@ class Transport {
   // The parsed body; throws Error for any other outcome than 2xx.
   Json Call(const char* method, const std::string& path,
             const std::string& body = {}) {
-    const std::string request =
-        method + (' ' + prefix_) + path + head_ +
-        "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
-    const Answer answer = Exchange(request);
+    return Decode(Ask(method, path, body));
+  }
+
+  // The body of a successful answer, which need not be JSON.
+  std::string Text(const char* method, const std::string& path) {
+    return Raw(Ask(method, path, {}));
+  }
+
+ private:
+  friend class Fleet;
+
+  static Json Decode(const Answer& answer) {
     std::optional<Json> json = JsonParser::Parse(answer.body);
     if (answer.status >= 200 && answer.status < 300) {
       if (!json) throw Error(0, "unexpected answer");
       return *std::move(json);
     }
-    const std::string message = json ? json->String("error") : std::string();
-    throw Error(answer.status, message.empty() ? answer.body : message);
+    throw Rejected(answer, json);
   }
 
- private:
+  static std::string Raw(const Answer& answer) {
+    if (answer.status >= 200 && answer.status < 300) return answer.body;
+    throw Rejected(answer, JsonParser::Parse(answer.body));
+  }
+
+  static Error Rejected(const Answer& answer, const std::optional<Json>& json) {
+    const std::string message = json ? json->String("error") : std::string();
+    return Error(answer.status, message.empty() ? answer.body : message);
+  }
+
+  // Throws Error with status 0 if the server cannot be reached.
+  Answer Ask(const char* method, const std::string& path,
+             const std::string& body) {
+    const std::string request =
+        method + (' ' + prefix_) + path + head_ +
+        "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    return Exchange(request);
+  }
+
   // Uses an idle connection if there is one. Ends, since every failed one
   // leaves the pool.
   Answer Exchange(const std::string& request) {
@@ -1215,6 +1240,42 @@ class Transport {
   std::string head_;
   std::mutex mu_;
   std::vector<std::unique_ptr<Connection>> idle_;
+};
+
+// Several addresses. The first is used, and the rest are tried in order if a
+// connection fails. An HTTP error is not retried.
+class Fleet {
+ public:
+  explicit Fleet(std::vector<std::shared_ptr<Transport>> ends)
+      : ends_(std::move(ends)) {
+    if (ends_.empty()) throw Error(0, "the client needs a URL");
+  }
+
+  Json Call(const char* method, const std::string& path,
+            const std::string& body = {}) const {
+    return Transport::Decode(Reach(method, path, body));
+  }
+
+  std::string Text(const char* method, const std::string& path) const {
+    return Transport::Raw(Reach(method, path, {}));
+  }
+
+ private:
+  // An HTTP answer stays with the address that gave it. Only a failed
+  // connection tries the next one.
+  Answer Reach(const char* method, const std::string& path,
+               const std::string& body) const {
+    for (size_t i = 0; i < ends_.size(); ++i) {
+      try {
+        return ends_[i]->Ask(method, path, body);
+      } catch (const Error& error) {
+        if (error.status() != 0 || i + 1 == ends_.size()) throw;
+      }
+    }
+    throw Error(0, "the client needs a URL");
+  }
+
+  std::vector<std::shared_ptr<Transport>> ends_;
 };
 
 // The part that a collection and a named vector have in common.
@@ -1509,8 +1570,7 @@ class Collection {
   friend class CollectionBuilder;
   friend class Configuration;
   friend class client::Query;
-  Collection(std::shared_ptr<detail::Transport> transport,
-             const std::string& name)
+  Collection(std::shared_ptr<detail::Fleet> transport, const std::string& name)
       : transport_(std::move(transport)),
         path_("/v1/collections/" + detail::EscapePath(name)) {}
 
@@ -1556,7 +1616,7 @@ class Collection {
     return hits;
   }
 
-  std::shared_ptr<detail::Transport> transport_;
+  std::shared_ptr<detail::Fleet> transport_;
   std::string path_;
   std::string query_;  // of requests about documents
 };
@@ -2212,6 +2272,11 @@ class Client {
     return transport_->Call("POST", "/v1/admin/drain")
         .Integer("collections_flushed");
   }
+  // Raw Prometheus text from /metrics.
+  std::string Metrics() const { return transport_->Text("GET", "/metrics"); }
+  std::future<std::string> MetricsAsync() const {
+    return detail::Async([self = *this] { return self.Metrics(); });
+  }
   // Performs no I/O.
   Collection OpenCollection(const std::string& name) const {
     return {transport_, name};
@@ -2224,17 +2289,38 @@ class Client {
            (name.empty() ? "" : "?client=" + detail::EscapePath(name));
   }
   Client(ClientOptions options, std::string prefix)
-      : transport_(std::make_shared<detail::Transport>(std::move(options),
-                                                       std::move(prefix))) {}
+      : transport_(std::make_shared<detail::Fleet>(
+            std::vector<std::shared_ptr<detail::Transport>>{
+                std::make_shared<detail::Transport>(std::move(options),
+                                                    std::move(prefix))})) {}
+  Client(std::vector<std::pair<ClientOptions, std::string>> ends)
+      : transport_(Make(std::move(ends))) {}
 
-  std::shared_ptr<detail::Transport> transport_;
+  static std::shared_ptr<detail::Fleet> Make(
+      std::vector<std::pair<ClientOptions, std::string>> ends) {
+    std::vector<std::shared_ptr<detail::Transport>> transports;
+    for (auto& [options, prefix] : ends) {
+      transports.push_back(std::make_shared<detail::Transport>(
+          std::move(options), std::move(prefix)));
+    }
+    return std::make_shared<detail::Fleet>(std::move(transports));
+  }
+
+  std::shared_ptr<detail::Fleet> transport_;
 };
 
 class ClientBuilder {
  public:
   // Such as "http://127.0.0.1:8080", which is the default.
   ClientBuilder& Url(std::string url) {
-    url_ = std::move(url);
+    urls_ = {std::move(url)};
+    return *this;
+  }
+  // Several addresses of a cluster. The first is used, and the rest are tried
+  // in order if a connection fails.
+  ClientBuilder& Urls(std::vector<std::string> urls) {
+    if (urls.empty()) throw Error(0, "the client needs a URL");
+    urls_ = std::move(urls);
     return *this;
   }
   ClientBuilder& ApiKey(std::string key) {
@@ -2251,10 +2337,17 @@ class ClientBuilder {
     options_.timeout_ms = timeout;
     return *this;
   }
-  // Throws if the URL cannot be used. Performs no I/O.
+  // Throws if a URL cannot be used. Performs no I/O.
   Client Build() const {
+    std::vector<std::pair<ClientOptions, std::string>> ends;
+    for (const std::string& url : urls_) ends.push_back(Parse(url));
+    return Client(std::move(ends));
+  }
+
+ private:
+  std::pair<ClientOptions, std::string> Parse(const std::string& url) const {
     ClientOptions options = options_;
-    std::string_view rest = url_;
+    std::string_view rest = url;
     options.tls = rest.starts_with("https://");
     if (!options.tls && !rest.starts_with("http://")) {
       throw Error(0, "the URL must start with http:// or https://");
@@ -2278,15 +2371,14 @@ class ClientBuilder {
     }
     if (host.starts_with('[') && host.ends_with(']'))
       host = host.substr(1, host.size() - 2);
-    if (host.empty() || url_.find_first_of("@ ") != std::string::npos) {
+    if (host.empty() || url.find_first_of("@ ") != std::string::npos) {
       throw Error(0, "the URL has no valid host");
     }
-    options.host = host;
-    return Client(std::move(options), std::move(prefix));
+    options.host = std::string(host);
+    return {std::move(options), std::move(prefix)};
   }
 
- private:
-  std::string url_ = "http://127.0.0.1:8080";
+  std::vector<std::string> urls_{"http://127.0.0.1:8080"};
   ClientOptions options_;
 };
 

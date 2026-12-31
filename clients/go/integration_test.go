@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	aster "github.com/cenkcorapci/Aster/clients/go"
@@ -380,6 +381,26 @@ func TestAPIKey(t *testing.T) {
 	col, err := aster.New(url, aster.WithAPIKey(os.Getenv("ASTER_AUTH_KEY"))).CreateCollection(ctx, "go-auth", 1, aster.L2)
 	must(t, err)
 	must(t, col.Drop(ctx))
+}
+
+func TestMetricsAndFailover(t *testing.T) {
+	live := os.Getenv("ASTER_URL")
+	if live == "" {
+		t.Skip("ASTER_URL not set")
+	}
+	text, err := aster.New(live).Metrics(ctx)
+	must(t, err)
+	if !strings.Contains(text, "aster_build_info") {
+		t.Fatalf("metrics: %s", text)
+	}
+	must(t, aster.New("http://127.0.0.1:1", aster.WithURLs("http://127.0.0.1:1", live)).Health(ctx))
+	if auth := os.Getenv("ASTER_AUTH_URL"); auth != "" {
+		var answer *aster.Error
+		_, err := aster.New(auth, aster.WithURLs(auth, live)).Usage(ctx)
+		if !errors.As(err, &answer) || answer.Status != 401 {
+			t.Fatalf("want 401 from the first address, got %v", err)
+		}
+	}
 }
 
 func TestCluster(t *testing.T) {

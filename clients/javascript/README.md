@@ -159,6 +159,8 @@ const products = await aster.createCollection(
   replicationFactor(3), writeConsistency("quorum"), readConsistency("one"), virtualNodes(16));
 await products.withConsistency("quorum").get("sku-1"); // for one request
 const { nodes } = await aster.cluster(); // and their state
+const text = await aster.metrics(); // Prometheus text
+const again = connect(["http://127.0.0.1:8080", "http://127.0.0.1:8081"]);
 ```
 
 To change the number of parts of a running collection, configure the new count. Collection info

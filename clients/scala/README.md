@@ -160,7 +160,9 @@ for {
   products <- aster.createCollection("products", 384, Metric.Cosine, settings)
   doc      <- products.withConsistency(Consistency.Quorum).get("sku-1") // for one request
   cluster  <- aster.cluster // the nodes and their state
-} yield cluster.nodes
+  text     <- aster.metrics // Prometheus text
+} yield (cluster.nodes, text)
+val again = AsterClient.of(Seq("http://127.0.0.1:8080", "http://127.0.0.1:8081"))
 ```
 
 To change the number of parts of a running collection, configure the new count. Collection info

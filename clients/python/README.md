@@ -149,6 +149,8 @@ those parts, changing replication or consistency defaults, and checking membersh
 products = client.new_collection("products").dimension(384).replication(3, read="one").virtual_nodes(16).create()
 products.with_consistency("quorum").get("sku-1")  # for one request
 client.cluster()                                  # the nodes and their state
+client.metrics()                                  # Prometheus text
+Client.builder().urls(["http://127.0.0.1:8080", "http://127.0.0.1:8081"]).build()
 ```
 
 To change the number of parts of a running collection, configure the new count. Collection info

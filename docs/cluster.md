@@ -240,8 +240,9 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
 | `GET /v1/cluster` | The topology epoch and settle status, and each node’s address, data center, rack, voter and readiness state |
 | `GET /metrics` | `cluster_nodes_up`, `read_repairs_total`, `repaired_rows_total` |
 
-- **Clients** can be given any node, or a load balancer that checks `/ready`. The Python client
-  also takes several nodes, and tries the next if it cannot connect to one.
+- **Clients** can be given any node, or a load balancer that checks `/ready`. Every client
+  also takes several addresses, uses the first, and tries the next if it cannot connect.
+  An HTTP error stays with the address that answered. `metrics` returns the Prometheus text.
 - **On Kubernetes**, use a StatefulSet with `/ready` as the readiness probe, and take the pod's
   name as the id. Give each pod a service of its own with `publishNotReadyAddresses: true`, and
   use those as seed and advertised addresses. A headless service is not enough: the pods get new

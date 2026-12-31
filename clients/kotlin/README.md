@@ -169,6 +169,8 @@ val products = aster.createCollection("products", dimension = 384) {
 }
 products.withConsistency(Consistency.QUORUM).get("sku-1") // for one request
 val nodes = aster.cluster().nodes() // and their state
+val text = aster.metrics() // Prometheus text
+val again = Aster("http://127.0.0.1:8080") { urls = listOf("http://127.0.0.1:8081") }
 ```
 
 To change the number of parts of a running collection, configure the new count. Collection info

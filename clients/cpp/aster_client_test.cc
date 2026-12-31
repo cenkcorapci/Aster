@@ -96,6 +96,31 @@ TEST_F(ClientTest, RoundTrip) {
   col.Drop();
 }
 
+TEST_F(ClientTest, MetricsAndFailover) {
+  Client client({.port = port_, .api_key = "key", .timeout_ms = 1000});
+  EXPECT_NE(client.Metrics().find("aster_build_info"), std::string::npos);
+
+  const std::string live = "http://127.0.0.1:" + std::to_string(port_);
+  Client failed = Client::Builder()
+                      .Urls({"http://127.0.0.1:1", live})
+                      .ApiKey("key")
+                      .TimeoutMs(1000)
+                      .Build();
+  failed.Health();
+
+  // An HTTP error stays with the first address.
+  Client open = Client::Builder()
+                    .Urls({live, "http://127.0.0.1:1"})
+                    .TimeoutMs(1000)
+                    .Build();
+  try {
+    open.CreateCollection("cpp-no-key", 1);
+    FAIL();
+  } catch (const Error& e) {
+    EXPECT_EQ(e.status(), 401);
+  }
+}
+
 TEST_F(ClientTest, ReportsErrorsAndReconnects) {
   Client client({.port = port_, .api_key = "key"});
   try {

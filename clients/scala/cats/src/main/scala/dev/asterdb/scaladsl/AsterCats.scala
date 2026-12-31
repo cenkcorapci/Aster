@@ -31,6 +31,16 @@ object AsterCats {
       name: Option[String] = None
   ): AsterClient[F] = AsterClient.in[F](url, apiKey, timeout, name)(effect[F])
 
+  /** Several addresses of a cluster. The first is used, and the rest are tried
+    * in order if a connection fails.
+    */
+  def of[F[_]: Async](
+      urls: Seq[String],
+      apiKey: Option[String] = None,
+      timeout: FiniteDuration = 30.seconds,
+      name: Option[String] = None
+  ): AsterClient[F] = AsterClient.of[F](urls, apiKey, timeout, name)(effect[F])
+
   private def effect[F[_]](implicit F: Async[F]): Effect[F] = new Effect[F] {
     def async[A](start: () => CompletableFuture[A]): F[A] =
       F.fromCompletableFuture(F.delay(start()))

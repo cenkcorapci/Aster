@@ -471,6 +471,20 @@ class IntegrationTest {
     }
 
     @Test
+    fun metricsAndFailover() = runBlocking {
+        val url = System.getenv("ASTER_URL")
+        assertTrue(aster.metrics().contains("aster_build_info"))
+        Aster("http://127.0.0.1:1") {
+            urls = listOf(url)
+            timeout = 1_000.milliseconds
+        }.health()
+        val auth = System.getenv("ASTER_AUTH_URL")
+        if (!auth.isNullOrEmpty()) {
+            assertStatus(401) { Aster(auth) { urls = listOf(url) }.usage() }
+        }
+    }
+
+    @Test
     @EnabledIfEnvironmentVariable(named = "ASTER_CLUSTER_URL", matches = ".+")
     fun cluster() = runBlocking {
         val client =

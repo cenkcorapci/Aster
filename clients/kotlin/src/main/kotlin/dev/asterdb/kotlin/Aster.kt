@@ -128,6 +128,12 @@ public class AsterConfig internal constructor() {
      * [Aster.queries]. ASCII only.
      */
     public var name: String? = null
+
+    /**
+     * Other addresses of the same server or cluster. The URL given to [Aster] is used first, and
+     * these are tried in order if a connection fails.
+     */
+    public var urls: List<String> = emptyList()
 }
 
 /**
@@ -143,9 +149,10 @@ public class AsterConfig internal constructor() {
  */
 public fun Aster(url: String, configure: AsterConfig.() -> Unit = {}): Aster {
     val config = AsterConfig().apply(configure)
+    val builder = AsterClient.builder()
+    if (config.urls.isEmpty()) builder.url(url) else builder.urls(*(listOf(url) + config.urls).toTypedArray())
     return Aster(
-        AsterClient.builder()
-            .url(url)
+        builder
             .apiKey(config.apiKey)
             .timeout(config.timeout.toJavaDuration())
             .name(config.name)
@@ -246,6 +253,9 @@ public class Aster internal constructor(private val client: AsterClient) {
 
     /** Flushes every collection, for example before a shutdown. Returns how many. */
     public suspend fun flushAll(): Long = client.flushAllAsync().await()
+
+    /** Raw Prometheus text from `/metrics`. */
+    public suspend fun metrics(): String = client.metricsAsync().await()
 
     /** A handle to an existing collection; performs no I/O. */
     public fun collection(name: String): AsterCollection = AsterCollection(client.collection(name))

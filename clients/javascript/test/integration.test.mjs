@@ -536,6 +536,15 @@ test("cluster", { skip: !process.env.ASTER_CLUSTER_URL && "ASTER_CLUSTER_URL not
   }
 });
 
+test("metrics and failover", live, async () => {
+  const text = await connect(url).metrics();
+  assert.match(text, /aster_build_info/);
+  await connect(["http://127.0.0.1:1", url], { timeoutMs: 1000 }).health();
+  if (authUrl) {
+    await assert.rejects(connect([authUrl, url]).usage(), (e) => e instanceof AsterError && e.status === 401);
+  }
+});
+
 test("a single server is not a cluster", live, async () => {
   assert.deepEqual(await connect(url).cluster(), { enabled: false, nodes: [] });
   await withCollection("standalone-consistency", 2, "l2", async (col) => {

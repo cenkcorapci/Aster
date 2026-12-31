@@ -43,6 +43,10 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 - A node that is not a member cannot hold up columns, expiry or virtual nodes
   by gossiping an older release.
 
+### Clients
+- Every client returns the Prometheus text of `/metrics`, and can be given several addresses.
+  The first is used, and the next is tried only if a connection fails.
+
 ### Docs
 - Cluster docs describe seed discovery, racks, data centers and online virtual-node changes.
 

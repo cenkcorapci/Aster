@@ -446,6 +446,11 @@ export interface Config {
   readonly name?: string;
   /** Per request. Default 30,000. */
   readonly timeoutMs?: number;
+  /**
+   * Other addresses of the same server or cluster. The first of `url` and these
+   * is used, and the rest are tried in order if a connection fails.
+   */
+  readonly urls?: readonly string[];
 }
 
 // The plain form is last: `Parameters<>` of an overloaded function looks there.
@@ -555,6 +560,8 @@ export interface Aster {
   readonly stopQueries: (name: string) => Promise<number>;
   /** Flushes every collection, for example before a shutdown. Resolves to how many. */
   readonly flushAll: () => Promise<number>;
+  /** Raw Prometheus text from `/metrics`. */
+  readonly metrics: () => Promise<string>;
   /** A handle; performs no I/O. */
   readonly collection: (name: string) => Collection;
 }
@@ -953,21 +960,31 @@ const headerValue = (text: string) =>
   Array.from(new TextEncoder().encode(text), (byte) => String.fromCharCode(byte)).join("");
 
 const sender =
-  (base: string, { apiKey, name, timeoutMs = 30_000 }: Config): Send =>
+  (bases: readonly string[], { apiKey, name, timeoutMs = 30_000 }: Config): Send =>
   async (method, path, body, parse = JSON.parse) => {
-    const response = await fetch(base + path, {
-      method,
-      headers: {
-        ...(body !== undefined && { "Content-Type": "application/json" }),
-        ...(apiKey && { "X-API-Key": apiKey }),
-        ...(name && { "X-Aster-Client": headerValue(name) }),
-      },
-      body: body === undefined ? undefined : stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const text = await response.text();
-    if (response.ok) return text ? parse(text) : {};
-    throw new AsterError(response.status, errorMessage(text));
+    let last: unknown;
+    for (const base of bases) {
+      let response: Response;
+      try {
+        response = await fetch(base + path, {
+          method,
+          headers: {
+            ...(body !== undefined && { "Content-Type": "application/json" }),
+            ...(apiKey && { "X-API-Key": apiKey }),
+            ...(name && { "X-Aster-Client": headerValue(name) }),
+          },
+          body: body === undefined ? undefined : stringify(body),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch (error) {
+        last = error; // no answer: try the next address
+        continue;
+      }
+      const text = await response.text();
+      if (response.ok) return text ? parse(text) : {};
+      throw new AsterError(response.status, errorMessage(text));
+    }
+    throw last;
   };
 
 const errorMessage = (text: string): string => {
@@ -1145,9 +1162,15 @@ const collectionOf = (send: Send, name: string, level?: Consistency): Collection
   });
 };
 
-/** A client for the server at `url`, such as "http://127.0.0.1:8080". No I/O. */
-export const connect = (url: string, config: Config = {}): Aster => {
-  const send = sender(url.replace(/\/+$/, ""), config);
+/**
+ * A client for the server at `url`, such as "http://127.0.0.1:8080", or for
+ * several addresses of a cluster. No I/O.
+ */
+export const connect = (url: string | readonly string[], config: Config = {}): Aster => {
+  const given = typeof url === "string" ? [url, ...(config.urls ?? [])] : [...url, ...(config.urls ?? [])];
+  const bases = given.map((one) => one.replace(/\/+$/, ""));
+  if (!bases.length || bases.some((one) => !one)) throw new TypeError("connect needs a URL");
+  const send = sender(bases, config);
   const collection = (name: string) => collectionOf(send, name);
   return Object.freeze({
     health: async () => {
@@ -1197,6 +1220,7 @@ export const connect = (url: string, config: Config = {}): Aster => {
     stopQueries: async (name: string) =>
       (await send("DELETE", `/v1/queries?client=${encodeURIComponent(name)}`)).stopped,
     flushAll: async () => (await send("POST", "/v1/admin/drain")).collections_flushed,
+    metrics: async () => send("GET", "/metrics", undefined, (text) => text),
     collection,
   });
 };

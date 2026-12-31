@@ -7,6 +7,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -31,7 +32,7 @@ import java.util.function.Supplier;
  */
 public final class AsterClient {
   private final HttpClient http;
-  private final String base;
+  private final List<String> bases;
   private final String apiKey;
   private final Duration timeout;
   private final String name;
@@ -42,7 +43,14 @@ public final class AsterClient {
             .version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(builder.timeout)
             .build();
-    this.base = builder.url.replaceAll("/+$", "");
+    List<String> bases = new ArrayList<>();
+    for (String url : builder.urls) {
+      bases.add(url.replaceAll("/+$", ""));
+    }
+    if (bases.isEmpty()) {
+      throw new IllegalArgumentException("the client needs a URL");
+    }
+    this.bases = List.copyOf(bases);
     this.apiKey = builder.apiKey;
     this.timeout = builder.timeout;
     this.name = builder.name;
@@ -55,7 +63,7 @@ public final class AsterClient {
 
   /** Builds an {@link AsterClient}. */
   public static final class Builder {
-    private String url = "http://127.0.0.1:8080";
+    private List<String> urls = List.of("http://127.0.0.1:8080");
     private String apiKey;
     private Duration timeout = Duration.ofSeconds(30);
     private String name;
@@ -64,7 +72,19 @@ public final class AsterClient {
 
     /** The server's address. Default {@code http://127.0.0.1:8080}. */
     public Builder url(String url) {
-      this.url = url;
+      this.urls = List.of(url);
+      return this;
+    }
+
+    /**
+     * Several addresses of a cluster. The first is used, and the rest are tried in order if a
+     * connection fails.
+     */
+    public Builder urls(String... urls) {
+      if (urls.length == 0) {
+        throw new IllegalArgumentException("the client needs a URL");
+      }
+      this.urls = List.of(urls);
       return this;
     }
 
@@ -223,6 +243,16 @@ public final class AsterClient {
         .thenApply(answer -> Json.number(answer, "collections_flushed"));
   }
 
+  /** Raw Prometheus text from {@code /metrics}. */
+  public String metrics() {
+    return await(metricsAsync());
+  }
+
+  /** Raw Prometheus text from {@code /metrics}. */
+  public CompletableFuture<String> metricsAsync() {
+    return exchange("GET", "/metrics", () -> "");
+  }
+
   /** Starts a new collection: {@code newCollection("products").dimension(384).create()}. */
   public CollectionBuilder newCollection(String name) {
     return new CollectionBuilder(collection(name));
@@ -239,10 +269,29 @@ public final class AsterClient {
 
   /** Completes with the parsed answer or fails with an AsterException. */
   CompletableFuture<Map<?, ?>> send(String method, String path, Supplier<String> body) {
+    return exchange(method, path, body)
+        .thenApply(
+            text -> {
+              Object json = parse(text);
+              if (json instanceof Map<?, ?> map) {
+                return map;
+              }
+              throw new AsterException(0, text, null);
+            });
+  }
+
+  /** The body of a successful answer. Tries the next address if a connection fails. */
+  private CompletableFuture<String> exchange(
+      String method, String path, Supplier<String> body) {
+    return exchange(method, path, body, 0);
+  }
+
+  private CompletableFuture<String> exchange(
+      String method, String path, Supplier<String> body, int index) {
     CompletableFuture<HttpResponse<String>> response;
     try {
       HttpRequest.Builder request =
-          HttpRequest.newBuilder(URI.create(base + path))
+          HttpRequest.newBuilder(URI.create(bases.get(index) + path))
               .timeout(timeout)
               .header("Content-Type", "application/json")
               .method(method, HttpRequest.BodyPublishers.ofString(body.get()));
@@ -257,22 +306,30 @@ public final class AsterClient {
       return CompletableFuture.failedFuture(new AsterException(0, e.getMessage(), e));
     }
     return response.handle(
-        (answer, error) -> {
-          if (error != null) {
-            throw unwrap(error);
-          }
-          Object json = parse(answer.body());
-          if (answer.statusCode() < 300 && json instanceof Map<?, ?> map) {
-            return map;
-          }
-          // Not from Aster, e.g. a proxy's error page, if there is no "error".
-          String message =
-              json instanceof Map<?, ?> map && map.get("error") instanceof String s
-                  ? s
-                  : answer.body();
-          int status = answer.statusCode() < 300 ? 0 : answer.statusCode();
-          throw new AsterException(status, message, null);
-        });
+            (answer, error) -> {
+              if (error != null) {
+                AsterException failure = unwrap(error);
+                if (failure.status() == 0 && index + 1 < bases.size()) {
+                  return null; // try the next address
+                }
+                throw failure;
+              }
+              if (answer.statusCode() < 300) {
+                return answer.body();
+              }
+              Object json = parse(answer.body());
+              // Not from Aster, e.g. a proxy's error page, if there is no "error".
+              String message =
+                  json instanceof Map<?, ?> map && map.get("error") instanceof String s
+                      ? s
+                      : answer.body();
+              throw new AsterException(answer.statusCode(), message, null);
+            })
+        .thenCompose(
+            text ->
+                text == null
+                    ? exchange(method, path, body, index + 1)
+                    : CompletableFuture.completedFuture(text));
   }
 
   private static Object parse(String body) {

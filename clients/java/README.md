@@ -164,6 +164,8 @@ Collection products = aster.newCollection("products").dimension(384)
     .replicationFactor(3).readConsistency(Consistency.ONE).virtualNodes(16).create();
 products.withConsistency(Consistency.QUORUM).get("sku-1"); // for one request
 List<Cluster.Node> nodes = aster.cluster().nodes(); // and their state
+String text = aster.metrics(); // Prometheus text
+AsterClient again = AsterClient.builder().urls("http://127.0.0.1:8080", "http://127.0.0.1:8081").build();
 ```
 
 To change the number of parts of a running collection, configure the new count. Collection info

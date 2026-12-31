@@ -173,6 +173,9 @@ final class AsterClient[F[_]] private (underlying: java.AsterClient)(implicit F:
   /** Flushes every collection, for example before a shutdown. Returns how many. */
   def flushAll: F[Long] = F.async(() => underlying.flushAllAsync().thenApply(_.longValue))
 
+  /** Raw Prometheus text from `/metrics`. */
+  def metrics: F[String] = F.async(() => underlying.metricsAsync())
+
   /** A handle; performs no I/O. */
   def collection(name: String): Collection[F] = new Collection[F](underlying.collection(name))
 }
@@ -599,9 +602,19 @@ object AsterClient {
       apiKey: Option[String] = None,
       timeout: FiniteDuration = 30.seconds,
       name: Option[String] = None
+  ): AsterClient[F] = of[F](Seq(url), apiKey, timeout, name)
+
+  /** Several addresses of a cluster. The first is used, and the rest are tried
+    * in order if a connection fails. Performs no I/O.
+    */
+  def of[F[_]: Effect](
+      urls: Seq[String],
+      apiKey: Option[String] = None,
+      timeout: FiniteDuration = 30.seconds,
+      name: Option[String] = None
   ): AsterClient[F] = {
     val builder =
-      java.AsterClient.builder().url(url).timeout(JavaDuration.ofMillis(timeout.toMillis))
+      java.AsterClient.builder().urls(urls: _*).timeout(JavaDuration.ofMillis(timeout.toMillis))
     apiKey.foreach(builder.apiKey(_))
     name.foreach(builder.name(_))
     new AsterClient[F](builder.build())

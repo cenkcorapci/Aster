@@ -136,6 +136,20 @@ class StubServerTests(unittest.TestCase):
         )
         self.assertTrue(c.health())
 
+    def test_builder_urls_fail_over(self):
+        client = (
+            Client.builder()
+            .urls(
+                [
+                    f"http://127.0.0.1:{_free_port()}",
+                    f"http://127.0.0.1:{self.port}",
+                ]
+            )
+            .timeout(0.3)
+            .build()
+        )
+        self.assertTrue(client.health())
+
     def test_request_shape(self):
         col = self.client.create_collection("my col", 3, metric="l2", hnsw_m=8)
         method, path, body, key = _Stub.seen[-1]

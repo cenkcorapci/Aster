@@ -838,7 +838,23 @@ fn number<T: std::str::FromStr + Default>(json: &Json, key: &str) -> T {
 /// Cheap to clone; clones share one connection pool.
 #[derive(Clone)]
 pub struct Client {
-    http: Arc<http::Http>,
+    https: Arc<Vec<http::Http>>,
+}
+
+impl Client {
+    fn call(&self, method: &str, path: &str, body: &[u8]) -> Result<String> {
+        let mut last = None;
+        for http in self.https.iter() {
+            match http.call(method, path, body) {
+                Ok(text) => return Ok(text),
+                Err(Error::Transport(error)) => last = Some(error),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last.map(Error::Transport).unwrap_or_else(|| {
+            Error::Invalid("the client has no URL".into())
+        }))
+    }
 }
 
 impl std::fmt::Debug for Client {
@@ -850,13 +866,25 @@ impl std::fmt::Debug for Client {
 /// Settings for a [`Client`], from [`Client::builder`].
 #[derive(Clone)]
 pub struct ClientBuilder {
-    url: String,
+    urls: Vec<String>,
     api_key: Option<String>,
     name: Option<String>,
     timeout: Duration,
 }
 
 impl ClientBuilder {
+    /// Other addresses of the same server or cluster. The first URL given to
+    /// [`Client::builder`] is used, and these are tried in order if a
+    /// connection fails.
+    pub fn urls<I, S>(mut self, urls: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.urls.extend(urls.into_iter().map(Into::into));
+        self
+    }
+
     pub fn api_key(mut self, key: impl Into<String>) -> Self {
         self.api_key = Some(key.into());
         self
@@ -875,10 +903,21 @@ impl ClientBuilder {
         self
     }
 
-    /// Fails if the URL cannot be used. Performs no I/O.
+    /// Fails if a URL cannot be used. Performs no I/O.
     pub fn build(self) -> Result<Client> {
-        let http = http::Http::new(&self.url, self.api_key, self.name, self.timeout)?;
-        Ok(Client { http: Arc::new(http) })
+        let mut https = Vec::with_capacity(self.urls.len());
+        for url in &self.urls {
+            https.push(http::Http::new(
+                url,
+                self.api_key.clone(),
+                self.name.clone(),
+                self.timeout,
+            )?);
+        }
+        if https.is_empty() {
+            return Err(Error::Invalid("the client has no URL".into()));
+        }
+        Ok(Client { https: Arc::new(https) })
     }
 }
 
@@ -890,7 +929,7 @@ impl Client {
 
     pub fn builder(url: impl Into<String>) -> ClientBuilder {
         let timeout = Duration::from_secs(30);
-        ClientBuilder { url: url.into(), api_key: None, name: None, timeout }
+        ClientBuilder { urls: vec![url.into()], api_key: None, name: None, timeout }
     }
 
     /// Succeeds when the server answers.
@@ -1021,6 +1060,11 @@ impl Client {
         })
     }
 
+    /// Raw Prometheus text from `/metrics`.
+    pub fn metrics(&self) -> Request<String> {
+        Request::text(self, "GET", "/metrics".into())
+    }
+
     /// A handle; performs no I/O.
     pub fn collection(&self, name: &str) -> Collection {
         Collection {
@@ -1043,6 +1087,21 @@ pub struct Request<T> {
     body: Result<String>,
     parse: fn(&Json) -> Option<T>,
     missing: Option<fn() -> T>,
+    text: Option<fn(String) -> T>,
+}
+
+impl Request<String> {
+    fn text(client: &Client, method: &'static str, path: String) -> Self {
+        Self {
+            client: client.clone(),
+            method,
+            path,
+            body: Ok(String::new()),
+            parse: |_| None,
+            missing: None,
+            text: Some(|body| body),
+        }
+    }
 }
 
 impl<T> Request<T> {
@@ -1053,16 +1112,19 @@ impl<T> Request<T> {
         body: Result<String>,
         parse: fn(&Json) -> Option<T>,
     ) -> Self {
-        Self { client: client.clone(), method, path, body, parse, missing: None }
+        Self { client: client.clone(), method, path, body, parse, missing: None, text: None }
     }
 
     /// Sends the request and blocks until it is answered.
     pub fn send(self) -> Result<T> {
-        let answer = self.client.http.call(self.method, &self.path, self.body?.as_bytes());
+        let answer = self.client.call(self.method, &self.path, self.body?.as_bytes());
         let text = match (answer, self.missing) {
             (Err(Error::Server { status: 404, .. }), Some(missing)) => return Ok(missing()),
             (answer, _) => answer?,
         };
+        if let Some(raw) = self.text {
+            return Ok(raw(text));
+        }
         json::parse(&text).as_ref().and_then(self.parse).ok_or_else(|| {
             let e = std::io::Error::new(std::io::ErrorKind::InvalidData, "unexpected answer");
             Error::Transport(e)

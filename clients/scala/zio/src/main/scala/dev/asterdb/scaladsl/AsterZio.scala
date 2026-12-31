@@ -35,6 +35,16 @@ object AsterZio {
       name: Option[String] = None
   ): Client = AsterClient.in[Result](url, apiKey, timeout, name)(effect)
 
+  /** Several addresses of a cluster. The first is used, and the rest are tried
+    * in order if a connection fails.
+    */
+  def of(
+      urls: Seq[String],
+      apiKey: Option[String] = None,
+      timeout: FiniteDuration = 30.seconds,
+      name: Option[String] = None
+  ): Client = AsterClient.of[Result](urls, apiKey, timeout, name)(effect)
+
   def layer(
       url: String,
       apiKey: Option[String] = None,

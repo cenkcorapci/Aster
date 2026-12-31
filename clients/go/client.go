@@ -92,7 +92,7 @@ const (
 
 // Client is safe for concurrent use and reuses its connections.
 type Client struct {
-	base   string
+	bases  []string
 	apiKey string
 	name   string
 	http   *http.Client
@@ -110,14 +110,25 @@ func WithName(name string) Option { return func(c *Client) { c.name = name } }
 // WithHTTPClient replaces the default client, which times out after 30 seconds.
 func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.http = h } }
 
+// WithURLs tries these addresses in order if a connection fails. The first is
+// used; later ones are only tried when the earlier cannot be reached.
+func WithURLs(urls ...string) Option {
+	return func(c *Client) {
+		c.bases = c.bases[:0]
+		for _, url := range urls {
+			c.bases = append(c.bases, strings.TrimRight(url, "/"))
+		}
+	}
+}
+
 // New returns a client for a server such as "http://127.0.0.1:8080". It
 // performs no I/O.
 func New(baseURL string, opts ...Option) *Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = 64 // the default of 2 reconnects under load
 	c := &Client{
-		base: strings.TrimRight(baseURL, "/"),
-		http: &http.Client{Timeout: 30 * time.Second, Transport: transport},
+		bases: []string{strings.TrimRight(baseURL, "/")},
+		http:  &http.Client{Timeout: 30 * time.Second, Transport: transport},
 	}
 	for _, o := range opts {
 		o(c)
@@ -126,17 +137,46 @@ func New(baseURL string, opts ...Option) *Client {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	text, err := c.exchange(ctx, method, path, in)
+	if err != nil || out == nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader([]byte(text)))
+	dec.UseNumber() // a float64 cannot hold every int of a column
+	return dec.Decode(out)
+}
+
+func (c *Client) exchange(ctx context.Context, method, path string, in any) (string, error) {
+	var last error
+	for _, base := range c.bases {
+		text, err := c.exchangeOne(ctx, base, method, path, in)
+		if err == nil {
+			return text, nil
+		}
+		var answer *Error
+		if errors.As(err, &answer) || ctx.Err() != nil {
+			return "", err
+		}
+		last = err // no answer: try the next address
+	}
+	if last == nil {
+		return "", errors.New("aster: no URL")
+	}
+	return "", last
+}
+
+func (c *Client) exchangeOne(ctx context.Context, base, method, path string, in any) (string, error) {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return "", err
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, base+path, body)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -149,31 +189,31 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if resp.StatusCode >= 300 {
 		var e struct{ Error string }
 		if json.Unmarshal(data, &e) != nil || e.Error == "" {
 			e.Error = string(data)
 		}
-		return &Error{Status: resp.StatusCode, Message: e.Error}
+		return "", &Error{Status: resp.StatusCode, Message: e.Error}
 	}
-	if out == nil {
-		return nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber() // a float64 cannot hold every int of a column
-	return dec.Decode(out)
+	return string(data), nil
 }
 
 // Health returns nil when the server answers.
 func (c *Client) Health(ctx context.Context) error {
 	return c.do(ctx, http.MethodGet, "/health", nil, nil)
+}
+
+// Metrics returns the raw Prometheus text from /metrics.
+func (c *Client) Metrics(ctx context.Context) (string, error) {
+	return c.exchange(ctx, http.MethodGet, "/metrics", nil)
 }
 
 // A Setting configures a collection in CreateCollection. Those that are a

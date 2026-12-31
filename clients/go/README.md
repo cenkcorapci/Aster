@@ -151,6 +151,8 @@ products, err := client.CreateCollection(ctx, "products", 384, aster.Cosine,
 	aster.ReplicationFactor(3), aster.ReadConsistency(aster.ConsistencyOne), aster.VirtualNodes(16))
 doc, err := products.WithConsistency(aster.ConsistencyQuorum).Get(ctx, "sku-1") // for one request
 cluster, err := client.Cluster(ctx) // the nodes and their state
+text, err := client.Metrics(ctx)    // Prometheus text
+client = aster.New("http://127.0.0.1:8080", aster.WithURLs("http://127.0.0.1:8080", "http://127.0.0.1:8081"))
 ```
 
 To change the number of parts of a running collection, configure the new count. Collection info

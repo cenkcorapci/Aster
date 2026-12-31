@@ -679,6 +679,22 @@ class IntegrationTest {
   }
 
   @Test
+  void metricsAndFailover() {
+    String url = System.getenv("ASTER_URL");
+    assertTrue(aster.metrics().contains("aster_build_info"));
+    AsterClient.builder()
+        .urls("http://127.0.0.1:1", url)
+        .timeout(Duration.ofSeconds(1))
+        .build()
+        .health();
+    String auth = System.getenv("ASTER_AUTH_URL");
+    if (auth != null && !auth.isEmpty()) {
+      assertStatus(
+          401, () -> AsterClient.builder().urls(auth, url).build().usage());
+    }
+  }
+
+  @Test
   @EnabledIfEnvironmentVariable(named = "ASTER_CLUSTER_URL", matches = ".+")
   void cluster() {
     AsterClient client =

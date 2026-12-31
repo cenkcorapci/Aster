@@ -457,6 +457,15 @@ class IntegrationTest {
     await(client.createCollection("scala-auth", 1).flatMap(_.drop))
   }
 
+  @Test def metricsAndFailover(): Unit = {
+    val url = sys.env("ASTER_URL")
+    assertTrue(await(aster.metrics).contains("aster_build_info"))
+    await(AsterClient.of(Seq("http://127.0.0.1:1", url), timeout = 1.second).health)
+    sys.env.get("ASTER_AUTH_URL").foreach { auth =>
+      failsWith(401)(AsterClient.of(Seq(auth, url)).usage)
+    }
+  }
+
   @Test
   @EnabledIfEnvironmentVariable(named = "ASTER_CLUSTER_URL", matches = ".+")
   def cluster(): Unit = {

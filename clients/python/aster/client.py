@@ -790,12 +790,20 @@ class ClientBuilder:
 
     def __init__(self) -> None:
         self._url = "http://127.0.0.1:8080"
+        self._urls: List[str] = []
         self._api_key: Optional[str] = None
         self._timeout = 5.0
         self._name: Optional[str] = None
 
     def url(self, url: str) -> "ClientBuilder":
         self._url = url
+        self._urls = []
+        return self
+
+    def urls(self, urls: Sequence[str]) -> "ClientBuilder":
+        """Several addresses of a cluster. The first is used, and the rest are
+        tried in order if a connection fails."""
+        self._urls = list(urls)
         return self
 
     def api_key(self, key: Optional[str]) -> "ClientBuilder":
@@ -813,6 +821,13 @@ class ClientBuilder:
         return self
 
     def build(self) -> "Client":
+        if self._urls:
+            return Client(
+                base_urls=self._urls,
+                api_key=self._api_key,
+                timeout_ms=int(self._timeout * 1000),
+                name=self._name,
+            )
         return Client(
             base_url=self._url,
             api_key=self._api_key,
@@ -1002,16 +1017,18 @@ class Client:
     tls: bool = False
     timeout_ms: int = 5000
     base_url: Optional[str] = None
+    #: Several ``http://host:port`` addresses, tried in order on connection failure.
+    base_urls: List[str] = field(default_factory=list)
     api_key: Optional[str] = None
     #: Who is asking, see :meth:`queries`.
     name: Optional[str] = None
 
     def __post_init__(self) -> None:
         self._targets: List[tuple] = []
-        if self.base_url:
-            u = urllib.parse.urlparse(self.base_url)
+        for base in ([self.base_url] if self.base_url else []) + list(self.base_urls):
+            u = urllib.parse.urlparse(base)
             if not u.hostname:
-                raise ValueError(f"bad base_url: {self.base_url!r}")
+                raise ValueError(f"bad base_url: {base!r}")
             tls = u.scheme == "https"
             self._targets.append((u.hostname, u.port or (443 if tls else 80), tls))
         for seed in self.seeds:

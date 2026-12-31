@@ -177,6 +177,8 @@ let settings = Settings::new()
 let products = aster.create_collection("products", 384).settings(settings).send()?;
 products.with_consistency(Consistency::Quorum).get("sku-1").send()?; // for one request
 let nodes = aster.cluster().send()?.nodes; // and their state
+let text = aster.metrics().send()?; // Prometheus text
+let aster = Client::builder("http://127.0.0.1:8080").urls(["http://127.0.0.1:8081"]).build()?;
 ```
 
 To change the number of parts of a running collection, configure the new count. Collection info

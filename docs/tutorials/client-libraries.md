@@ -18,6 +18,7 @@ the same:
 | configure | Change limits and the search default while the collection is in use |
 | flush, compact, drop | Seal recent writes; merge segments; delete the collection |
 | usage, flush all | Totals of the server; flush every collection |
+| metrics | The Prometheus text of the server |
 | cluster | The nodes of a [cluster](../cluster.md) and their state (server 1.8.0 or newer) |
 
 [Configuration and management](#configuration-and-management) explains the settings.
@@ -1157,6 +1158,8 @@ each language's style.
 Each collection in a cluster has its own replication factor and consistency defaults.
 A handle with a consistency override applies that level to requests made through the handle.
 Since 1.10.3, the clients also accept `local_one`, `local_quorum` and `each_quorum`.
+A client can be given several addresses. It uses the first, and tries the next only if it
+cannot connect. An HTTP error is not retried.
 
 [Cluster documentation](../cluster.md)
 
