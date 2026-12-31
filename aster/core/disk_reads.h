@@ -34,8 +34,10 @@ class RepeatedReads {
   RepeatedReads& operator=(const RepeatedReads&) = delete;
 
  private:
+#if defined(__linux__) && !defined(ASTER_BAREMETAL)
   const void* data_;
   size_t bytes_;
+#endif
 };
 
 // Whether the calling thread has been waiting for the disk.
@@ -60,7 +62,9 @@ class DiskReads {
   }
 
  private:
+#if defined(__linux__) && !defined(ASTER_BAREMETAL)
   uint64_t seen_ = 0;
+#endif
   uint32_t steps_ = 0;
   bool active_ = false;
 };

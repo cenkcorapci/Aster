@@ -76,6 +76,11 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 ### Docs
 - Cluster docs describe seed discovery, racks, data centers and online virtual-node changes.
 
+### Fixed
+- `NODEKEY` and `SEEN` are created with mode 0600, and an existing file that others can read is
+  restricted before the node uses it. Creating a key or a greeting nonce fails if the system
+  cannot give random bytes.
+
 ### Performance
 - IVF training skips redundant centroid comparisons for vectors with at least 128 dimensions
   and produces byte-identical indexes.

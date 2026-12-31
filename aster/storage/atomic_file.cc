@@ -6,6 +6,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -63,11 +64,17 @@ AtomicFile::~AtomicFile() {
   ::remove(TemporaryPath(path_).c_str());
 }
 
-Result<AtomicFile> AtomicFile::Create(const std::string& path) {
+Result<AtomicFile> AtomicFile::Create(const std::string& path, int mode) {
   const std::string tmp = TemporaryPath(path);
   const int fd =
-      ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+      ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
   if (fd < 0) return Status::IoError("open failed: " + tmp);
+  // open() applies the umask. A secret file has to keep the mode it asked for.
+  if (mode != 0644 && ::fchmod(fd, static_cast<mode_t>(mode)) != 0) {
+    ::close(fd);
+    ::remove(tmp.c_str());
+    return Status::IoError("chmod failed: " + tmp);
+  }
   return AtomicFile(path, fd);
 }
 
@@ -112,8 +119,8 @@ Status AtomicFile::Commit(bool sync) {
 }
 
 Status WriteFileAtomic(const std::string& path, std::string_view data,
-                       bool sync) {
-  auto file = AtomicFile::Create(path);
+                       bool sync, int mode) {
+  auto file = AtomicFile::Create(path, mode);
   if (!file.ok()) return file.status();
   if (auto st = file.value().Append(data); !st.ok()) return st;
   return file.value().Commit(sync);

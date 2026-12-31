@@ -1868,6 +1868,36 @@ TEST(ClusterIdentity, AGreetingNonceStaysRefused) {
   EXPECT_FALSE(identity.value()->AcceptNonce(nonce(kBurst), true));
 }
 
+TEST(ClusterIdentity, NodeKeyAndSeenAreOwnerOnly) {
+  const auto dir = std::filesystem::path(::testing::TempDir()) /
+                   ("nodekey_" + std::to_string(::getpid()));
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  const auto mode_of = [](const std::filesystem::path& path) {
+    struct stat st{};
+    EXPECT_EQ(::stat(path.c_str(), &st), 0) << path;
+    return st.st_mode & 0777;
+  };
+  std::string key;
+  {
+    auto identity = NodeIdentity::Open(dir.string());
+    ASSERT_TRUE(identity.ok()) << identity.status().message();
+    key = identity.value()->public_key();
+    EXPECT_EQ(mode_of(dir / "NODEKEY"), 0600);
+    const std::string nonce(kNodeNonceBytes, 'p');
+    EXPECT_TRUE(identity.value()->AcceptNonce(nonce, true));
+    EXPECT_EQ(mode_of(dir / "SEEN"), 0600);
+  }
+  ASSERT_EQ(::chmod((dir / "NODEKEY").c_str(), 0644), 0);
+  ASSERT_EQ(::chmod((dir / "SEEN").c_str(), 0644), 0);
+  auto again = NodeIdentity::Open(dir.string());
+  ASSERT_TRUE(again.ok()) << again.status().message();
+  EXPECT_EQ(again.value()->public_key(), key);
+  EXPECT_EQ(mode_of(dir / "NODEKEY"), 0600);
+  EXPECT_EQ(mode_of(dir / "SEEN"), 0600);
+  std::filesystem::remove_all(dir);
+}
+
 TEST(ClusterIdentity, AGreetingNonceStaysRefusedAfterRestart) {
   const auto dir = std::filesystem::path(::testing::TempDir()) /
                    ("nonce_" + std::to_string(::getpid()));

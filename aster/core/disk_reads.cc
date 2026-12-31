@@ -64,8 +64,7 @@ void DiskReads::Update(uint64_t many) {
 
 void ReadPages(const void*, size_t) {}
 void DropPages(const void*, size_t) {}
-RepeatedReads::RepeatedReads(const void* data, size_t bytes)
-    : data_(data), bytes_(bytes) {}
+RepeatedReads::RepeatedReads(const void*, size_t) {}
 RepeatedReads::~RepeatedReads() = default;
 void DiskReads::Update(uint64_t) {}
 

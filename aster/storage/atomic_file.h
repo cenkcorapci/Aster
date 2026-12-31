@@ -18,7 +18,7 @@ namespace aster {
 // they would share the temporary.
 class AtomicFile {
  public:
-  static Result<AtomicFile> Create(const std::string& path);
+  static Result<AtomicFile> Create(const std::string& path, int mode = 0644);
   ~AtomicFile();
 
   AtomicFile(AtomicFile&& other) noexcept;
@@ -44,9 +44,10 @@ class AtomicFile {
   Status status_ = Status::Ok();
 };
 
-// Writes `data` to `path` in one go.
+// Writes `data` to `path` in one go. `mode` is the permission bits of the
+// temporary file, and of the file that replaces `path`.
 Status WriteFileAtomic(const std::string& path, std::string_view data,
-                       bool sync);
+                       bool sync, int mode = 0644);
 
 // Makes renames and deletions in the directory containing `path` durable.
 Status SyncParentDirectory(const std::string& path);

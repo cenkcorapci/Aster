@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <sys/stat.h>
+
 #include <atomic>
 #include <cstdlib>
 #include <filesystem>
@@ -207,6 +209,11 @@ TEST(AtomicFile, CommitReplacesAndAbortLeavesTheOldFile) {
 
   ASSERT_TRUE(WriteFileAtomic(path, "new", true).ok());
   EXPECT_EQ(ReadAll(path), "new");
+
+  ASSERT_TRUE(WriteFileAtomic(path, "secret", true, 0600).ok());
+  struct stat st{};
+  ASSERT_EQ(::stat(path.c_str(), &st), 0);
+  EXPECT_EQ(st.st_mode & 0777, 0600);
 }
 
 TEST(IdFilter, InsertedHashesMayMatchAndEmptyDoesNot) {

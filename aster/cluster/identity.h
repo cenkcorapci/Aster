@@ -39,7 +39,8 @@ struct Greeting {
 
 class NodeIdentity {
  public:
-  // Reads NODEKEY, or creates it with mode 0600.
+  // Reads NODEKEY, or creates it with mode 0600. An existing key that others
+  // can read is restricted to the owner before it is used.
   static Result<std::unique_ptr<NodeIdentity>> Open(
       const std::string& data_dir);
   // A key that is not written down, for a test that greets a node.
@@ -52,6 +53,7 @@ class NodeIdentity {
   static bool Verify(std::string_view public_key, std::string_view message,
                      std::string_view signature);
 
+  // Empty if the system cannot give random bytes.
   std::string FreshNonce();
   // Remembers a nonce this node put in a greeting. `target` is the node the
   // greeting named, or the address that was dialled when the id is not known.

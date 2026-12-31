@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <fstream>
 #include <iterator>
@@ -19,13 +20,34 @@ extern "C" {
 namespace aster::cluster {
 namespace {
 
-void FillRandom(unsigned char* out, size_t size) {
+bool FillRandom(unsigned char* out, size_t size) {
   while (size > 0) {
     const size_t chunk = size > 256 ? 256 : size;
-    if (::getentropy(out, chunk) != 0) continue;
+    bool filled = false;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+      if (::getentropy(out, chunk) == 0) {
+        filled = true;
+        break;
+      }
+      if (errno != EINTR) break;
+    }
+    if (!filled) return false;
     out += chunk;
     size -= chunk;
   }
+  return true;
+}
+
+Status RestrictOwnerOnly(const std::string& path) {
+  if (::chmod(path.c_str(), 0600) != 0) {
+    return Status::IoError("cannot restrict " + path);
+  }
+  return Status::Ok();
+}
+
+void Wipe(void* data, size_t size) {
+  volatile unsigned char* bytes = static_cast<unsigned char*>(data);
+  for (size_t i = 0; i < size; ++i) bytes[i] = 0;
 }
 
 constexpr auto kNonceLife = std::chrono::seconds(10);
@@ -78,11 +100,15 @@ Status NodeIdentity::Generate() {
   unsigned char seed[kNodeSeedBytes];
   unsigned char public_key[kNodePublicKeyBytes];
   unsigned char secret_key[kNodeSecretKeyBytes];
-  FillRandom(seed, sizeof seed);
+  if (!FillRandom(seed, sizeof seed)) {
+    return Status::IoError("cannot read random bytes");
+  }
   ed25519_create_keypair(public_key, secret_key, seed);
   public_key_.assign(reinterpret_cast<char*>(public_key), kNodePublicKeyBytes);
   secret_key_.assign(reinterpret_cast<char*>(secret_key), kNodeSecretKeyBytes);
   seed_.assign(reinterpret_cast<char*>(seed), kNodeSeedBytes);
+  Wipe(seed, sizeof seed);
+  Wipe(secret_key, sizeof secret_key);
   return Status::Ok();
 }
 
@@ -97,6 +123,7 @@ Result<std::unique_ptr<NodeIdentity>> NodeIdentity::Open(
   const std::string path = data_dir + "/NODEKEY";
   std::unique_ptr<NodeIdentity> identity(new NodeIdentity());
   if (::access(path.c_str(), F_OK) == 0) {
+    if (auto st = RestrictOwnerOnly(path); !st.ok()) return st;
     if (auto st = ReadKey(path, &identity->seed_); !st.ok()) return st;
     unsigned char public_key[kNodePublicKeyBytes];
     unsigned char secret_key[kNodeSecretKeyBytes];
@@ -107,18 +134,18 @@ Result<std::unique_ptr<NodeIdentity>> NodeIdentity::Open(
                                  kNodePublicKeyBytes);
     identity->secret_key_.assign(reinterpret_cast<char*>(secret_key),
                                  kNodeSecretKeyBytes);
+    Wipe(secret_key, sizeof secret_key);
     identity->seen_path_ = data_dir + "/SEEN";
     if (auto st = identity->LoadSeen(); !st.ok()) return st;
     return identity;
   }
   if (auto st = identity->Generate(); !st.ok()) return st;
-  if (auto st = WriteFileAtomic(path, identity->seed_, /*sync=*/true);
+  if (auto st =
+          WriteFileAtomic(path, identity->seed_, /*sync=*/true, /*mode=*/0600);
       !st.ok()) {
     return st;
   }
-  if (::chmod(path.c_str(), 0600) != 0) {
-    return Status::IoError("cannot restrict " + path);
-  }
+  if (auto st = RestrictOwnerOnly(path); !st.ok()) return st;
   identity->seen_path_ = data_dir + "/SEEN";
   if (auto st = identity->LoadSeen(); !st.ok()) return st;
   return identity;
@@ -149,7 +176,10 @@ bool NodeIdentity::Verify(std::string_view public_key, std::string_view message,
 
 std::string NodeIdentity::FreshNonce() {
   std::string nonce(kNodeNonceBytes, '\0');
-  FillRandom(reinterpret_cast<unsigned char*>(nonce.data()), nonce.size());
+  if (!FillRandom(reinterpret_cast<unsigned char*>(nonce.data()),
+                  nonce.size())) {
+    return {};
+  }
   return nonce;
 }
 
@@ -229,6 +259,9 @@ bool NodeIdentity::AcceptNonce(std::string_view nonce, bool keep) {
 
 Status NodeIdentity::LoadSeen() {
   if (seen_path_.empty()) return Status::Ok();
+  if (::access(seen_path_.c_str(), F_OK) == 0) {
+    if (auto st = RestrictOwnerOnly(seen_path_); !st.ok()) return st;
+  }
   std::ifstream file(seen_path_, std::ios::binary);
   if (!file) return Status::Ok();
   std::string text((std::istreambuf_iterator<char>(file)),
@@ -268,12 +301,9 @@ Status NodeIdentity::SaveSeen() const {
   }
   const Status written =
       WriteFileAtomic(seen_path_, std::string(kSeenHeader) + out.str(),
-                      /*sync=*/true);
+                      /*sync=*/true, /*mode=*/0600);
   if (!written.ok()) return written;
-  if (::chmod(seen_path_.c_str(), 0600) != 0) {
-    return Status::IoError("cannot restrict " + seen_path_);
-  }
-  return Status::Ok();
+  return RestrictOwnerOnly(seen_path_);
 }
 
 std::string NodeIdentity::Known(const std::string& id) const {

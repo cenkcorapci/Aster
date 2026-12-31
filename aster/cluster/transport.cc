@@ -503,6 +503,10 @@ Result<int> Peer::Connect(Clock::time_point deadline) {
     greeting.address = options_.address;
     if (options_.identity != nullptr) {
       greeting.nonce = options_.identity->FreshNonce();
+      if (greeting.nonce.empty()) {
+        ::close(fd);
+        return fail("cannot read random bytes");
+      }
       greeting.time = UnixSeconds();
       greeting.public_key = options_.identity->public_key();
       greeting.signature =

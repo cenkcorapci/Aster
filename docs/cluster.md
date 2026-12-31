@@ -256,7 +256,7 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
 - **Security.** The nodes check the cluster key of each other, a greeting must name a valid
   node id, and gossip, votes and pushed records follow that id and the topology rules.
   The cluster key is separate from the API key that clients send.
-  Each node keeps a key in `NODEKEY` in its data directory. A greeting is signed with
+  Each node keeps a key in `NODEKEY` in its data directory, mode 0600. A greeting is signed with
   that key, and carries a time. A greeting more than an hour off is refused, the same
   clock skew the cluster already allows. Once the cluster is known, a greeting that
   names a member is accepted from that signature when the member's key is already

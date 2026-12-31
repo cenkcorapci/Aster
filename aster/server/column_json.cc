@@ -63,6 +63,7 @@ Status ParseColumn(const std::string& name, std::string_view text,
     out->type = *type;
     return Status::Ok();
   };
+  if (text.empty()) return Bad(where + "expected a type or an object");
   if (text[0] == '"') return type_of(ParseString(text));
   if (text[0] != '{') return Bad(where + "expected a type or an object");
   const json::Object body(text);
@@ -209,6 +210,7 @@ Result<std::string> ParseValue(const ColumnInfo& column,
     return Bad(column.name + " must be " + what);
   };
   // Numbers may come as strings: not all languages have them that large.
+  if (text.empty()) return bad("a value");
   std::string unquoted;
   if (text[0] == '"') unquoted = *ParseString(text);
   const std::string_view number = text[0] == '"' ? unquoted : text;
@@ -276,6 +278,7 @@ Status ParseConditions(const ColumnSchema& schema, size_t index,
                        std::vector<Refinement::Condition>* out) {
   using Op = Refinement::Op;
   const ColumnInfo& column = schema.columns()[index];
+  if (text.empty()) return Bad(column.name + ": expected a condition");
   const auto add = [&](Op op, std::string_view value) -> Status {
     Refinement::Condition condition{index, op};
     if (value != "null") {  // which can be asked of any column
@@ -479,6 +482,9 @@ void AppendFields(std::string_view fields, const ColumnSchema& schema,
 
 Status ParseMatch(std::string_view match, std::vector<MatchQuery>* out) {
   std::vector<std::string_view> items;
+  if (match.empty()) {
+    return Bad("match must be an object, or an array of 1 to 16 of them");
+  }
   if (match[0] == '{') {
     items.push_back(match);
   } else {
@@ -553,7 +559,9 @@ Status ParseRefinement(const json::Object& refine, const ColumnSchema& schema,
       if (auto st = whole(kMaxGroupSize, &out->group_size); !st.ok()) return st;
     } else if (key == "where") {
       std::vector<std::string_view> any{value};
-      if (value[0] == '[') any = json::ParseArray(value).value_or(any);
+      if (!value.empty() && value[0] == '[') {
+        any = json::ParseArray(value).value_or(any);
+      }
       if (any.empty()) return Bad("where must not be an empty array");
       size_t conditions = 0;
       for (const std::string_view all : any) {
@@ -578,7 +586,9 @@ Status ParseRefinement(const json::Object& refine, const ColumnSchema& schema,
       if (conditions > kMaxConditions) return Bad("too many conditions");
     } else if (key == "sort") {
       std::vector<std::string_view> keys{value};
-      if (value[0] == '[') keys = json::ParseArray(value).value_or(keys);
+      if (!value.empty() && value[0] == '[') {
+        keys = json::ParseArray(value).value_or(keys);
+      }
       if (keys.empty() || keys.size() > kMaxSortKeys) {
         return Bad("sort must have 1 to 8 columns");
       }
