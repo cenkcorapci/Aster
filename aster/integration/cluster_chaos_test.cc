@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -29,9 +30,22 @@ constexpr uint32_t kTopK = 5;
 
 std::string LoopbackAddress(size_t slot) {
   // Avoid the outgoing ephemeral range so the same node can restart.
-  const unsigned offset = static_cast<unsigned>(::getpid()) * 37 + slot * 101;
-  for (unsigned attempt = 0; attempt < 100; ++attempt) {
-    const auto port = static_cast<uint16_t>(10000 + (offset + attempt) % 20000);
+  // Shards of this test, and the cluster unit test, share the loopback
+  // interface. Keep each chaos shard in its own slice, above the unit test
+  // and below the C++ client tests that listen from port 20000.
+  unsigned shard = 0;
+  if (const char* text = std::getenv("TEST_SHARD_INDEX")) {
+    shard = static_cast<unsigned>(std::strtoul(text, nullptr, 10));
+  }
+  constexpr unsigned kShards = 2;
+  constexpr unsigned kSpan = 400;
+  constexpr unsigned kBase = 18000;
+  if (shard >= kShards) return {};
+  const unsigned offset = static_cast<unsigned>(::getpid()) * 37 +
+                          static_cast<unsigned>(slot) * 101;
+  for (unsigned attempt = 0; attempt < kSpan; ++attempt) {
+    const auto port = static_cast<uint16_t>(kBase + shard * kSpan +
+                                            (offset + attempt) % kSpan);
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) break;
     sockaddr_in address{};

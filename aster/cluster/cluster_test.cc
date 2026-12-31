@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <iostream>
@@ -38,10 +39,26 @@ using std::chrono::milliseconds;
 
 // Not from the range the system takes ports of outgoing connections from: one
 // of those could be in use again when a node restarts.
+// Bazel runs the shards of this test together, and they share the loopback
+// interface. Each shard keeps its own slice, so a node that has stopped cannot
+// be answered by another shard. The slices stay below the C++ client tests,
+// which listen from port 20000.
 uint16_t FreePort() {
-  static uint32_t next = static_cast<uint32_t>(::getpid()) * 37 % 20000;
-  for (int attempt = 0; attempt < 1000; ++attempt) {
-    const auto port = static_cast<uint16_t>(10000 + next++ % 20000);
+  unsigned shard = 0;
+  if (const char* text = std::getenv("TEST_SHARD_INDEX")) {
+    shard = static_cast<unsigned>(std::strtoul(text, nullptr, 10));
+  }
+  constexpr unsigned kShards = 8;
+  constexpr unsigned kSpan = 700;
+  constexpr unsigned kBase = 11000;
+  if (shard >= kShards) {
+    ADD_FAILURE() << "cluster test shard " << shard << " has no port slice";
+    return 0;
+  }
+  static uint32_t next = static_cast<uint32_t>(::getpid()) * 37 % kSpan;
+  for (unsigned attempt = 0; attempt < kSpan; ++attempt) {
+    const auto port =
+        static_cast<uint16_t>(kBase + shard * kSpan + next++ % kSpan);
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     sockaddr_in address{};
     address.sin_family = AF_INET;
@@ -2257,6 +2274,7 @@ TEST_F(ClusterTest, TopologyChangesRefuseAnUnsettledCluster) {
 }
 
 TEST_F(ClusterTest, JoinFailsWhenTheDirectoryCannotBeSaved) {
+  if (::geteuid() == 0) GTEST_SKIP() << "root may write everywhere";
   StartAll(3);
   Name(4);
   const auto dir = Dir(3);
