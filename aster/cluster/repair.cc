@@ -270,6 +270,14 @@ void ClusterCatalog::MaintenanceLoop() {
 }
 
 bool ClusterCatalog::Maintain() {
+  if (records_due_.exchange(false)) {
+    // A refused record is learned from a voter, not from the node that sent it.
+    if (!RefreshFromVoters().ok()) {
+      records_due_.store(true);
+      return false;
+    }
+    return true;
+  }
   bool more = MaintainTopology();
   for (const EntryPtr& entry : Entries()) {
     if (Stopping()) return false;

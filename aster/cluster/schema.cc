@@ -359,6 +359,11 @@ Status ClusterCatalog::Refresh() const {
   return RefreshFromVoters();
 }
 
+void ClusterCatalog::NeedRecords() const {
+  records_due_.store(true);
+  Wake();
+}
+
 Status ClusterCatalog::RefreshFromVoters() const {
   Writer payload;
   {
@@ -402,17 +407,31 @@ Status ClusterCatalog::AllowPushedLearn(const Record& record,
                                  " is not a member of the cluster");
     }
     const RecordPtr known = Known(record.name);
-    if (known == nullptr || known->seq == 0) {
+    const uint64_t known_seq = known == nullptr ? 0 : known->seq;
+    if (known_seq == 0) {
       Record none;
       none.name = record.name;
       none.info.name = record.name;
-      return CheckCollectionChange(none, record);
-    }
-    if (record.seq > known->seq + 1) {
+      if (auto st = CheckCollectionChange(none, record); !st.ok()) return st;
+    } else if (record.seq > known_seq + 1) {
       return Status::InvalidArgument("malformed request");
+    } else if (record.seq == known_seq + 1) {
+      if (auto st = CheckCollectionChange(*known, record); !st.ok()) return st;
+    } else {
+      return Status::Ok();
     }
-    if (record.seq == known->seq + 1) {
-      return CheckCollectionChange(*known, record);
+    // A pushed collection record is not a decision. A voter learns the next
+    // one only after it has accepted that record. The others ask a voter.
+    const Member* const self = FindMember(*topology, self_);
+    if (self == nullptr || !self->voter) {
+      return Status::Unavailable("node " + self_ +
+                                 " asks a voter for the collection");
+    }
+    const EntryPtr entry = GetEntry(record.name);
+    std::lock_guard lock(mu_);
+    if (entry->value == nullptr || entry->value->seq != record.seq ||
+        entry->value->wire != Encoded(record)) {
+      return Status::InvalidArgument("malformed request");
     }
     return Status::Ok();
   }
@@ -956,10 +975,20 @@ Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
     for (const Member& member : next.topology) {
       if (!Contains(nodes, member.id)) nodes.push_back(member.id);
     }
-    const auto learned =
-        AskAll(kLearn, Encoded(next), nodes, nodes.size(),
-               std::min(deadline, Clock::now() + std::chrono::seconds(5)),
-               learned_enough);
+    // Voters learn the push once they have accepted it. The others learn it
+    // from a voter, so the push is repeated until the replicas have it.
+    const Clock::time_point learn_until =
+        std::min(deadline, Clock::now() + std::chrono::seconds(5));
+    std::vector<Answer> learned;
+    for (;;) {
+      learned = AskAll(kLearn, Encoded(next), nodes, nodes.size(), learn_until,
+                       learned_enough);
+      if (next.is_topology() || learned_enough(learned) ||
+          Clock::now() >= learn_until) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
     if (auto st = Learn(next); !st.ok()) return st;
     if (!refused.ok()) return refused;
     if (!next.is_topology() && !learned_enough(learned)) {

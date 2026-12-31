@@ -298,6 +298,9 @@ class ClusterCatalog : public CollectionStore {
   Status Refresh() const;
   // The same for a node that has not joined yet.
   Status RefreshFromVoters() const;
+  // A member that was asked for a record it has not learned asks the voters
+  // on the maintenance thread. The handler itself must not wait.
+  void NeedRecords() const;
   // Calls `each` for the records in an answer to kRecords, with the votes of
   // the node for them. False if the answer is malformed.
   struct Votes {
@@ -523,6 +526,7 @@ class ClusterCatalog : public CollectionStore {
   mutable bool work_waiting_ = false;
   // Makes the maintenance thread look for work at once.
   void Wake() const;
+  mutable std::atomic<bool> records_due_{false};
 
   // --- Gossip. The rest of this needs gossip_mu_ unless it says otherwise. ---
   mutable std::mutex gossip_mu_;

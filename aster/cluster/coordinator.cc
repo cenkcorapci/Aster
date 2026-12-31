@@ -467,8 +467,13 @@ Status ClusterCatalog::WriteRows(const std::string& name, std::vector<Row> rows,
     // Acknowledgements from before and after a move do not add up.
     if (LearnFrom(answers)) continue;
     if (!met(answers)) {
-      // Too few refused for that to be final.
+      // Too few refused for that to be final. A replica that has not learned
+      // the collection yet asks a voter, and this write can wait for that.
       const Status why = Failure(answers);
+      if (why.code() == StatusCode::kUnavailable && Clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        continue;
+      }
       return why.code() == StatusCode::kAborted
                  ? Status::Unavailable(why.message())
                  : why;
@@ -645,7 +650,11 @@ Result<Row> ClusterCatalog::ReadRow(const std::string& name, const RowId& id,
     const std::vector<Answer> answers =
         AskAll(kGet, payload.Take(), nodes, initial, deadline, met);
     if (LearnFrom(answers)) continue;
-    if (!met(answers)) return Failure(answers);
+    if (!met(answers)) {
+      // A replica that has not learned the collection yet asks a voter.
+      if (Clock::now() < deadline) continue;
+      return Failure(answers);
+    }
 
     // A tombstone with timestamp 0 stands for a document that nobody has.
     Row newest;
@@ -889,7 +898,14 @@ Result<std::vector<SearchHit>> ClusterCatalog::Find(
       return Status::Cancelled("query stopped");
     }
     if (LearnFrom(answers)) continue;
-    if (!met(answers)) return Failure(answers);
+    if (!met(answers)) {
+      // A replica that has not learned the collection yet asks a voter.
+      if (Clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        continue;
+      }
+      return Failure(answers);
+    }
     // One complete copy decides alone; there is nothing to compare.
     if (need.One()) {
       std::erase_if(answers, [&](const Answer& a) {

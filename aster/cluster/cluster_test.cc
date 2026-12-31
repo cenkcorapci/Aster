@@ -1501,6 +1501,7 @@ TEST_F(ClusterTest, StrangersCannotPushRecords) {
   }();
   ASSERT_GT(collection_seq, 0u);
   collection.seq = collection_seq + 1;
+  collection.stage = 2;
   collection.dropped = true;
   collection.replicas.clear();
   collection.replica_datacenters.clear();
@@ -1884,6 +1885,52 @@ TEST_F(ClusterTest, PushedTopologyMustAlreadyBeAccepted) {
   StartNode(3);
   ASSERT_TRUE(Eventually([&] { return At(3).Ready(); }));
   EXPECT_EQ(SeenBy(At(0)).size(), 4u);
+}
+
+TEST_F(ClusterTest, PushedCollectionMustAlreadyBeAccepted) {
+  StartAll(3);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
+  const NodeAddress node = ParseAddress(addresses_[0]).value();
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  Peer peer({"n2", "n1", node.host, node.port, "secret"});
+  Writer ask;
+  ask.U64(0);
+  ask.Bool(true);
+  const Reply records = peer.Call(2, ask.str(), deadline, true);
+  ASSERT_TRUE(records.status.ok()) << records.status.message();
+  Record collection;
+  {
+    Reader in(records.body);
+    (void)in.Bool();
+    (void)in.U64();
+    const uint32_t n = in.U32();
+    for (uint32_t i = 0; i < n; ++i) {
+      auto known = DecodeRecord(&in);
+      for (int vote = 0; vote < 2; ++vote) {
+        (void)in.U64();
+        (void)in.String();
+      }
+      if (in.Bool()) (void)DecodeRecord(&in);
+      if (known.ok() && known.value().name == "c") {
+        collection = std::move(known).value();
+      }
+    }
+  }
+  ASSERT_GT(collection.seq, 0u);
+  Record drop = collection;
+  drop.seq = collection.seq + 1;
+  drop.stage = collection.stage + 1;
+  drop.dropped = true;
+  drop.replicas.clear();
+  drop.target.clear();
+  drop.replica_datacenters.clear();
+  Writer push;
+  Encode(drop, &push);
+  EXPECT_EQ(peer.Call(5, push.str(), deadline, true).status.code(),
+            StatusCode::kInvalidArgument);
+  EXPECT_TRUE(At(0).Describe("c").ok());
+  ASSERT_TRUE(At(0).DropCollection("c").ok());
+  EXPECT_FALSE(At(0).Describe("c").ok());
 }
 
 TEST_F(ClusterTest, VotesBindTheSenderAndRefuseIllegalTopology) {
@@ -2507,7 +2554,8 @@ TEST_F(ClusterTest, JoinSeesATopologyChangeWhileFinishing) {
 TEST_F(ClusterTest, RetireLearnsAVoterThatStillHasTheOldCopies) {
   StartAll(7);
   ASSERT_TRUE(At(0).CreateCollection(Plain("c", 4)).ok());
-  ASSERT_TRUE(Put(0, "row", 3, Consistency::kAll).ok());
+  const Status wrote = Put(0, "row", 3, Consistency::kAll);
+  ASSERT_TRUE(wrote.ok()) << wrote.message();
   std::string extra;
   for (const NodeState& node : SeenBy(At(0))) {
     if (!node.voter) extra = node.id;

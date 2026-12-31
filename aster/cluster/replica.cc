@@ -92,6 +92,11 @@ Reply ClusterCatalog::Handle(uint8_t op, std::string_view payload,
       const auto record = DecodeRecord(&in);
       if (!record.ok() || !in.Done()) return Malformed();
       if (auto st = AllowPushedLearn(record.value(), from); !st.ok()) {
+        const RecordPtr known = Known(record.value().name);
+        if (FindMember(*Topology(), self_) != nullptr &&
+            (known == nullptr || record.value().seq > known->seq)) {
+          NeedRecords();
+        }
         return Refuse(st);
       }
       return Refuse(Learn(record.value(), /*sync_topology=*/true));
@@ -165,6 +170,11 @@ bool ClusterCatalog::Admit(const KnownRecord& record, const std::string& from,
     return false;
   }
   if (auto st = AllowPushedLearn(record, from); !st.ok()) {
+    const RecordPtr known = Known(record.name);
+    if (FindMember(*Topology(), self_) != nullptr &&
+        (known == nullptr || record.seq > known->seq)) {
+      NeedRecords();
+    }
     *reply = Refuse(st);
     return false;
   }
