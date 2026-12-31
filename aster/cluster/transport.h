@@ -61,8 +61,9 @@ class InternodeServer {
     // Called on the connection thread, and must not wait for other nodes.
     std::function<std::string(const Greeting& greeting, std::string* confirm)>
         admit;
-    // After the greeting was accepted. May write the sender's public key.
-    std::function<void(const Greeting& greeting)> admitted;
+    // After the greeting was accepted. `confirmed` is true when the member
+    // confirmed the nonce. May write the sender's public key.
+    std::function<void(const Greeting& greeting, bool confirmed)> admitted;
     // True if `from` is a member of the cluster this node knows.
     std::function<bool(const std::string& from)> member;
     // False if this connection must end: the id is a member, and the key

@@ -39,7 +39,8 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 - A member whose key changed confirms the greeting at the address that member
   bound, not at an address gossip heard. The topology records the address a
   node joined with, and a later accepted greeting may bind another one. A
-  caller that is not the member cannot choose that address.
+  caller that is not the member cannot choose that address. A join that is
+  not accepted does not keep that address.
 - Gossip from a node that is not a member cannot pose as a duplicate of this node.
 - A topology accept cannot replace a newer value that a voter has not learned yet.
 - A pushed collection record has to be the next legal change of that collection.

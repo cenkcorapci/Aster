@@ -49,11 +49,17 @@ std::string ClusterCatalog::AdmitGreeting(const Greeting& greeting,
   return {};
 }
 
-void ClusterCatalog::RememberGreeting(const Greeting& greeting) {
+void ClusterCatalog::RememberGreeting(const Greeting& greeting,
+                                      bool confirmed) {
   // Only a current member's key is kept. A greeting before that would let a
   // caller plant a key and then speak as the member.
   const RecordPtr topology = Topology();
   if (FindMember(*topology, greeting.from) == nullptr) return;
+  // The id may have become a member after a greeting that needed no
+  // confirmation. A new key is kept only when that member confirmed it.
+  if (identity_->Known(greeting.from) != greeting.public_key && !confirmed) {
+    return;
+  }
   const bool key_changed =
       identity_->RememberKey(greeting.from, greeting.public_key);
   bool address_changed = false;
@@ -772,17 +778,22 @@ Reply ClusterCatalog::QueueJoin(std::string_view payload,
     }
     return {Status::Ok(), false, {}};
   }
-  // The first address that asks to join is the one a later greeting confirms
-  // at. Gossip is not that address: another caller can speak that id first.
-  if (!BindAddress(from, asked.address)) {
-    return {Status::Unavailable("a node with the id " + from + " runs at " +
-                                BoundAddress(from)),
-            false,
-            {}};
-  }
+  // A join that is still waiting keeps the address it asked with. The
+  // address is bound only when the node becomes a member, so a refused
+  // join cannot hold the id.
   {
     std::lock_guard lock(admit_mu_);
-    if (admissions_.size() >= 64 && !admissions_.contains(from)) {
+    if (const auto pending = admissions_.find(from);
+        pending != admissions_.end()) {
+      if (pending->second.address != asked.address) {
+        return {Status::Unavailable("a node with the id " + from + " runs at " +
+                                    pending->second.address),
+                false,
+                {}};
+      }
+      return {Status::Ok(), false, {}};
+    }
+    if (admissions_.size() >= 64) {
       return {Status::Unavailable("too many nodes are joining"), false, {}};
     }
     admissions_[from] = std::move(asked);

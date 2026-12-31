@@ -343,6 +343,7 @@ void InternodeServer::Serve(int fd) {
     greeting.nonce = std::string(hello.Bytes());
   }
   std::string error;
+  bool confirmed = false;
   if (magic != kMagic || !SameKey(key, options_.key)) {
     error = "wrong cluster key";
   } else if (protocol != kProtocol) {
@@ -373,10 +374,13 @@ void InternodeServer::Serve(int fd) {
     } else if (options_.admit) {
       std::string confirm;
       error = options_.admit(greeting, &confirm);
-      if (error.empty() && !confirm.empty() &&
-          !ConfirmNonce(confirm, options_.key, options_.node_id, from,
-                        greeting.nonce, hello_by, stopped)) {
-        error = "node " + from + " did not confirm the greeting";
+      if (error.empty() && !confirm.empty()) {
+        if (!ConfirmNonce(confirm, options_.key, options_.node_id, from,
+                          greeting.nonce, hello_by, stopped)) {
+          error = "node " + from + " did not confirm the greeting";
+        } else {
+          confirmed = true;
+        }
       }
     }
     const bool keep = options_.member && options_.member(from);
@@ -389,7 +393,7 @@ void InternodeServer::Serve(int fd) {
       !error.empty()) {
     return;
   }
-  if (options_.admitted) options_.admitted(greeting);
+  if (options_.admitted) options_.admitted(greeting, confirmed);
   // The cluster may become known after the greeting. A connection that
   // named a member then has to carry that member's stored key.
   const auto still_bound = [&] {

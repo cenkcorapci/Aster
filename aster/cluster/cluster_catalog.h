@@ -379,7 +379,7 @@ class ClusterCatalog : public CollectionStore {
                             std::string* confirm) const;
   // Stores the public key of a member whose greeting was accepted, and the
   // address that greeting named.
-  void RememberGreeting(const Greeting& greeting);
+  void RememberGreeting(const Greeting& greeting, bool confirmed);
   // Address a changed member key must confirm at. Empty if none is bound.
   std::string BoundAddress(const std::string& id) const;
   // Bound address, or the address the topology recorded when the node joined.

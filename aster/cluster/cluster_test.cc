@@ -2371,6 +2371,35 @@ TEST_F(ClusterTest, AStoppedMemberCannotBeConfirmedAtAPlantedAddress) {
   fake.Stop();
 }
 
+TEST_F(ClusterTest, AFailedJoinDoesNotKeepTheAddress) {
+  StartAll(2);
+  StopNode(1);
+  const NodeAddress node = ParseAddress(addresses_[0]).value();
+  Peer impostor(Stranger("n3", "n1", node, "secret"));
+  const std::string planted = "127.0.0.1:" + std::to_string(FreePort());
+  Writer admit;
+  admit.Bytes(planted);
+  admit.Bytes("dc1");
+  admit.Bytes("rack1");
+  // The voter queues the join, then cannot propose it without the other voter.
+  EXPECT_TRUE(impostor
+                  .Call(22, admit.str(), Clock::now() + std::chrono::seconds(2),
+                        /*even_if_down=*/true)
+                  .status.ok());
+  std::this_thread::sleep_for(std::chrono::seconds(6));
+  StartNode(1);
+  ASSERT_TRUE(AllReady());
+  Name(3);
+  StartNode(2);
+  ASSERT_TRUE(AllReady());
+  const auto seen = SeenBy(At(0));
+  const auto n3 =
+      std::find_if(seen.begin(), seen.end(),
+                   [](const NodeState& state) { return state.id == "n3"; });
+  ASSERT_NE(n3, seen.end());
+  EXPECT_EQ(n3->address, addresses_[2]);
+}
+
 TEST_F(ClusterTest, RestartWithTheWrongDataCenterWaits) {
   datacenters_ = {"west", "west", "west"};
   StartAll(3);

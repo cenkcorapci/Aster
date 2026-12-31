@@ -183,8 +183,8 @@ Status ClusterCatalog::Start(Catalog::Options local) {
   server.admit = [this](const Greeting& greeting, std::string* confirm) {
     return AdmitGreeting(greeting, confirm);
   };
-  server.admitted = [this](const Greeting& greeting) {
-    RememberGreeting(greeting);
+  server.admitted = [this](const Greeting& greeting, bool confirmed) {
+    RememberGreeting(greeting, confirmed);
   };
   server.member = [this](const std::string& from) {
     const RecordPtr topology = Topology();

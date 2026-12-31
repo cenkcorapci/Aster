@@ -266,7 +266,8 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   that address, and a member is dialled there rather than at an address gossip
   heard. A greeting accepted before the cluster is known, or before that id is
   a member, does not become the member's key. Addresses heard then are dropped
-  when the cluster becomes known. A replay of a greeting is refused.
+  when the cluster becomes known. A join that is not accepted does not keep
+  the address it asked with. A replay of a greeting is refused.
   A node that is not a member cannot rewrite another node's address. A node that does not
   know the cluster yet learns the topology by asking a seed or a voter, and ignores a
   topology that is pushed to it. Until then, gossip that did not come from a seed this
