@@ -1829,6 +1829,8 @@ TEST(ClusterBallot, AFarReplyOrPromiseIsNotAdopted) {
   EXPECT_EQ(RecoveredPromise({5, 6, UINT64_MAX}), 6u);
   EXPECT_EQ(RecoveredPromise({5, 5 + kMaxBallotJump + 1}), 5u);
   EXPECT_EQ(RecoveredPromise({UINT64_MAX}), 0u);
+  EXPECT_EQ(RecoveredPromise({std::numeric_limits<uint64_t>::max() - 1}), 0u);
+  EXPECT_EQ(RecoveredPromise({std::numeric_limits<uint64_t>::max() - 2}), 0u);
   EXPECT_EQ(RecoveredPromise({5 + kMaxBallotJump + 1}, 5), 0u);
   EXPECT_EQ(RecoveredPromise({6}, 5), 6u);
 }
@@ -1852,6 +1854,24 @@ TEST(ClusterIdentity, AGreetingNonceStaysRefused) {
   EXPECT_FALSE(identity.value()->AcceptNonce(nonce(kBurst), false));
   EXPECT_TRUE(identity.value()->AcceptNonce(nonce(kBurst), true));
   EXPECT_FALSE(identity.value()->AcceptNonce(nonce(kBurst), true));
+}
+
+TEST(ClusterIdentity, AGreetingNonceStaysRefusedAfterRestart) {
+  const auto dir = std::filesystem::path(::testing::TempDir()) /
+                   ("nonce_" + std::to_string(::getpid()));
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  const std::string nonce(kNodeNonceBytes, 'r');
+  {
+    auto identity = NodeIdentity::Open(dir.string());
+    ASSERT_TRUE(identity.ok()) << identity.status().message();
+    EXPECT_TRUE(identity.value()->AcceptNonce(nonce, true));
+    EXPECT_FALSE(identity.value()->AcceptNonce(nonce, true));
+  }
+  auto again = NodeIdentity::Open(dir.string());
+  ASSERT_TRUE(again.ok()) << again.status().message();
+  EXPECT_FALSE(again.value()->AcceptNonce(nonce, true));
+  std::filesystem::remove_all(dir);
 }
 
 TEST(ClusterIdentity, ASeedNonceCanBeConfirmed) {
@@ -2539,6 +2559,51 @@ TEST_F(ClusterTest, APlantedAddressDoesNotConfirmAMember) {
   EXPECT_FALSE(refused.status.ok()) << refused.status.message();
   fake.Stop();
   EXPECT_TRUE(AllReady());
+}
+
+TEST_F(ClusterTest, ASeedAnswerSpeaksOnlyAsTheMemberAtThatAddress) {
+  StartAll(3);
+  StopNode(1);
+  StopNode(2);
+  const uint16_t port = PortOf(addresses_[2]);
+  InternodeServer fake({.host = "127.0.0.1",
+                        .port = port,
+                        .node_id = "n3",
+                        .address = addresses_[2],
+                        .key = "secret",
+                        .identity = stranger_.get()},
+                       [address = addresses_[2]](uint8_t op, std::string_view,
+                                                 const std::string&) {
+                         if (op != 1) return Reply{Status::Ok(), false, {}};
+                         GossipWire spoken;
+                         spoken.from = "n2";
+                         EndpointState claimed;
+                         claimed.heartbeat.generation =
+                             static_cast<int64_t>(WallMs()) + 1'000'000;
+                         claimed.heartbeat.version = 1;
+                         claimed.app.address = address;
+                         claimed.app.joined = true;
+                         claimed.app.ready = true;
+                         spoken.states["n2"] = claimed;
+                         Writer out;
+                         Encode(spoken, &out);
+                         return Reply{Status::Ok(), false, out.Take()};
+                       });
+  ASSERT_TRUE(fake.Start().ok());
+  const auto until = Clock::now() + std::chrono::seconds(3);
+  while (Clock::now() < until) {
+    const auto seen = SeenBy(At(0));
+    const auto n2 =
+        std::find_if(seen.begin(), seen.end(),
+                     [](const NodeState& state) { return state.id == "n2"; });
+    ASSERT_NE(n2, seen.end());
+    EXPECT_EQ(n2->address, addresses_[1]);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  fake.Stop();
+  StartNode(1);
+  StartNode(2);
+  ASSERT_TRUE(AllReady());
 }
 
 TEST_F(ClusterTest, AStoppedMemberCannotBeConfirmedAtAPlantedAddress) {

@@ -48,6 +48,9 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   forgotten while that greeting can still be replayed. After the cluster is
   known, a record is learned only when a quorum of the voters reported it.
   A refresh waits until the voters agree on each record, not only the topology.
+  After the cluster is known, a seed answer counts only as the member whose
+  bound address is that seed. A greeting nonce stays refused after the node
+  restarts. A recovered promise that leaves no later ballot is not adopted.
 - Gossip from a node that is not a member cannot pose as a duplicate of this node.
 - A topology accept cannot replace a newer value that a voter has not learned yet.
 - A pushed collection record has to be the next legal change of that collection.
@@ -58,8 +61,8 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   answer starts that refresh instead of installing the record it carried.
 - A voter learns a pushed collection record only after it has accepted that
   record. The other nodes learn it from a voter.
-- Once a node knows the cluster, a seed answer counts only as the member at
-  that seed's address.
+- Once a node knows the cluster, a seed answer counts only as the member
+  whose bound address is that seed.
 - A node that is not a member cannot hold up columns, expiry or virtual nodes
   by gossiping an older release.
 

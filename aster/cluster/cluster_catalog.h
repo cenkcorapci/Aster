@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -56,17 +57,23 @@ inline bool BallotReplyAdoptable(uint64_t round, uint64_t seen) {
 }
 
 // Highest promised round that is not farther ahead of the other reports
-// than an honest ballot moves. A report of the largest round is dropped.
+// than an honest ballot moves. A round that cannot be followed by another
+// ballot is dropped: the next proposal would be the largest round, or past it.
 inline uint64_t RecoveredPromise(const std::vector<uint64_t>& rounds,
                                  uint64_t seen = 0) {
   uint64_t best = 0;
   for (size_t i = 0; i < rounds.size(); ++i) {
     const uint64_t round = rounds[i];
-    if (round == 0 || round == UINT64_MAX) continue;
+    if (round == 0 || round >= std::numeric_limits<uint64_t>::max() - 2) {
+      continue;
+    }
     uint64_t others = 0;
     bool any_other = false;
     for (size_t j = 0; j < rounds.size(); ++j) {
-      if (j == i || rounds[j] == 0 || rounds[j] == UINT64_MAX) continue;
+      if (j == i || rounds[j] == 0 ||
+          rounds[j] >= std::numeric_limits<uint64_t>::max() - 2) {
+        continue;
+      }
       others = std::max(others, rounds[j]);
       any_other = true;
     }

@@ -276,8 +276,9 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   prepare or accept a topology ballot. A joining node asks a member to add it.
   A ballot round far ahead of the round already promised is refused. A voter
   reply or a recovered promise that is far ahead of the others is not
-  adopted. A greeting nonce is not forgotten while that greeting can still
-  be replayed. After the cluster is known, a record is learned only when a
+  adopted. A recovered promise that leaves no later ballot is not adopted.
+  A greeting nonce is not forgotten while that greeting can still be
+  replayed, including after the node restarts. After the cluster is known, a record is learned only when a
   quorum of the voters reported it. A refresh waits until the voters agree
   on each record, not only the topology.
   Gossip from a
@@ -292,7 +293,8 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   starts that refresh instead of installing the record it carried. A voter
   learns a pushed collection record only after it has accepted that record;
   the other nodes learn it from a voter. Once a node knows the cluster, a
-  seed answer counts only as the member at that seed's address. A node that
+  seed answer counts only as the member whose bound address is that seed.
+  The answer does not choose the member. A node that
   is not a member cannot hold up columns, expiry or virtual nodes by
   gossiping an older release.
   The traffic is not encrypted. Keep their port inside a private network, or use

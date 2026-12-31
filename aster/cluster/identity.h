@@ -86,9 +86,14 @@ class NodeIdentity {
   };
   std::map<std::string, Pending, std::less<>> pending_;
   struct Seen {
-    std::chrono::steady_clock::time_point until;
+    // Unix seconds. Wall time, so a restart still refuses the greeting.
+    uint64_t until = 0;
   };
   std::map<std::string, Seen, std::less<>> seen_;
+  // Empty when the key is not written down. Otherwise the accepted nonces.
+  std::string seen_path_;
+  Status LoadSeen();
+  Status SaveSeen() const;
   std::map<std::string, std::string> keys_;
   double join_tokens_ = 0;
   std::chrono::steady_clock::time_point join_tokens_at_{};

@@ -32,7 +32,15 @@ constexpr auto kNonceLife = std::chrono::seconds(10);
 // A greeting may be an hour off, the same skew the rest of the cluster
 // allows. The nonce stays remembered for twice that, so a replay is refused
 // for as long as the greeting's time would still be accepted.
-constexpr auto kSeenLife = std::chrono::hours(2);
+constexpr uint64_t kSeenLifeSeconds = 2 * 3600;
+constexpr std::string_view kSeenHeader = "ASTER-SEEN-1\n";
+
+uint64_t WallSeconds() {
+  return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::seconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count());
+}
 constexpr size_t kMaxPending = 4096;
 constexpr size_t kMaxSeen = 65536;
 // A caller that is not a member is limited so the nonce table cannot fill
@@ -99,6 +107,8 @@ Result<std::unique_ptr<NodeIdentity>> NodeIdentity::Open(
                                  kNodePublicKeyBytes);
     identity->secret_key_.assign(reinterpret_cast<char*>(secret_key),
                                  kNodeSecretKeyBytes);
+    identity->seen_path_ = data_dir + "/SEEN";
+    if (auto st = identity->LoadSeen(); !st.ok()) return st;
     return identity;
   }
   if (auto st = identity->Generate(); !st.ok()) return st;
@@ -109,6 +119,8 @@ Result<std::unique_ptr<NodeIdentity>> NodeIdentity::Open(
   if (::chmod(path.c_str(), 0600) != 0) {
     return Status::IoError("cannot restrict " + path);
   }
+  identity->seen_path_ = data_dir + "/SEEN";
+  if (auto st = identity->LoadSeen(); !st.ok()) return st;
   return identity;
 }
 
@@ -172,7 +184,8 @@ bool NodeIdentity::Confirm(std::string_view nonce, std::string_view confirmer) {
 
 bool NodeIdentity::AcceptNonce(std::string_view nonce, bool keep) {
   if (nonce.size() != kNodeNonceBytes) return false;
-  const auto now = std::chrono::steady_clock::now();
+  const auto steady = std::chrono::steady_clock::now();
+  const uint64_t now = WallSeconds();
   std::lock_guard lock(mu_);
   // Expired nonces are dropped when the table is full. Until then a replay
   // is still refused, and each greeting does not scan the whole table.
@@ -193,19 +206,74 @@ bool NodeIdentity::AcceptNonce(std::string_view nonce, bool keep) {
   if (!keep) {
     if (join_tokens_at_.time_since_epoch().count() == 0) {
       join_tokens_ = kJoinGreetingBurst;
-      join_tokens_at_ = now;
+      join_tokens_at_ = steady;
     }
     const double elapsed =
-        std::chrono::duration<double>(now - join_tokens_at_).count();
+        std::chrono::duration<double>(steady - join_tokens_at_).count();
     join_tokens_ = std::min(kJoinGreetingBurst,
                             join_tokens_ + elapsed * kJoinGreetingsPerSecond);
-    join_tokens_at_ = now;
+    join_tokens_at_ = steady;
     if (join_tokens_ < 1) return false;
     join_tokens_ -= 1;
   }
   if (seen_.size() >= kMaxSeen) return false;
-  seen_[std::string(nonce)] = Seen{now + kSeenLife};
+  seen_[std::string(nonce)] = Seen{now + kSeenLifeSeconds};
+  // Written down before the greeting is accepted, so a restart still
+  // refuses a replay of that greeting.
+  if (auto st = SaveSeen(); !st.ok()) {
+    seen_.erase(std::string(nonce));
+    return false;
+  }
   return true;
+}
+
+Status NodeIdentity::LoadSeen() {
+  if (seen_path_.empty()) return Status::Ok();
+  std::ifstream file(seen_path_, std::ios::binary);
+  if (!file) return Status::Ok();
+  std::string text((std::istreambuf_iterator<char>(file)),
+                   std::istreambuf_iterator<char>());
+  const Status bad = Status::Corruption("damaged file " + seen_path_);
+  if (!text.starts_with(kSeenHeader)) return bad;
+  Reader in(std::string_view(text).substr(kSeenHeader.size()));
+  const uint32_t n = in.Count(kNodeNonceBytes + 8);
+  const uint64_t now = WallSeconds();
+  std::map<std::string, Seen, std::less<>> seen;
+  for (uint32_t i = 0; i < n; ++i) {
+    std::string nonce = in.String();
+    const uint64_t until = in.U64();
+    if (!in.ok() || nonce.size() != kNodeNonceBytes) return bad;
+    if (until > now) seen[std::move(nonce)] = Seen{until};
+  }
+  if (!in.Done()) return bad;
+  std::lock_guard lock(mu_);
+  seen_ = std::move(seen);
+  return Status::Ok();
+}
+
+Status NodeIdentity::SaveSeen() const {
+  if (seen_path_.empty()) return Status::Ok();
+  const uint64_t now = WallSeconds();
+  Writer out;
+  uint32_t kept = 0;
+  for (const auto& [nonce, seen] : seen_) {
+    (void)nonce;
+    if (seen.until > now) ++kept;
+  }
+  out.U32(kept);
+  for (const auto& [nonce, seen] : seen_) {
+    if (seen.until <= now) continue;
+    out.Bytes(nonce);
+    out.U64(seen.until);
+  }
+  const Status written =
+      WriteFileAtomic(seen_path_, std::string(kSeenHeader) + out.str(),
+                      /*sync=*/true);
+  if (!written.ok()) return written;
+  if (::chmod(seen_path_.c_str(), 0600) != 0) {
+    return Status::IoError("cannot restrict " + seen_path_);
+  }
+  return Status::Ok();
 }
 
 std::string NodeIdentity::Known(const std::string& id) const {

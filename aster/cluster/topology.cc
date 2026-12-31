@@ -436,14 +436,18 @@ bool ClusterCatalog::GossipAnswered(const Reply& reply, Peer* seed,
   // seed. It must not claim another id.
   if (!asked.empty() && message.from != asked) return false;
   // A seed is greeted without an id. Once this node knows the cluster, that
-  // answer counts only as the member that says it is at the seed's address.
+  // answer counts only as the member whose bound address is the seed. The
+  // reply must not choose which member that is.
   if (seed != nullptr && Topology()->seq > 0) {
-    const auto spoken = message.states.find(message.from);
-    if (FindMember(*Topology(), message.from) == nullptr ||
-        spoken == message.states.end() ||
-        spoken->second.app.address != seed->address()) {
-      return false;
+    std::string owner;
+    const RecordPtr topology = Topology();
+    for (const Member& member : topology->topology) {
+      if (DialAddress(member.id) == seed->address()) {
+        owner = member.id;
+        break;
+      }
     }
+    if (owner.empty() || message.from != owner) return false;
   }
   if (message.has_topology) cluster_exists_.store(true);
   MergeGossip(message, /*from_seed=*/seed != nullptr);
@@ -964,8 +968,22 @@ RecordPtr ClusterCatalog::TakeOver() {
     join_error_ = "waiting for the voters to recover and agree on the records";
     return nullptr;
   }
+  {
+    std::lock_guard lock(mu_);
+    for (const auto& voters : voter_sets()) {
+      const auto count = std::count_if(
+          voters.begin(), voters.end(),
+          [&](const std::string& id) { return recovered.contains(id); });
+      if (static_cast<size_t>(count) < Quota(voters.size())) {
+        join_error_ =
+            "waiting for other voters to recover the records and promises";
+        return nullptr;
+      }
+    }
+  }
   // A voter that reports a promise far ahead of the others must not freeze
-  // the node that is recovering its disk.
+  // the node that is recovering its disk. A promise is kept only after
+  // enough voters have answered, so one reply cannot raise it and then fail.
   std::map<std::string, std::vector<Ballot>> promises;
   for (const auto& [node, records] : heard) {
     (void)node;
@@ -993,18 +1011,6 @@ RecordPtr ClusterCatalog::TakeOver() {
     std::lock_guard lock(mu_);
     max_round_ = std::max(max_round_.load(), adopted.round);
     entry->promised = std::max(entry->promised, adopted);
-  }
-
-  std::lock_guard lock(mu_);
-  for (const auto& voters : voter_sets()) {
-    const auto count = std::count_if(
-        voters.begin(), voters.end(),
-        [&](const std::string& id) { return recovered.contains(id); });
-    if (static_cast<size_t>(count) < Quota(voters.size())) {
-      join_error_ =
-          "waiting for other voters to recover the records and promises";
-      return nullptr;
-    }
   }
   return topology_->known;
 }
