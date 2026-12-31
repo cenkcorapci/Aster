@@ -59,10 +59,10 @@ class NodeIdentity {
   // seed.
   bool Confirm(std::string_view nonce, std::string_view confirmer);
   // Records a nonce from a greeting this node accepted. False if it was
-  // already used, or if too many member nonces are still remembered. `keep`
-  // is a greeting from a member: those nonces stay when the table is full,
-  // and the others are dropped first. A greeting that is not from a member
-  // drops the oldest nonce that is not a member's, so a join can still greet.
+  // already used, if too many nonces are still remembered, or if a caller
+  // that is not a member is greeting faster than the join limit. `keep` is
+  // a greeting from a member. A nonce still inside the window is not
+  // forgotten: that greeting could be replayed.
   bool AcceptNonce(std::string_view nonce, bool keep);
 
   std::string Known(const std::string& id) const;
@@ -87,10 +87,11 @@ class NodeIdentity {
   std::map<std::string, Pending, std::less<>> pending_;
   struct Seen {
     std::chrono::steady_clock::time_point until;
-    bool keep = false;
   };
   std::map<std::string, Seen, std::less<>> seen_;
   std::map<std::string, std::string> keys_;
+  double join_tokens_ = 0;
+  std::chrono::steady_clock::time_point join_tokens_at_{};
 };
 
 // The bytes a greeting signs. The shared key is not among them.

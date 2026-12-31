@@ -43,8 +43,9 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   not accepted does not keep that address.
 - A ballot round far ahead of the round already promised is refused, so a
   member cannot freeze later changes. A voter reply or a recovered promise
-  that is far ahead of the others is not adopted. A full greeting nonce
-  table still admits a join.
+  that is far ahead of the others is not adopted. A greeting nonce is not
+  forgotten while that greeting can still be replayed. After the cluster is
+  known, a record is learned only when a quorum of the voters reported it.
 - Gossip from a node that is not a member cannot pose as a duplicate of this node.
 - A topology accept cannot replace a newer value that a voter has not learned yet.
 - A pushed collection record has to be the next legal change of that collection.

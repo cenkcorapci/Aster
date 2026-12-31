@@ -370,19 +370,147 @@ Status ClusterCatalog::RefreshFromVoters() const {
   const auto joined = [](const Answer& answer) {
     return answer.reply.ok() && Reader(answer.reply.body).Bool();
   };
+  uint64_t mine = 0;
+  {
+    std::lock_guard lock(mu_);
+    mine = RecordsDigestLocked();
+  }
   const Judge judge = [&](const std::vector<Answer>& answers) {
-    return static_cast<size_t>(
-               std::count_if(answers.begin(), answers.end(), joined)) >= others;
+    const size_t heard = static_cast<size_t>(
+        std::count_if(answers.begin(), answers.end(), joined));
+    if (heard < others) return false;
+    // The same digest means the voter has nothing newer to send.
+    bool unchanged = true;
+    std::map<std::string, size_t> same;
+    for (const Answer& answer : answers) {
+      if (!joined(answer)) continue;
+      Reader in(answer.reply.body);
+      (void)in.Bool();
+      const uint64_t digest = in.U64();
+      const uint32_t n = in.U32();
+      if (digest != mine || n != 0) unchanged = false;
+      (void)ForEachRecord(answer.reply.body, [&](Record known, Votes) {
+        if (known.is_topology()) ++same[Encoded(known)];
+      });
+    }
+    if (unchanged) return true;
+    // A jump is learned only after the voters agree. Wait for the rest when
+    // the answers so far do not.
+    if (heard == nodes.size()) return true;
+    const RecordPtr topology = Topology();
+    const Member* const self = FindMember(*topology, self_);
+    if (self != nullptr && self->voter) ++same[Encoded(*topology)];
+    for (const auto& [wire, count] : same) {
+      (void)wire;
+      if (count >= Quorum(VotersOf(*topology).size())) return true;
+    }
+    return false;
   };
   const std::vector<Answer> answers =
       AskAll(kRecords, payload.Take(), nodes, nodes.size(), Deadline(), judge);
   if (!judge(answers)) {
     return Status::Unavailable("cannot reach a majority of the voters");
   }
-  for (const Answer& answer : answers) {
-    if (joined(answer)) LearnAll(answer.reply.body, answer.node);
+  if (!LearnAgreed(answers)) {
+    return Status::Unavailable("the voters do not agree on the topology");
   }
   return Status::Ok();
+}
+
+bool ClusterCatalog::LearnAgreed(const std::vector<Answer>& answers) const {
+  const RecordPtr topology = Topology();
+  // Before the cluster is known, the seed that was asked teaches the topology.
+  if (topology->seq == 0) {
+    for (const Answer& answer : answers) {
+      if (answer.reply.ok() && Reader(answer.reply.body).Bool()) {
+        LearnAll(answer.reply.body, answer.node);
+      }
+    }
+    return Topology()->seq > 0;
+  }
+  const std::vector<std::string> voters = VotersOf(*topology);
+  if (voters.empty()) return false;
+  const size_t need = Quorum(voters.size());
+  const auto eligible = [&](const std::string& id) {
+    if (id == self_) {
+      const Member* const self = FindMember(*topology, self_);
+      return self != nullptr && self->voter;
+    }
+    const Member* const member = FindMember(*topology, id);
+    if (member != nullptr && member->voter) return true;
+    return !topology->settled && Contains(topology->previous_voters, id);
+  };
+  // name -> record bytes -> voters that reported those bytes
+  std::map<std::string, std::map<std::string, std::set<std::string>>> heard;
+  std::map<std::string, std::map<std::string, Record>> records;
+  std::set<std::string> answered;
+  bool saw_records = false;
+  const auto note = [&](const std::string& from, const Record& known) {
+    if (known.seq == 0) return;
+    const std::string wire = Encoded(known);
+    heard[known.name][wire].insert(from);
+    records[known.name][wire] = known;
+  };
+  if (eligible(self_)) {
+    answered.insert(self_);
+    // known is replaced under mu_. Copy the records before encoding them.
+    std::vector<RecordPtr> mine;
+    {
+      std::lock_guard lock(mu_);
+      mine.reserve(entries_.size());
+      for (const auto& [_, entry] : entries_) mine.push_back(entry->known);
+    }
+    for (const RecordPtr& known : mine) note(self_, *known);
+  }
+  for (const Answer& answer : answers) {
+    if (!answer.reply.ok() || !Reader(answer.reply.body).Bool()) continue;
+    if (!eligible(answer.node)) continue;
+    answered.insert(answer.node);
+    std::set<std::string> once;
+    const bool valid =
+        ForEachRecord(answer.reply.body, [&](Record known, Votes) {
+          if (!once.insert(known.name).second) return;
+          saw_records = true;
+          note(answer.node, known);
+        });
+    if (!valid) answered.erase(answer.node);
+  }
+  bool others_answered = true;
+  for (const std::string& voter : voters) {
+    if (voter != self_ && !answered.contains(voter)) others_answered = false;
+  }
+  bool topology_agreed = false;
+  for (const auto& [name, by_wire] : heard) {
+    const Record* chosen = nullptr;
+    size_t chosen_reports = 0;
+    for (const auto& [wire, from] : by_wire) {
+      const Record& record = records[name][wire];
+      const bool quorum = from.size() >= need;
+      // Every other voter answered and they reported the same record. A
+      // two-voter cluster recovers from the one copy that remains.
+      const size_t others_reported =
+          from.size() - (from.contains(self_) ? 1 : 0);
+      const size_t others_heard =
+          answered.size() - (answered.contains(self_) ? 1 : 0);
+      const bool only_copy = others_answered && others_heard > 0 &&
+                             others_reported == others_heard &&
+                             others_heard < need;
+      if (!quorum && !only_copy) continue;
+      if (chosen == nullptr || record.seq > chosen->seq ||
+          (record.seq == chosen->seq && from.size() > chosen_reports)) {
+        chosen = &record;
+        chosen_reports = from.size();
+      }
+    }
+    if (chosen == nullptr) continue;
+    if (chosen->is_topology()) topology_agreed = true;
+    (void)Learn(*chosen);
+  }
+  const RecordPtr known = Topology();
+  // The voters answered with the digest this node already has, so there is
+  // no newer record to agree on.
+  return topology_agreed ||
+         (!saw_records && known->seq > 0 && answered.size() >= need);
 }
 
 Status ClusterCatalog::AllowPushedLearn(const Record& record,

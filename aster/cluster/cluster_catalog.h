@@ -57,7 +57,8 @@ inline bool BallotReplyAdoptable(uint64_t round, uint64_t seen) {
 
 // Highest promised round that is not farther ahead of the other reports
 // than an honest ballot moves. A report of the largest round is dropped.
-inline uint64_t RecoveredPromise(const std::vector<uint64_t>& rounds) {
+inline uint64_t RecoveredPromise(const std::vector<uint64_t>& rounds,
+                                 uint64_t seen = 0) {
   uint64_t best = 0;
   for (size_t i = 0; i < rounds.size(); ++i) {
     const uint64_t round = rounds[i];
@@ -72,6 +73,10 @@ inline uint64_t RecoveredPromise(const std::vector<uint64_t>& rounds) {
     if (any_other && round > others && round - others > kMaxBallotJump) {
       continue;
     }
+    // One report far ahead of what this node already promised is not taken.
+    // A wiped node has no promise yet; a lone voter answer is then the
+    // remaining copy, and two answers still have to agree.
+    if (seen > 0 && BallotRoundTooFar(round, seen) && round > seen) continue;
     best = std::max(best, round);
   }
   return best;
@@ -366,6 +371,9 @@ class ClusterCatalog : public CollectionStore {
   // kUnavailable while this node cannot answer for the cluster.
   Status Usable() const;
   void LearnAll(std::string_view records, const std::string& from) const;
+  // Learns a record only when a quorum of the voters reported that record.
+  // True if the topology those voters agreed on is the one this node knows.
+  bool LearnAgreed(const std::vector<Answer>& answers) const;
   // Takes note of a chosen record and makes the copy here follow it.
   Status Learn(const Record& record, bool sync_topology = false) const;
   // Whether `from` may push `record` with kLearn.

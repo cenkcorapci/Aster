@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <iterator>
@@ -34,6 +35,10 @@ constexpr auto kNonceLife = std::chrono::seconds(10);
 constexpr auto kSeenLife = std::chrono::hours(2);
 constexpr size_t kMaxPending = 4096;
 constexpr size_t kMaxSeen = 65536;
+// A caller that is not a member is limited so the nonce table cannot fill
+// before those nonces expire. The burst covers nodes that greet together.
+constexpr double kJoinGreetingsPerSecond = 8;
+constexpr double kJoinGreetingBurst = 2048;
 
 Status ReadKey(const std::string& path, std::string* secret) {
   std::ifstream file(path, std::ios::binary);
@@ -178,35 +183,25 @@ bool NodeIdentity::AcceptNonce(std::string_view nonce, bool keep) {
     }
   }
   if (seen_.contains(nonce)) return false;
-  // A caller that is not a member must not fill the table and then keep a
-  // member from greeting. Those nonces go first. A member nonce that is
-  // still inside the time window is not forgotten: that would let the
-  // greeting be replayed.
-  if (seen_.size() >= kMaxSeen && keep) {
-    for (auto it = seen_.begin();
-         it != seen_.end() && seen_.size() >= kMaxSeen;) {
-      if (!it->second.keep) {
-        it = seen_.erase(it);
-      } else {
-        ++it;
-      }
+  // A nonce that is still inside the window is not forgotten. The greeting
+  // could be replayed after that id becomes a member. A caller that is not
+  // a member is limited instead, so the table cannot fill before the
+  // nonces expire.
+  if (!keep) {
+    if (join_tokens_at_.time_since_epoch().count() == 0) {
+      join_tokens_ = kJoinGreetingBurst;
+      join_tokens_at_ = now;
     }
-  }
-  // A caller that is not a member must not fill the table and then keep a
-  // join from greeting. The oldest nonce that is not a member's is dropped.
-  // A member nonce stays, so that greeting cannot be replayed.
-  if (seen_.size() >= kMaxSeen && !keep) {
-    auto oldest = seen_.end();
-    for (auto it = seen_.begin(); it != seen_.end(); ++it) {
-      if (it->second.keep) continue;
-      if (oldest == seen_.end() || it->second.until < oldest->second.until) {
-        oldest = it;
-      }
-    }
-    if (oldest != seen_.end()) seen_.erase(oldest);
+    const double elapsed =
+        std::chrono::duration<double>(now - join_tokens_at_).count();
+    join_tokens_ = std::min(kJoinGreetingBurst,
+                            join_tokens_ + elapsed * kJoinGreetingsPerSecond);
+    join_tokens_at_ = now;
+    if (join_tokens_ < 1) return false;
+    join_tokens_ -= 1;
   }
   if (seen_.size() >= kMaxSeen) return false;
-  seen_[std::string(nonce)] = Seen{now + kSeenLife, keep};
+  seen_[std::string(nonce)] = Seen{now + kSeenLife};
   return true;
 }
 

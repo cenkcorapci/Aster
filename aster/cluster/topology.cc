@@ -463,7 +463,14 @@ bool ClusterCatalog::GossipAnswered(const Reply& reply, Peer* seed,
   if (from == nullptr) return false;
   const Reply records =
       from->Call(kRecords, payload.str(), Deadline(), /*even_if_down=*/true);
-  if (records.ok()) LearnAll(records.body, message.from);
+  if (!records.ok()) return false;
+  // Before the cluster is known, the node that was asked teaches the topology.
+  // After that, one voter must not install a record the others did not report.
+  if (Topology()->seq == 0) {
+    LearnAll(records.body, message.from);
+  } else {
+    (void)RefreshFromVoters();
+  }
   return false;
 }
 
@@ -944,13 +951,18 @@ RecordPtr ClusterCatalog::TakeOver() {
               entry->value = votes.value;
             }
           }
-          if (known.seq > 0) stored = Learn(known).ok() && stored;
           records.push_back({std::move(known), std::move(votes)});
         });
     if (valid && stored) {
       recovered.insert(answer.node);
       heard.push_back({answer.node, std::move(records)});
     }
+  }
+  // A record is recovered only when the voters agree on it. One answer must
+  // not install a jump the others did not report.
+  if (!LearnAgreed(answers)) {
+    join_error_ = "waiting for the voters to recover and agree on the records";
+    return nullptr;
   }
   // A voter that reports a promise far ahead of the others must not freeze
   // the node that is recovering its disk.
@@ -965,7 +977,13 @@ RecordPtr ClusterCatalog::TakeOver() {
     std::vector<uint64_t> rounds;
     rounds.reserve(ballots.size());
     for (const Ballot& ballot : ballots) rounds.push_back(ballot.round);
-    const uint64_t chosen = RecoveredPromise(rounds);
+    uint64_t seen = 0;
+    {
+      const EntryPtr entry = GetEntry(name);
+      std::lock_guard lock(mu_);
+      seen = entry->promised.round;
+    }
+    const uint64_t chosen = RecoveredPromise(rounds, seen);
     if (chosen == 0) continue;
     Ballot adopted;
     for (const Ballot& ballot : ballots) {
@@ -1097,11 +1115,6 @@ bool ClusterCatalog::Retire(const RecordPtr& topology, const std::string& id) {
             same_topology = known.seq == topology->seq;
             return;
           }
-          if (known.Has(id)) {
-            (void)Learn(known);
-            const RecordPtr latest = Known(known.name);
-            drained = latest != nullptr && !latest->Has(id) && drained;
-          }
           if (votes.value != nullptr && votes.value->seq > known.seq &&
               votes.value->Has(id)) {
             outstanding.insert(known.name);
@@ -1110,6 +1123,15 @@ bool ClusterCatalog::Retire(const RecordPtr& topology, const std::string& id) {
     if (valid && same_topology && stored.contains(answer.node)) ++confirmed;
   }
   if (confirmed < Quorum(voters.size())) return false;
+  if (!LearnAgreed(answers)) return false;
+  for (const Answer& answer : answers) {
+    if (!answer.reply.ok() || !Reader(answer.reply.body).Bool()) continue;
+    (void)ForEachRecord(answer.reply.body, [&](Record known, Votes) {
+      if (known.is_topology() || !known.Has(id)) return;
+      const RecordPtr latest = Known(known.name);
+      drained = latest != nullptr && !latest->Has(id) && drained;
+    });
+  }
   for (const std::string& name : outstanding) {
     if (Stopping()) return false;
     (void)Propose(name, [](const Record&) -> Result<Record> {
