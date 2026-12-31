@@ -333,5 +333,9 @@ complete copy on a node, that node answers alone, with one index and full accura
   that up half-way, lost disks, failures at any time, and forgetting deletes. They came before the code.
 - `cluster_test` runs several nodes in one process, also with the thread and address
   sanitizers.
+- `cluster_clock_test` checks the clock edge cases of a cluster: a quorum read
+  after an acknowledged write, later writes from other coordinators, a write
+  after a delete, a later write against a timestamp that is ahead, greeting
+  times more than an hour off, and document expiry on every node.
 - `aster/qa/cluster_fuzz.py` kills, freezes and wipes real server processes and moves copies
   while clients write, read and search, and checks every single answer.

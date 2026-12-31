@@ -75,6 +75,9 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 
 ### Docs
 - Cluster docs describe seed discovery, racks, data centers and online virtual-node changes.
+- `cluster_clock_test` covers quorum reads after acknowledged writes, later writes
+  from other coordinators, writes after deletes, timestamps that are ahead,
+  greeting times, and expiry across nodes.
 
 ### Fixed
 - `NODEKEY` and `SEEN` are created with mode 0600, and an existing file that others can read is
