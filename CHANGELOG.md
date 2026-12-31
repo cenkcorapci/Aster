@@ -40,6 +40,8 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   record. The other nodes learn it from a voter.
 - Once a node knows the cluster, a seed answer counts only as the member at
   that seed's address.
+- A node that is not a member cannot hold up columns, expiry or virtual nodes
+  by gossiping an older release.
 
 ### Docs
 - Cluster docs describe seed discovery, racks, data centers and online virtual-node changes.

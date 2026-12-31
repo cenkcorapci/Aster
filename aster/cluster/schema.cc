@@ -1068,8 +1068,11 @@ Status ClusterCatalog::CheckLevel(const CollectionInfo& info) const {
       info.virtual_nodes == 1) {
     return Status::Ok();
   }
+  const RecordPtr topology = Topology();
   for (const auto& peer : Peers()) {
-    if (peer->up() && peer->level() < 1) {
+    // A node that is not a member can gossip, and must not hold up a setting.
+    if (peer->up() && peer->level() < 1 &&
+        FindMember(*topology, peer->id()) != nullptr) {
       return Status::Unavailable(
           "columns, ttl and virtual nodes need Aster 1.9 on every node; node " +
           peer->id() + " has an older release");

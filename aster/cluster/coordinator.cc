@@ -855,8 +855,10 @@ Result<std::vector<SearchHit>> ClusterCatalog::Find(
   // Older nodes would not understand who asks. What else they do not know is
   // only in collections that they cannot have (CheckLevel).
   const auto peers = Peers();
-  if (std::any_of(peers.begin(), peers.end(), [](const auto& peer) {
-        return peer->up() && peer->level() < 1;
+  const RecordPtr topology = Topology();
+  if (std::any_of(peers.begin(), peers.end(), [&](const auto& peer) {
+        return peer->up() && peer->level() < 1 &&
+               FindMember(*topology, peer->id()) != nullptr;
       })) {
     request.query_id.clear();
   }

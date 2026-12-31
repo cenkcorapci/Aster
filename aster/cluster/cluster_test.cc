@@ -1933,6 +1933,34 @@ TEST_F(ClusterTest, PushedCollectionMustAlreadyBeAccepted) {
   EXPECT_FALSE(At(0).Describe("c").ok());
 }
 
+TEST_F(ClusterTest, StrangerLevelDoesNotBlockCollectionSettings) {
+  StartAll(3);
+  ASSERT_TRUE(At(0).CreateCollection(Plain("before")).ok());
+  const NodeAddress node = ParseAddress(addresses_[0]).value();
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  Peer stranger({"n4", "n1", node.host, node.port, "secret"});
+  GossipWire spoken;
+  spoken.from = "n4";
+  EndpointState self;
+  self.heartbeat.generation = 1;
+  self.heartbeat.version = 1;
+  self.app.address = "127.0.0.1:1";
+  self.app.level = 0;
+  spoken.states["n4"] = self;
+  Writer gossip;
+  Encode(spoken, &gossip);
+  ASSERT_TRUE(stranger.Call(1, gossip.str(), deadline, true).status.ok());
+  // The peer is made on the next gossip round, not when the stranger speaks.
+  std::this_thread::sleep_for(milliseconds(400));
+  CollectionInfo info = Plain("c");
+  info.virtual_nodes = 2;
+  // A split collection names its parts. PartitionedStore sets that; this
+  // catalog call has to as well, or the record cannot be read back.
+  info.epoch = "e1";
+  const Status created = At(0).CreateCollection(info);
+  EXPECT_TRUE(created.ok()) << created.message();
+}
+
 TEST_F(ClusterTest, VotesBindTheSenderAndRefuseIllegalTopology) {
   StartAll(3);
   ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
