@@ -414,7 +414,8 @@ TEST(ClusterWireTest, RecordsSurviveAndGarbageIsRefused) {
 
 TEST_F(ClusterTest, EveryNodeServesEverything) {
   StartAll(3);
-  ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
+  const Status made = At(0).CreateCollection(Plain("c"));
+  ASSERT_TRUE(made.ok()) << made.message();
   EXPECT_FALSE(At(1).CreateCollection(Plain("c")).ok());
   EXPECT_FALSE(At(1).CreateCollection(Plain("C")).ok());
   for (int i = 0; i < 30; ++i) {
@@ -1475,6 +1476,37 @@ TEST_F(ClusterTest, StrangersCannotPushRecords) {
   Writer jumped;
   Encode(collection, &jumped);
   EXPECT_EQ(member.Call(5, jumped.str(), deadline, true).status.code(),
+            StatusCode::kInvalidArgument);
+  EXPECT_TRUE(At(0).Describe("c").ok());
+
+  const uint64_t collection_seq = [&] {
+    Writer payload;
+    payload.U64(0);
+    payload.Bool(false);
+    const Reply again = member.Call(2, payload.str(), deadline, true);
+    Reader in(again.body);
+    (void)in.Bool();
+    (void)in.U64();
+    const uint32_t n = in.U32();
+    for (uint32_t i = 0; i < n; ++i) {
+      auto known = DecodeRecord(&in);
+      for (int vote = 0; vote < 2; ++vote) {
+        (void)in.U64();
+        (void)in.String();
+      }
+      if (in.Bool()) (void)DecodeRecord(&in);
+      if (known.ok() && known.value().name == "c") return known.value().seq;
+    }
+    return uint64_t{0};
+  }();
+  ASSERT_GT(collection_seq, 0u);
+  collection.seq = collection_seq + 1;
+  collection.dropped = true;
+  collection.replicas.clear();
+  collection.replica_datacenters.clear();
+  Writer forged;
+  Encode(collection, &forged);
+  EXPECT_EQ(member.Call(5, forged.str(), deadline, true).status.code(),
             StatusCode::kInvalidArgument);
   EXPECT_TRUE(At(0).Describe("c").ok());
 }

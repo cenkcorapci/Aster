@@ -59,6 +59,157 @@ Status Joining() {
   return Status::Unavailable("this node is joining the cluster");
 }
 
+Status BadCollection() { return Status::InvalidArgument("malformed request"); }
+
+bool SameVectors(const std::vector<VectorInfo>& before,
+                 const std::vector<VectorInfo>& after) {
+  if (before.size() != after.size()) return false;
+  for (size_t i = 0; i < before.size(); ++i) {
+    const VectorInfo& a = before[i];
+    const VectorInfo& b = after[i];
+    if (a.name != b.name || a.dimension != b.dimension ||
+        a.metric != b.metric || a.encoding != b.encoding ||
+        a.index != b.index || a.ivf_lists != b.ivf_lists) {
+      return false;
+    }
+#if ASTER_ENABLE_HNSW
+    if (a.hnsw_m != b.hnsw_m ||
+        a.hnsw_ef_construction != b.hnsw_ef_construction) {
+      return false;
+    }
+#endif
+  }
+  return true;
+}
+
+// Name, dimension and the schema stay as they were created. Limits, expiry,
+// replication, search settings and the layout of the parts may change.
+bool SameIdentity(const CollectionInfo& before, const CollectionInfo& after) {
+  return before.name == after.name && before.dimension == after.dimension &&
+         before.metric == after.metric && before.encoding == after.encoding &&
+         before.index == after.index && before.ivf_lists == after.ivf_lists &&
+         before.columns == after.columns &&
+         before.storage_mode == after.storage_mode &&
+#if ASTER_ENABLE_HNSW
+         before.hnsw_m == after.hnsw_m &&
+         before.hnsw_ef_construction == after.hnsw_ef_construction &&
+#endif
+         SameVectors(before.vectors, after.vectors);
+}
+
+bool SameInfo(const CollectionInfo& before, const CollectionInfo& after) {
+  return SameIdentity(before, after) &&
+         before.ttl_seconds == after.ttl_seconds &&
+         before.virtual_nodes == after.virtual_nodes &&
+         before.epoch == after.epoch && before.layout == after.layout &&
+         before.next_nodes == after.next_nodes &&
+         before.next_epoch == after.next_epoch &&
+         before.resize_phase == after.resize_phase &&
+         before.resource_limits.max_vectors ==
+             after.resource_limits.max_vectors &&
+         before.resource_limits.memory_budget_bytes ==
+             after.resource_limits.memory_budget_bytes &&
+         before.resource_limits.max_qps == after.resource_limits.max_qps &&
+         before.resource_limits.storage_quota_bytes ==
+             after.resource_limits.storage_quota_bytes &&
+         before.resource_limits.isolation == after.resource_limits.isolation &&
+#if ASTER_ENABLE_HNSW
+         before.hnsw_ef_search_default == after.hnsw_ef_search_default &&
+#endif
+         before.ivf_probes == after.ivf_probes &&
+         before.replication.factor == after.replication.factor &&
+         before.replication.write == after.replication.write &&
+         before.replication.read == after.replication.read &&
+         before.replication.datacenters == after.replication.datacenters;
+}
+
+bool Placed(const Record& record) {
+  // Members() returns a new vector. begin and end must come from the same one.
+  const std::vector<std::string> members = record.Members();
+  return record.replica_datacenters.size() == members.size() &&
+         std::all_of(members.begin(), members.end(),
+                     [&](const std::string& node) {
+                       return record.replica_datacenters.count(node) > 0;
+                     });
+}
+
+bool MutableInfo(const CollectionInfo& before, const CollectionInfo& after) {
+  const auto phase = static_cast<uint8_t>(after.resize_phase);
+  return SameIdentity(before, after) && after.layout >= before.layout &&
+         after.virtual_nodes >= 1 && after.virtual_nodes <= 64 &&
+         phase <= static_cast<uint8_t>(ResizePhase::kRetiring);
+}
+
+// One change of a collection: create it, configure a placeholder, drop it,
+// change its settings, or begin or end a move of its copies.
+Status CheckCollectionChange(const Record& current, const Record& next) {
+  if (next.is_topology() || next.name != current.name ||
+      next.seq != current.seq + 1 || !next.topology.empty()) {
+    return BadCollection();
+  }
+  const bool fresh = current.seq == 0 || current.dropped ||
+                     (current.exists() && !current.info.configured());
+  if (fresh) {
+    if (current.exists() && next.dropped &&
+        next.incarnation == current.incarnation &&
+        next.stage == current.stage + 1 && next.replicas.empty() &&
+        next.target.empty() && next.replica_datacenters.empty()) {
+      return Status::Ok();
+    }
+    // A part that was dropped stays dropped: the store never makes it again.
+    if (current.seq != 0 && next.name.find('~') != std::string::npos) {
+      return BadCollection();
+    }
+    const uint64_t incarnation = current.seq == 0 ? 1 : current.incarnation + 1;
+    if (next.dropped || next.moving() || next.stage != 1 ||
+        next.incarnation != incarnation || next.replicas.empty() ||
+        !next.target.empty() || next.info.name != next.name || !Placed(next) ||
+        (current.seq == 0 && next.seq != 1)) {
+      return BadCollection();
+    }
+    return Status::Ok();
+  }
+  if (!current.exists() || next.incarnation != current.incarnation) {
+    return BadCollection();
+  }
+  if (next.dropped) {
+    if (next.stage != current.stage + 1 || !next.replicas.empty() ||
+        !next.target.empty() || !next.replica_datacenters.empty()) {
+      return BadCollection();
+    }
+    return Status::Ok();
+  }
+  if (current.moving()) {
+    // Settings and the layout may change while the copies are moving. The
+    // move itself ends in one step: the copies stay, or become the target.
+    const bool ended = next.stage == current.stage + 1 && !next.moving() &&
+                       (next.replicas == current.replicas ||
+                        next.replicas == current.target) &&
+                       Placed(next) && SameInfo(current.info, next.info);
+    const bool updated =
+        next.stage == current.stage && next.replicas == current.replicas &&
+        next.target == current.target &&
+        next.replica_datacenters == current.replica_datacenters &&
+        MutableInfo(current.info, next.info);
+    if (!ended && !updated) return BadCollection();
+    return Status::Ok();
+  }
+  if (next.moving()) {
+    if (next.stage != current.stage + 1 || next.replicas != current.replicas ||
+        !Placed(next) || !MutableInfo(current.info, next.info)) {
+      return BadCollection();
+    }
+    return Status::Ok();
+  }
+  if (next.stage != current.stage || next.replicas != current.replicas ||
+      !next.target.empty() ||
+      next.replica_datacenters != current.replica_datacenters ||
+      !MutableInfo(current.info, next.info)) {
+    return BadCollection();
+  }
+  return Status::Ok();
+}
+
 }  // namespace
 
 ClusterCatalog::EntryPtr ClusterCatalog::GetEntry(
@@ -240,8 +391,17 @@ Status ClusterCatalog::AllowPushedLearn(const Record& record,
                                  " is not a member of the cluster");
     }
     const RecordPtr known = Known(record.name);
-    if (known != nullptr && known->seq > 0 && record.seq > known->seq + 1) {
+    if (known == nullptr || known->seq == 0) {
+      Record none;
+      none.name = record.name;
+      none.info.name = record.name;
+      return CheckCollectionChange(none, record);
+    }
+    if (record.seq > known->seq + 1) {
       return Status::InvalidArgument("malformed request");
+    }
+    if (record.seq == known->seq + 1) {
+      return CheckCollectionChange(*known, record);
     }
     return Status::Ok();
   }
@@ -320,6 +480,10 @@ Status ClusterCatalog::Learn(const Record& record, bool sync_topology) const {
     std::lock_guard lock(mu_);
     const Record& known = *entry->known;
     if (record.seq <= known.seq) return Status::Ok();
+    if ((known.seq == 0 && record.seq == 1) ||
+        (known.seq > 0 && record.seq == known.seq + 1)) {
+      if (auto st = CheckCollectionChange(known, record); !st.ok()) return st;
+    }
     // tla/AsterCluster.tla: CompleteAt and Kept.
     const bool member = record.Has(self_);
     const Copy before = entry->copy;
