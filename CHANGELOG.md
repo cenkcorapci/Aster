@@ -22,6 +22,8 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 - A topology change adds, drains or removes one node, moves one node to another rack, or
   settles the current epoch. A node that is not a member cannot rewrite another node's
   address through gossip, and a pushed record that skips a sequence is refused.
+- A node that does not know the cluster yet ignores a pushed topology and learns it by
+  asking a seed or a voter.
 
 ### Docs
 - Cluster docs describe seed discovery, racks, data centers and online virtual-node changes.

@@ -234,11 +234,18 @@ Status ClusterCatalog::AllowPushedLearn(const Record& record,
   if (VotersOf(record).empty()) {
     return Status::InvalidArgument("malformed request");
   }
-  if (topology->seq == 0 || member) {
-    if (member && topology->seq > 0 && record.seq > topology->seq + 1) {
+  // A node that does not know the cluster yet learns the topology by asking
+  // a seed or a voter. A pushed record could plant a later seq that the
+  // honest one would then lose to.
+  if (topology->seq == 0) {
+    return Status::Unavailable("node " + from +
+                               " is not a member of the cluster");
+  }
+  if (member) {
+    if (record.seq > topology->seq + 1) {
       return Status::InvalidArgument("malformed request");
     }
-    if (member && topology->seq > 0 && record.seq == topology->seq + 1) {
+    if (record.seq == topology->seq + 1) {
       if (auto st = CheckTopologyChange(*topology, record); !st.ok()) return st;
     }
     return Status::Ok();

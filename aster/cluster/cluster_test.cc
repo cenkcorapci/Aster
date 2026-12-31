@@ -1387,6 +1387,26 @@ TEST_F(ClusterTest, MalformedGossipAndNonMembersAreRefused) {
       << state.status.message();
 }
 
+TEST_F(ClusterTest, StrangersCannotPlantTopologyBeforeJoin) {
+  Name(2);
+  StartNode(1);
+  const NodeAddress node = ParseAddress(addresses_[1]).value();
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  Peer stranger({"n3", "n2", node.host, node.port, "secret"});
+  Record topology = FirstTopology({"n3", "dc1", "rack1"}, 1);
+  topology.seq = 99;
+  Writer steal;
+  Encode(topology, &steal);
+  EXPECT_EQ(stranger.Call(5, steal.str(), deadline, true).status.code(),
+            StatusCode::kUnavailable);
+  const auto waiting = SeenBy(At(1));
+  ASSERT_EQ(waiting.size(), 1u);
+  EXPECT_EQ(waiting.front().id, "n2");
+  StartNode(0);
+  ASSERT_TRUE(AllReady());
+  EXPECT_EQ(SeenBy(At(1)).size(), 2u);
+}
+
 TEST_F(ClusterTest, StrangersCannotPushRecords) {
   StartAll(3);
   ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
