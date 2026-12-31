@@ -13,6 +13,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <iostream>
@@ -1230,6 +1231,32 @@ TEST_F(ClusterTest, NonvotersDoNotDecideCollectionChanges) {
   EXPECT_TRUE(Put(coordinator, "row", 1).ok());
 }
 
+TEST_F(ClusterTest, ANonvoterLearnsACollectionChange) {
+  options_.voters = 3;
+  StartAll(4);
+  int voter = -1;
+  int other = -1;
+  for (const NodeState& peer : SeenBy(At(0))) {
+    const int slot = std::stoi(peer.id.substr(1)) - 1;
+    if (peer.voter) {
+      if (voter < 0) voter = slot;
+    } else {
+      other = slot;
+    }
+  }
+  ASSERT_GE(voter, 0);
+  ASSERT_GE(other, 0);
+  ASSERT_TRUE(At(voter).CreateCollection(Plain("c")).ok());
+  CollectionChanges changes;
+  changes.max_vectors = 6;
+  ASSERT_TRUE(At(voter).UpdateCollection("c", changes).ok());
+  // The non-voter learns the change from the voters.
+  ASSERT_TRUE(Eventually([&] {
+    const auto info = At(other).Describe("c");
+    return info.ok() && info.value().resource_limits.max_vectors == 6;
+  }));
+}
+
 TEST_F(ClusterTest, DatacenterPlacementAndScopedConsistency) {
   datacenters_ = {"west", "west", "west", "east"};
   StartAll(4);
@@ -1825,6 +1852,110 @@ TEST(ClusterIdentity, AGreetingNonceStaysRefused) {
   EXPECT_FALSE(identity.value()->AcceptNonce(nonce(kBurst), false));
   EXPECT_TRUE(identity.value()->AcceptNonce(nonce(kBurst), true));
   EXPECT_FALSE(identity.value()->AcceptNonce(nonce(kBurst), true));
+}
+
+TEST(ClusterIdentity, ASeedNonceCanBeConfirmed) {
+  auto identity = NodeIdentity::Ephemeral();
+  ASSERT_TRUE(identity.ok()) << identity.status().message();
+  const std::string named(kNodeNonceBytes, 'n');
+  identity.value()->Remember(named, "n2");
+  EXPECT_FALSE(identity.value()->Confirm(named, "n1"));
+  identity.value()->Remember(named, "n2");
+  EXPECT_TRUE(identity.value()->Confirm(named, "n2"));
+  const std::string seed(kNodeNonceBytes, 's');
+  identity.value()->Remember(seed, "127.0.0.1:9");
+  EXPECT_TRUE(identity.value()->Confirm(seed, "n1"));
+  EXPECT_FALSE(identity.value()->Confirm(seed, "n1"));
+}
+
+TEST(ClusterTransport, ASeedGreetingNamesThisAddress) {
+  auto identity = NodeIdentity::Ephemeral();
+  ASSERT_TRUE(identity.ok()) << identity.status().message();
+  const uint16_t first_port = FreePort();
+  const uint16_t second_port = FreePort();
+  const std::string first_address = "127.0.0.1:" + std::to_string(first_port);
+  const std::string second_address = "127.0.0.1:" + std::to_string(second_port);
+  InternodeServer first({.host = "127.0.0.1",
+                         .port = first_port,
+                         .node_id = "n1",
+                         .address = first_address,
+                         .key = "k",
+                         .identity = identity.value().get()},
+                        [](uint8_t, std::string_view, const std::string&) {
+                          return Reply{Status::Ok(), false, {}};
+                        });
+  InternodeServer second({.host = "127.0.0.1",
+                          .port = second_port,
+                          .node_id = "n2",
+                          .address = second_address,
+                          .key = "k",
+                          .identity = identity.value().get()},
+                         [](uint8_t, std::string_view, const std::string&) {
+                           return Reply{Status::Ok(), false, {}};
+                         });
+  ASSERT_TRUE(first.Start().ok());
+  ASSERT_TRUE(second.Start().ok());
+
+  Peer::Options seed;
+  seed.self = "n3";
+  seed.host = "127.0.0.1";
+  seed.port = first.port();
+  seed.key = "k";
+  seed.identity = identity.value().get();
+  Peer to_first(seed);
+  to_first.set_up(true);
+  const Reply accepted =
+      to_first.Call(1, "x", Clock::now() + std::chrono::seconds(2), true);
+  EXPECT_TRUE(accepted.status.ok()) << accepted.status.message();
+
+  // A greeting that names the first address is refused by the second node.
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  ASSERT_GE(fd, 0);
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(second.port());
+  ASSERT_EQ(::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr), 1);
+  ASSERT_EQ(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+  Greeting greeting;
+  greeting.target = first_address;
+  greeting.from = "n3";
+  greeting.nonce = identity.value()->FreshNonce();
+  greeting.time = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::seconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count());
+  greeting.public_key = identity.value()->public_key();
+  greeting.signature = identity.value()->Sign(GreetingMessage(3, greeting));
+  Writer hello;
+  hello.U8(0);
+  hello.U32(0x4E545341);
+  hello.U32(3);
+  hello.Bytes("k");
+  hello.Bytes(greeting.target);
+  hello.Bytes(greeting.from);
+  hello.Bytes(greeting.nonce);
+  hello.U64(greeting.time);
+  hello.Bytes(greeting.address);
+  hello.Bytes(greeting.public_key);
+  hello.Bytes(greeting.signature);
+  const std::string payload = hello.str();
+  std::string frame(4 + 1 + payload.size(), '\0');
+  const uint32_t size = static_cast<uint32_t>(1 + payload.size());
+  frame[0] = static_cast<char>(size);
+  frame[1] = static_cast<char>(size >> 8);
+  frame[2] = static_cast<char>(size >> 16);
+  frame[3] = static_cast<char>(size >> 24);
+  frame[4] = 0;
+  std::memcpy(frame.data() + 5, payload.data(), payload.size());
+  ASSERT_EQ(::send(fd, frame.data(), frame.size(), 0),
+            static_cast<ssize_t>(frame.size()));
+  char reply[128];
+  const ssize_t n = ::recv(fd, reply, sizeof(reply), 0);
+  ::close(fd);
+  ASSERT_GT(n, 5);
+  EXPECT_NE(reply[4], 0);
+  first.Stop();
+  second.Stop();
 }
 
 TEST_F(ClusterTest, TopologyAcceptCannotReplaceANewerValue) {

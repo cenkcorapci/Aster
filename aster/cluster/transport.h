@@ -53,6 +53,8 @@ class InternodeServer {
     std::string host = "0.0.0.0";
     uint16_t port = 0;
     std::string node_id;
+    // Advertised address. A seed greeting names this instead of the node id.
+    std::string address;
     std::string key;
     // Absent on a bare server, which then checks only the key and the ids.
     NodeIdentity* identity = nullptr;

@@ -317,10 +317,11 @@ void InternodeServer::Serve(int fd) {
   const auto stopped = [this] { return stop_.load(); };
   uint8_t tag = 0;
   std::string payload;
-  // The greeting: [kind][magic][protocol][key][id of this node, or nothing
-  // for whoever is here][id of the other] and, for a session, the nonce, the
-  // time, the address, the public key and the signature. Answered with tag 0,
-  // or 1 and the reason. A confirmation is answered and the connection ends.
+  // The greeting: [kind][magic][protocol][key][id of this node, or this
+  // node's address when the id is not known yet][id of the other] and, for a
+  // session, the nonce, the time, the address, the public key and the
+  // signature. Answered with tag 0, or 1 and the reason. A confirmation is
+  // answered and the connection ends.
   const auto hello_by = Clock::now() + kHelloTime;
   if (!ReceiveFrame(fd, kMaxHello, hello_by, stopped, &tag, &payload)) return;
   Reader hello(payload);
@@ -352,7 +353,10 @@ void InternodeServer::Serve(int fd) {
     error = "invalid greeting";
   } else if (!hello.Done() || !Catalog::ValidateName(from).ok()) {
     error = "invalid node id";
-  } else if (!target.empty() && target != options_.node_id) {
+  } else if (target != options_.node_id &&
+             (options_.address.empty() || target != options_.address)) {
+    // An empty target, or one that names another node, could be replayed
+    // to every node. A seed greeting names this node's address instead.
     error = "this address belongs to node " + options_.node_id;
   } else if (kind == kConfirm) {
     if (options_.identity == nullptr ||
@@ -488,10 +492,13 @@ Result<int> Peer::Connect(Clock::time_point deadline) {
     hello.U32(kMagic);
     hello.U32(kProtocol);
     hello.Bytes(options_.key);
-    hello.Bytes(options_.id);
+    // A seed is dialled before its id is known. The greeting then names the
+    // address that was dialled, so another node cannot accept a replay.
+    const std::string target = options_.id.empty() ? address() : options_.id;
+    hello.Bytes(target);
     hello.Bytes(options_.self);
     Greeting greeting;
-    greeting.target = options_.id;
+    greeting.target = target;
     greeting.from = options_.self;
     greeting.address = options_.address;
     if (options_.identity != nullptr) {
@@ -500,7 +507,7 @@ Result<int> Peer::Connect(Clock::time_point deadline) {
       greeting.public_key = options_.identity->public_key();
       greeting.signature =
           options_.identity->Sign(GreetingMessage(kProtocol, greeting));
-      options_.identity->Remember(greeting.nonce, options_.id);
+      options_.identity->Remember(greeting.nonce, greeting.target);
     }
     hello.Bytes(greeting.nonce);
     hello.U64(greeting.time);

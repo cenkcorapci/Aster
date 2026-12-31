@@ -381,7 +381,6 @@ Status ClusterCatalog::RefreshFromVoters() const {
     if (heard < others) return false;
     // The same digest means the voter has nothing newer to send.
     bool unchanged = true;
-    std::map<std::string, size_t> same;
     for (const Answer& answer : answers) {
       if (!joined(answer)) continue;
       Reader in(answer.reply.body);
@@ -389,22 +388,45 @@ Status ClusterCatalog::RefreshFromVoters() const {
       const uint64_t digest = in.U64();
       const uint32_t n = in.U32();
       if (digest != mine || n != 0) unchanged = false;
-      (void)ForEachRecord(answer.reply.body, [&](Record known, Votes) {
-        if (known.is_topology()) ++same[Encoded(known)];
-      });
     }
     if (unchanged) return true;
-    // A jump is learned only after the voters agree. Wait for the rest when
-    // the answers so far do not.
+    // A jump is learned only after the voters agree on that record. Agreement
+    // on the topology alone is not enough: the first answers can disagree on a
+    // collection, and returning then drops the voter that would complete it.
     if (heard == nodes.size()) return true;
     const RecordPtr topology = Topology();
+    const size_t quorum = Quorum(VotersOf(*topology).size());
+    std::map<std::string, std::map<std::string, size_t>> reports;
+    const auto note = [&](const Record& record) {
+      if (record.seq == 0) return;
+      ++reports[record.name][Encoded(record)];
+    };
     const Member* const self = FindMember(*topology, self_);
-    if (self != nullptr && self->voter) ++same[Encoded(*topology)];
-    for (const auto& [wire, count] : same) {
-      (void)wire;
-      if (count >= Quorum(VotersOf(*topology).size())) return true;
+    if (self != nullptr && self->voter) {
+      std::vector<RecordPtr> mine;
+      {
+        std::lock_guard lock(mu_);
+        mine.reserve(entries_.size());
+        for (const auto& [_, entry] : entries_) mine.push_back(entry->known);
+      }
+      for (const RecordPtr& known : mine) note(*known);
     }
-    return false;
+    for (const Answer& answer : answers) {
+      if (!joined(answer)) continue;
+      (void)ForEachRecord(answer.reply.body,
+                          [&](Record known, Votes) { note(known); });
+    }
+    if (reports.empty()) return false;
+    for (const auto& [name, wires] : reports) {
+      (void)name;
+      bool agreed = false;
+      for (const auto& [wire, count] : wires) {
+        (void)wire;
+        if (count >= quorum) agreed = true;
+      }
+      if (!agreed) return false;
+    }
+    return true;
   };
   const std::vector<Answer> answers =
       AskAll(kRecords, payload.Take(), nodes, nodes.size(), Deadline(), judge);

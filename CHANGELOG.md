@@ -35,7 +35,8 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   is separate from the API key clients send.
 - A greeting accepted before the cluster is known, or before the id is a member,
   does not become that member's key. Addresses heard then are dropped when the
-  cluster becomes known.
+  cluster becomes known. A greeting names this node or this node's address, so
+  a seed greeting cannot be replayed to another node.
 - A member whose key changed confirms the greeting at the address that member
   bound, not at an address gossip heard. The topology records the address a
   node joined with, and a later accepted greeting may bind another one. A
@@ -46,6 +47,7 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   that is far ahead of the others is not adopted. A greeting nonce is not
   forgotten while that greeting can still be replayed. After the cluster is
   known, a record is learned only when a quorum of the voters reported it.
+  A refresh waits until the voters agree on each record, not only the topology.
 - Gossip from a node that is not a member cannot pose as a duplicate of this node.
 - A topology accept cannot replace a newer value that a voter has not learned yet.
 - A pushed collection record has to be the next legal change of that collection.

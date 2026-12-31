@@ -53,10 +53,10 @@ class NodeIdentity {
 
   std::string FreshNonce();
   // Remembers a nonce this node put in a greeting. `target` is the node the
-  // greeting named, or empty when it named whoever is at a seed.
+  // greeting named, or the address that was dialled when the id is not known.
   void Remember(std::string_view nonce, std::string_view target);
   // True once, and only if this node sent that nonce to `confirmer` or to a
-  // seed.
+  // seed address.
   bool Confirm(std::string_view nonce, std::string_view confirmer);
   // Records a nonce from a greeting this node accepted. False if it was
   // already used, if too many nonces are still remembered, or if a caller

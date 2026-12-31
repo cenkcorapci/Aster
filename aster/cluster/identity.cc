@@ -160,7 +160,10 @@ bool NodeIdentity::Confirm(std::string_view nonce, std::string_view confirmer) {
   std::lock_guard lock(mu_);
   const auto it = pending_.find(nonce);
   if (it == pending_.end() || it->second.until <= now) return false;
-  if (!it->second.target.empty() && it->second.target != confirmer) {
+  // A seed greeting names the address that was dialled. The confirmer's id
+  // is not known yet, and the nonce is spent either way.
+  const bool seed = it->second.target.find(':') != std::string::npos;
+  if (!it->second.target.empty() && it->second.target != confirmer && !seed) {
     return false;
   }
   pending_.erase(it);

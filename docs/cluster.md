@@ -267,7 +267,8 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   heard. A greeting accepted before the cluster is known, or before that id is
   a member, does not become the member's key. Addresses heard then are dropped
   when the cluster becomes known. A join that is not accepted does not keep
-  the address it asked with. A replay of a greeting is refused.
+  the address it asked with. A greeting names this node, or this node's
+  address when the id is not known yet. A replay of a greeting is refused.
   A node that is not a member cannot rewrite another node's address. A node that does not
   know the cluster yet learns the topology by asking a seed or a voter, and ignores a
   topology that is pushed to it. Until then, gossip that did not come from a seed this
@@ -277,7 +278,8 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   reply or a recovered promise that is far ahead of the others is not
   adopted. A greeting nonce is not forgotten while that greeting can still
   be replayed. After the cluster is known, a record is learned only when a
-  quorum of the voters reported it.
+  quorum of the voters reported it. A refresh waits until the voters agree
+  on each record, not only the topology.
   Gossip from a
   node that is not a member cannot pose as a duplicate of this node. A voter
   does not accept a topology older than the one it has already accepted. A

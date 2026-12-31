@@ -178,6 +178,7 @@ Status ClusterCatalog::Start(Catalog::Options local) {
   server.host = options_.host;
   server.port = ParseAddress(options_.address).value().port;
   server.node_id = self_;
+  server.address = options_.address;
   server.key = options_.key;
   server.identity = identity_.get();
   server.admit = [this](const Greeting& greeting, std::string* confirm) {
