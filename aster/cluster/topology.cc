@@ -325,7 +325,7 @@ bool ClusterCatalog::GossipAnswered(const Reply& reply, Peer* seed,
   if (from == nullptr) return false;
   const Reply records =
       from->Call(kRecords, payload.str(), Deadline(), /*even_if_down=*/true);
-  if (records.ok()) LearnAll(records.body);
+  if (records.ok()) LearnAll(records.body, message.from);
   return false;
 }
 
@@ -535,6 +535,9 @@ bool ClusterCatalog::TryJoin() {
 
   // This id belongs to a member, but this process has not joined. It may
   // have lost its disk, or another process may still use the same id.
+  // A topology that could not be saved is the reason this process is still
+  // joining; waiting for an earlier process would hide that.
+  if (const Status saved = Save(); !saved.ok()) return wait(saved.message());
   const Clock::time_point now = Clock::now();
   if (!listening_since_) listening_since_ = now;
   const auto timeout = std::chrono::milliseconds(options_.failure_timeout_ms);

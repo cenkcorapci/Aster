@@ -1842,6 +1842,50 @@ TEST_F(ClusterTest, CollectionAcceptMustBeTheNextLegalChange) {
   ASSERT_TRUE(At(0).CreateCollection(Plain("d")).ok());
 }
 
+TEST_F(ClusterTest, PushedTopologyMustAlreadyBeAccepted) {
+  StartAll(3);
+  const NodeAddress node = ParseAddress(addresses_[0]).value();
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  Peer peer({"n2", "n1", node.host, node.port, "secret"});
+  Writer ask;
+  ask.U64(0);
+  ask.Bool(true);
+  const Reply records = peer.Call(2, ask.str(), deadline, true);
+  ASSERT_TRUE(records.status.ok()) << records.status.message();
+  Record topology;
+  {
+    Reader in(records.body);
+    (void)in.Bool();
+    (void)in.U64();
+    const uint32_t n = in.U32();
+    for (uint32_t i = 0; i < n; ++i) {
+      auto known = DecodeRecord(&in);
+      for (int vote = 0; vote < 2; ++vote) {
+        (void)in.U64();
+        (void)in.String();
+      }
+      if (in.Bool()) (void)DecodeRecord(&in);
+      if (known.ok() && known.value().is_topology()) {
+        topology = std::move(known).value();
+      }
+    }
+  }
+  ASSERT_GT(topology.seq, 0u);
+  Record next = topology;
+  next.seq = topology.seq + 1;
+  PutMember(&next, {"n4", "dc1", "rack1", MemberState::kNormal, false});
+  Writer push;
+  Encode(next, &push);
+  EXPECT_EQ(peer.Call(5, push.str(), deadline, true).status.code(),
+            StatusCode::kInvalidArgument);
+  EXPECT_EQ(SeenBy(At(0)).size(), 3u);
+
+  Name(4);
+  StartNode(3);
+  ASSERT_TRUE(Eventually([&] { return At(3).Ready(); }));
+  EXPECT_EQ(SeenBy(At(0)).size(), 4u);
+}
+
 TEST_F(ClusterTest, VotesBindTheSenderAndRefuseIllegalTopology) {
   StartAll(3);
   ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());

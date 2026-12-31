@@ -309,7 +309,7 @@ class ClusterCatalog : public CollectionStore {
       const std::function<void(Record known, Votes votes)>& each);
   // kUnavailable while this node cannot answer for the cluster.
   Status Usable() const;
-  void LearnAll(std::string_view records) const;
+  void LearnAll(std::string_view records, const std::string& from) const;
   // Takes note of a chosen record and makes the copy here follow it.
   Status Learn(const Record& record, bool sync_topology = false) const;
   // Whether `from` may push `record` with kLearn.

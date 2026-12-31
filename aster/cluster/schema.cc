@@ -326,7 +326,8 @@ bool ClusterCatalog::ForEachRecord(
   return in.Done();
 }
 
-void ClusterCatalog::LearnAll(std::string_view records) const {
+void ClusterCatalog::LearnAll(std::string_view records,
+                              const std::string& from) const {
   // A node that is not a member and has not joined learns the topology only:
   // learning a collection would drop its own of the same name. TryJoin
   // refuses it if it has any.
@@ -337,9 +338,19 @@ void ClusterCatalog::LearnAll(std::string_view records) const {
     topology_only = !joined_ && FindMember(*topology, self_) == nullptr;
   }
   (void)ForEachRecord(records, [&](Record known, Votes) {
-    if (known.seq > 0 && (!topology_only || known.is_topology())) {
-      (void)Learn(known);
+    if (known.seq == 0 || (topology_only && !known.is_topology())) return;
+    // Once this node knows the cluster, a topology comes from a voter.
+    // Anybody with the key can answer, and a later seq would stick.
+    if (known.is_topology()) {
+      const RecordPtr topology = Topology();
+      if (topology->seq > 0) {
+        const Member* const voter = FindMember(*topology, from);
+        const bool previous =
+            !topology->settled && Contains(topology->previous_voters, from);
+        if ((voter == nullptr || !voter->voter) && !previous) return;
+      }
     }
+    (void)Learn(known);
   });
 }
 
@@ -373,7 +384,7 @@ Status ClusterCatalog::RefreshFromVoters() const {
     return Status::Unavailable("cannot reach a majority of the voters");
   }
   for (const Answer& answer : answers) {
-    if (joined(answer)) LearnAll(answer.reply.body);
+    if (joined(answer)) LearnAll(answer.reply.body, answer.node);
   }
   return Status::Ok();
 }
@@ -422,25 +433,39 @@ Status ClusterCatalog::AllowPushedLearn(const Record& record,
     if (record.seq == topology->seq + 1) {
       if (auto st = CheckTopologyChange(*topology, record); !st.ok()) return st;
     }
-    return Status::Ok();
-  }
-  // A node that is joining may tell the others the topology that adds it.
-  if (FindMember(record, from) == nullptr || record.seq != topology->seq + 1 ||
-      record.topology.size() != topology->topology.size() + 1) {
-    return Status::Unavailable("node " + from +
-                               " is not a member of the cluster");
-  }
-  if (auto st = CheckTopologyChange(*topology, record); !st.ok()) return st;
-  for (const Member& old : topology->topology) {
-    const Member* now = FindMember(record, old.id);
-    if (now == nullptr || now->datacenter != old.datacenter ||
-        now->rack != old.rack || now->state != old.state ||
-        now->voter != old.voter) {
+  } else {
+    // A node that is joining may tell the others the topology that adds it.
+    if (FindMember(record, from) == nullptr ||
+        record.seq != topology->seq + 1 ||
+        record.topology.size() != topology->topology.size() + 1) {
+      return Status::Unavailable("node " + from +
+                                 " is not a member of the cluster");
+    }
+    if (auto st = CheckTopologyChange(*topology, record); !st.ok()) return st;
+    for (const Member& old : topology->topology) {
+      const Member* now = FindMember(record, old.id);
+      if (now == nullptr || now->datacenter != old.datacenter ||
+          now->rack != old.rack || now->state != old.state ||
+          now->voter != old.voter) {
+        return Status::InvalidArgument("malformed request");
+      }
+    }
+    const Member* added = FindMember(record, from);
+    if (added->voter || added->state != MemberState::kNormal) {
       return Status::InvalidArgument("malformed request");
     }
   }
-  const Member* added = FindMember(record, from);
-  if (added->voter || added->state != MemberState::kNormal) {
+  if (record.seq <= topology->seq) return Status::Ok();
+  // A pushed topology is not a decision. A voter learns the next one only
+  // after it has accepted that record. The others ask a voter.
+  const Member* const self = FindMember(*topology, self_);
+  if (self == nullptr || !self->voter) {
+    return Status::Unavailable("node " + self_ +
+                               " asks a voter for the topology");
+  }
+  std::lock_guard lock(mu_);
+  if (topology_->value == nullptr || topology_->value->seq != record.seq ||
+      topology_->value->wire != Encoded(record)) {
     return Status::InvalidArgument("malformed request");
   }
   return Status::Ok();

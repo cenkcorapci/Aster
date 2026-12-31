@@ -33,6 +33,7 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 - A pushed collection record has to be the next legal change of that collection.
 - A request about a copy cannot install a topology or a collection record that skips a change.
 - A collection accept has to repeat the value already accepted, or be the next legal change of it.
+- A voter learns a pushed topology only after it has accepted that record.
 
 ### Docs
 - Cluster docs describe seed discovery, racks, data centers and online virtual-node changes.

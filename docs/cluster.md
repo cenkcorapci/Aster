@@ -258,7 +258,8 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   pushed collection record has to be the next legal change of that collection.
   A request about a copy cannot install a topology or skip a collection change.
   A voter accepts a collection record only when it repeats the value already
-  accepted, or when it is the next legal change of that collection.
+  accepted, or when it is the next legal change of that collection. A voter
+  learns a pushed topology only after it has accepted that record.
   The traffic is not encrypted. Keep their port inside a private network, or use
   WireGuard or the like.
 - **Limits of a collection** are checked by each copy. `max_qps` therefore counts the searches
