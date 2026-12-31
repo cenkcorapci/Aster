@@ -5,6 +5,8 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
 
 ## [Unreleased]
 
+## [1.10.4] - 2026-12-31
+
 ### Fixed
 - Removing a voter waits while the cluster is still settling the previous change
   of its voters, instead of failing that request.

@@ -5,9 +5,9 @@ Scala clients for the [Aster](https://github.com/cenkcorapci/Aster) vector datab
 For Scala 2.13 and 3. Pick the module for your effect:
 
 ```scala
-libraryDependencies += "dev.asterdb" %% "aster-client-scala" % "1.10.3" // Future
-libraryDependencies += "dev.asterdb" %% "aster-client-cats" % "1.10.3"  // cats-effect
-libraryDependencies += "dev.asterdb" %% "aster-client-zio" % "1.10.3"   // ZIO
+libraryDependencies += "dev.asterdb" %% "aster-client-scala" % "1.10.4" // Future
+libraryDependencies += "dev.asterdb" %% "aster-client-cats" % "1.10.4"  // cats-effect
+libraryDependencies += "dev.asterdb" %% "aster-client-zio" % "1.10.4"   // ZIO
 ```
 
 ```scala

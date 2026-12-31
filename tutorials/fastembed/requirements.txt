@@ -1,2 +1,2 @@
-aster-client==1.10.3
+aster-client==1.10.4
 fastembed==0.10.0
