@@ -1686,7 +1686,9 @@ TEST_F(ClusterTest, StrangersCannotFreezeTopologyBallots) {
   const NodeAddress node = ParseAddress(addresses_[0]).value();
   const auto deadline = Clock::now() + std::chrono::seconds(2);
   const uint64_t epoch = At(0).Cluster()->epoch;
-  const uint64_t seq = [&] {
+  uint64_t seq = 0;
+  uint64_t promised = 0;
+  const auto read_vote = [&] {
     Writer payload;
     payload.U64(0);
     payload.Bool(false);
@@ -1695,31 +1697,50 @@ TEST_F(ClusterTest, StrangersCannotFreezeTopologyBallots) {
     (void)in.Bool();
     (void)in.U64();
     const uint32_t n = in.U32();
+    seq = 0;
+    promised = 0;
     for (uint32_t i = 0; i < n; ++i) {
       auto known = DecodeRecord(&in);
-      for (int vote = 0; vote < 2; ++vote) {
-        (void)in.U64();
-        (void)in.String();
-      }
+      const uint64_t round = in.U64();
+      (void)in.String();
+      (void)in.U64();
+      (void)in.String();
       if (in.Bool()) (void)DecodeRecord(&in);
-      if (known.ok() && known.value().is_topology()) return known.value().seq;
+      if (known.ok() && known.value().is_topology()) {
+        seq = known.value().seq;
+        promised = round;
+      }
     }
-    return uint64_t{0};
-  }();
+  };
+  read_vote();
   ASSERT_GT(seq, 0u);
-  Writer prepare;
-  prepare.Bytes("$topology");
-  prepare.U64(std::numeric_limits<uint64_t>::max());
-  prepare.Bytes("n4");
-  prepare.U64(epoch);
-  prepare.U64(seq);
+  const uint64_t before = promised;
+  auto prepare = [&](uint64_t round) {
+    Writer out;
+    out.Bytes("$topology");
+    out.U64(round);
+    out.Bytes("n4");
+    out.U64(epoch);
+    out.U64(seq);
+    return out.Take();
+  };
   Peer stranger(Stranger("n4", "n1", node, "secret"));
-  const Reply promised = stranger.Call(3, prepare.str(), deadline, true);
-  ASSERT_TRUE(promised.status.ok()) << promised.status.message();
-  Reader answer(promised.body);
-  EXPECT_FALSE(answer.Bool());
+  // A round just past the one already promised used to be accepted, and a
+  // later change then had to catch up to it.
+  EXPECT_EQ(stranger.Call(3, prepare(before + 1), deadline, true).status.code(),
+            StatusCode::kUnavailable);
+  EXPECT_EQ(stranger
+                .Call(3, prepare(std::numeric_limits<uint64_t>::max()),
+                      deadline, true)
+                .status.code(),
+            StatusCode::kUnavailable);
+  read_vote();
+  EXPECT_EQ(promised, before);
   ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
-  EXPECT_EQ(SeenBy(At(0)).size(), 3u);
+  Name(4);
+  StartNode(3);
+  ASSERT_TRUE(AllReady());
+  EXPECT_EQ(SeenBy(At(0)).size(), 4u);
 }
 
 TEST_F(ClusterTest, TopologyAcceptCannotReplaceANewerValue) {

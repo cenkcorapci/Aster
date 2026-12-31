@@ -27,18 +27,6 @@ namespace {
 constexpr std::string_view kStateHeader = "ASTER-CLUSTER-3\n";
 // How long a change keeps trying while too few nodes answer.
 constexpr auto kPatience = std::chrono::seconds(3);
-// A node that is not a member may catch up to the rounds the voters already
-// promised, and a little past them. A jump to the end of the range would
-// freeze every later ballot, including after a restart.
-constexpr uint64_t kStrangerRoundJump = 1 << 20;
-
-bool StrangerRoundTooFar(uint64_t round, uint64_t promised) {
-  if (round == 0 || round == std::numeric_limits<uint64_t>::max()) return true;
-  if (promised > std::numeric_limits<uint64_t>::max() - kStrangerRoundJump) {
-    return round > promised;
-  }
-  return round > promised + kStrangerRoundJump;
-}
 
 bool EqualIgnoringCase(const std::string& a, const std::string& b) {
   return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
@@ -445,34 +433,15 @@ Status ClusterCatalog::AllowPushedLearn(const Record& record,
     return Status::Unavailable("node " + from +
                                " is not a member of the cluster");
   }
-  if (member) {
-    if (record.seq > topology->seq + 1) {
-      return Status::InvalidArgument("malformed request");
-    }
-    if (record.seq == topology->seq + 1) {
-      if (auto st = CheckTopologyChange(*topology, record); !st.ok()) return st;
-    }
-  } else {
-    // A node that is joining may tell the others the topology that adds it.
-    if (FindMember(record, from) == nullptr ||
-        record.seq != topology->seq + 1 ||
-        record.topology.size() != topology->topology.size() + 1) {
-      return Status::Unavailable("node " + from +
-                                 " is not a member of the cluster");
-    }
+  if (!member) {
+    return Status::Unavailable("node " + from +
+                               " is not a member of the cluster");
+  }
+  if (record.seq > topology->seq + 1) {
+    return Status::InvalidArgument("malformed request");
+  }
+  if (record.seq == topology->seq + 1) {
     if (auto st = CheckTopologyChange(*topology, record); !st.ok()) return st;
-    for (const Member& old : topology->topology) {
-      const Member* now = FindMember(record, old.id);
-      if (now == nullptr || now->datacenter != old.datacenter ||
-          now->rack != old.rack || now->state != old.state ||
-          now->voter != old.voter) {
-        return Status::InvalidArgument("malformed request");
-      }
-    }
-    const Member* added = FindMember(record, from);
-    if (added->voter || added->state != MemberState::kNormal) {
-      return Status::InvalidArgument("malformed request");
-    }
   }
   if (record.seq <= topology->seq) return Status::Ok();
   // A pushed topology is not a decision. A voter learns the next one only
@@ -645,13 +614,12 @@ std::optional<Reply> ClusterCatalog::RefuseVoteLocked(
 //    [accepted round][accepted node][bool value][record]
 // or, if this node may not vote in that epoch (R3), [false][0][u8 Vote], or
 // its topology as a stale reply.
-Status ClusterCatalog::AllowVote(const std::string& name,
+Status ClusterCatalog::AllowVote(const std::string&,
                                  const std::string& ballot_node,
                                  const std::string& from) const {
   if (from.empty() || ballot_node != from) {
     return Status::InvalidArgument("malformed request");
   }
-  if (name == kTopologyName) return Status::Ok();
   const RecordPtr topology = Topology();
   if (from != self_ && FindMember(*topology, from) == nullptr) {
     return Status::Unavailable("node " + from +
@@ -682,14 +650,6 @@ Reply ClusterCatalog::Prepare(std::string_view payload,
     std::lock_guard lock(mu_);
     if (!joined_) return {Joining(), false, {}};
     if (auto refused = RefuseVoteLocked(epoch, topology_seq)) return *refused;
-    const bool member =
-        from == self_ || FindMember(*topology_->known, from) != nullptr;
-    if (name == kTopologyName && !member &&
-        StrangerRoundTooFar(ballot.round, entry->promised.round)) {
-      out.Bool(false);
-      out.U64(entry->promised.round);
-      return {Status::Ok(), false, out.Take()};
-    }
     if (ballot < entry->promised) {
       out.Bool(false);
       out.U64(entry->promised.round);
@@ -732,14 +692,6 @@ Reply ClusterCatalog::Accept(std::string_view payload,
     std::lock_guard lock(mu_);
     if (!joined_) return {Joining(), false, {}};
     if (auto refused = RefuseVoteLocked(epoch, topology_seq)) return *refused;
-    const bool voter_member =
-        from == self_ || FindMember(*topology_->known, from) != nullptr;
-    if (record.value().is_topology() && !voter_member &&
-        StrangerRoundTooFar(ballot.round, entry->promised.round)) {
-      out.Bool(false);
-      out.U64(entry->promised.round);
-      return {Status::Ok(), false, out.Take()};
-    }
     if (record.value().is_topology()) {
       const Record& known = *topology_->known;
       const Record& next = record.value();
@@ -756,18 +708,6 @@ Reply ClusterCatalog::Accept(std::string_view payload,
                         CheckTopologyChange(known, next).ok();
       if (VotersOf(next).empty() || (!same && !step)) {
         return {Status::InvalidArgument("malformed request"), false, {}};
-      }
-      const bool member = from == self_ || FindMember(known, from) != nullptr;
-      if (!member && !same) {
-        const Member* const added = FindMember(next, from);
-        if (added == nullptr || next.seq != known.seq + 1 ||
-            next.topology.size() != known.topology.size() + 1 || added->voter ||
-            added->state != MemberState::kNormal) {
-          return {Status::Unavailable("node " + from +
-                                      " is not a member of the cluster"),
-                  false,
-                  {}};
-        }
       }
     } else {
       // The accepted value can be newer than what this node has learned.
@@ -807,10 +747,8 @@ Reply ClusterCatalog::Accept(std::string_view payload,
 }
 
 Result<RecordPtr> ClusterCatalog::Propose(const std::string& name,
-                                          const Change& change, bool joining) {
-  if (!joining) {
-    if (auto st = Usable(); !st.ok()) return st;
-  }
+                                          const Change& change) {
+  if (auto st = Usable(); !st.ok()) return st;
   const Clock::time_point deadline = Deadline();
   const Clock::time_point patience = Clock::now() + kPatience;
   const uint64_t id = RandomBits();

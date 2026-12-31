@@ -29,8 +29,8 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   asking a seed or a voter.
 - Before the topology is known, gossip from a node that was not dialled as a seed may
   speak only of that node.
-- A node that is not a member cannot promise a topology ballot far ahead of the round
-  already promised.
+- A node that is not a member cannot prepare or accept a topology ballot. A joining
+  node asks a member to add it.
 - Gossip from a node that is not a member cannot pose as a duplicate of this node.
 - A topology accept cannot replace a newer value that a voter has not learned yet.
 - A pushed collection record has to be the next legal change of that collection.

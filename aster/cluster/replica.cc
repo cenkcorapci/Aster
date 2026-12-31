@@ -76,13 +76,15 @@ void ClusterCatalog::Gate::Open() {
 
 Reply ClusterCatalog::Handle(uint8_t op, std::string_view payload,
                              const std::string& from) const {
-  // Anybody with the key may gossip, ask for records and propose: that is how
-  // a node joins. The rest is for members.
+  // Anybody with the key may gossip and ask for records. A node that is not
+  // a member asks to be added; only a member votes. The rest is for members.
   switch (op) {
     case kGossip:
       return Gossip(payload, from);
     case kRecords:
       return Records(payload);
+    case kAdmit:
+      return QueueJoin(payload, from);
     case kPrepare:
       return Prepare(payload, from);
     case kAccept:

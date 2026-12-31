@@ -295,7 +295,7 @@ bool ClusterCatalog::Maintain() {
     }
     return true;
   }
-  bool more = MaintainTopology();
+  bool more = AdmitPending() || MaintainTopology();
   for (const EntryPtr& entry : Entries()) {
     if (Stopping()) return false;
     if (entry == topology_) continue;

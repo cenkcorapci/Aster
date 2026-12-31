@@ -240,6 +240,9 @@ class ClusterCatalog : public CollectionStore {
     kPrepare,
     kAccept,
     kLearn,
+    // A node that is not a member asks a member to add it. The member
+    // proposes that change; the joining node does not vote.
+    kAdmit = 22,
     kQueries = 100,
     kStop,
     // From here on: about the copy of one collection. They begin with its
@@ -326,9 +329,7 @@ class ClusterCatalog : public CollectionStore {
   // Compare-and-set. `change` gets the current record, and gives the next one
   // or an error.
   using Change = std::function<Result<Record>(const Record& current)>;
-  // `joining`: also before this node has joined, for its own membership.
-  Result<RecordPtr> Propose(const std::string& name, const Change& change,
-                            bool joining = false);
+  Result<RecordPtr> Propose(const std::string& name, const Change& change);
   // R3: null if this node may vote in `epoch`, else its refusal. Needs mu_.
   std::optional<Reply> RefuseVoteLocked(uint64_t epoch,
                                         uint64_t topology_seq) const;
@@ -336,7 +337,8 @@ class ClusterCatalog : public CollectionStore {
   // formats are at the definitions.
   Reply Prepare(std::string_view payload, const std::string& from) const;
   Reply Accept(std::string_view payload, const std::string& from) const;
-  // Collection votes are for members. The ballot must name the sender.
+  // Votes are for members, including votes on the topology. The ballot must
+  // name the sender.
   Status AllowVote(const std::string& name, const std::string& ballot_node,
                    const std::string& from) const;
   Reply Records(std::string_view payload) const;
@@ -394,6 +396,13 @@ class ClusterCatalog : public CollectionStore {
   // Until this returns true, the node knows less than it should: section 6 of
   // the design. Sets join_error_ otherwise.
   bool TryJoin();
+  // Asks a member to add this node. The member proposes the change later.
+  Status AskAdmit();
+  // Queues that request. Called on a connection thread, so it does not
+  // propose.
+  Reply QueueJoin(std::string_view payload, const std::string& from) const;
+  // Proposes the queued additions. True if one was added.
+  bool AdmitPending();
   // Begins a cluster with this node alone.
   bool Bootstrap();
   // R5: takes over the votes of enough other voters.
@@ -565,6 +574,16 @@ class ClusterCatalog : public CollectionStore {
   // The maintenance thread has successfully added this process to the
   // topology, but may still be fetching records or persisting that it joined.
   bool freshly_added_ = false;
+  // This process asked a member to add it. Seeing the id later is that join.
+  bool asked_join_ = false;
+  // Nodes that asked to join, by id. The maintenance thread proposes them.
+  struct Admission {
+    std::string address;
+    std::string datacenter;
+    std::string rack;
+  };
+  mutable std::mutex admit_mu_;
+  mutable std::map<std::string, Admission> admissions_;
 
   std::unique_ptr<NodeIdentity> identity_;
   std::unique_ptr<InternodeServer> server_;

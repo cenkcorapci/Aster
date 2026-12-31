@@ -569,25 +569,33 @@ bool ClusterCatalog::TryJoin() {
     if (!RefreshFromVoters().ok()) {
       return wait("waiting for a majority of the voters");
     }
-    const auto added = Propose(
-        kTopologyName,
-        [&](const Record& current) -> Result<Record> {
-          if (FindMember(current, self_) != nullptr) {
-            return Status::Unavailable("changed meanwhile");
-          }
-          Record next = current;
-          PutMember(&next, {self_, options_.datacenter, options_.rack,
-                            MemberState::kNormal, false});
-          return next;
-        },
-        /*joining=*/true);
-    if (!added.ok()) return wait(added.status().message());
-    freshly_added_ = true;
+    // A member proposes the addition. This node does not vote, so a node
+    // that is not a member cannot move the topology ballot.
+    asked_join_ = true;
+    if (const Status asked = AskAdmit(); !asked.ok()) {
+      return wait(asked.message());
+    }
+    if (!RefreshFromVoters().ok()) {
+      return wait("waiting for a majority of the voters");
+    }
+    if (FindMember(*Topology(), self_) == nullptr) {
+      return wait("waiting to join the cluster");
+    }
   } else {
     const Member* member = FindMember(*topology, self_);
     if (member->datacenter != options_.datacenter) {
       return wait("this node belongs to data center " + member->datacenter);
     }
+  }
+  // The addition can land after the ask returns. This process asked to join,
+  // so seeing the id now is that join, not a restart after a lost disk.
+  // Ask again: the member answers from the gossip address, and another
+  // process with the same id is refused.
+  if (!freshly_added_ && asked_join_) {
+    if (const Status asked = AskAdmit(); !asked.ok()) {
+      return wait(asked.message());
+    }
+    freshly_added_ = true;
   }
   if (freshly_added_) {
     if (const Status refreshed = RefreshFromVoters(); !refreshed.ok()) {
@@ -622,6 +630,103 @@ bool ClusterCatalog::TryJoin() {
   announce_.store(true);
   const RecordPtr recovered = TakeOver();
   return recovered != nullptr && FinishJoin(recovered);
+}
+
+Status ClusterCatalog::AskAdmit() {
+  Writer payload;
+  payload.Bytes(options_.address);
+  payload.Bytes(options_.datacenter);
+  payload.Bytes(options_.rack);
+  const std::string body = payload.Take();
+  Status why = Status::Unavailable("cannot reach a member of the cluster");
+  for (const std::string& voter : VotersOf(*Topology())) {
+    if (voter == self_) continue;
+    const auto peer = FindPeer(voter);
+    if (peer == nullptr) continue;
+    const Reply reply =
+        peer->Call(kAdmit, body, Deadline(), /*even_if_down=*/true);
+    if (reply.ok()) return Status::Ok();
+    why = reply.status;
+    if (why.message().find("runs at") != std::string::npos ||
+        why.message().find("meanwhile") != std::string::npos) {
+      return why;
+    }
+  }
+  return why;
+}
+
+Reply ClusterCatalog::QueueJoin(std::string_view payload,
+                                const std::string& from) const {
+  Reader in(payload);
+  Admission asked;
+  asked.address = in.String();
+  asked.datacenter = in.String();
+  asked.rack = in.String();
+  if (!in.Done() || from.empty() || !ParseAddress(asked.address).ok() ||
+      !Catalog::ValidateName(asked.datacenter).ok() ||
+      !Catalog::ValidateName(asked.rack).ok()) {
+    return {Status::InvalidArgument("malformed request"), false, {}};
+  }
+  if (auto st = Usable(); !st.ok()) return {st, false, {}};
+  if (FindMember(*Topology(), self_) == nullptr) {
+    return {Status::Unavailable("node " + self_ +
+                                " is not a member of the cluster"),
+            false,
+            {}};
+  }
+  if (FindMember(*Topology(), from) != nullptr) {
+    std::string known;
+    {
+      std::lock_guard lock(gossip_mu_);
+      const auto& endpoints = gossiper_.endpoint_states();
+      const auto it = endpoints.find(from);
+      if (it != endpoints.end()) known = it->second.app.address;
+    }
+    if (!known.empty() && known != asked.address) {
+      return {Status::Unavailable("a node with the id " + from + " runs at " +
+                                  known),
+              false,
+              {}};
+    }
+    if (known.empty()) {
+      return {Status::Unavailable("changed meanwhile"), false, {}};
+    }
+    return {Status::Ok(), false, {}};
+  }
+  {
+    std::lock_guard lock(admit_mu_);
+    if (admissions_.size() >= 64 && !admissions_.contains(from)) {
+      return {Status::Unavailable("too many nodes are joining"), false, {}};
+    }
+    admissions_[from] = std::move(asked);
+  }
+  Wake();
+  return {Status::Ok(), false, {}};
+}
+
+bool ClusterCatalog::AdmitPending() {
+  std::map<std::string, Admission> pending;
+  {
+    std::lock_guard lock(admit_mu_);
+    pending.swap(admissions_);
+  }
+  bool added = false;
+  for (const auto& [id, asked] : pending) {
+    if (Stopping()) break;
+    if (FindMember(*Topology(), id) != nullptr) continue;
+    const auto proposed =
+        Propose(kTopologyName, [&](const Record& current) -> Result<Record> {
+          if (FindMember(current, id) != nullptr) {
+            return Status::Unavailable("changed meanwhile");
+          }
+          Record next = current;
+          PutMember(&next, {id, asked.datacenter, asked.rack,
+                            MemberState::kNormal, false});
+          return next;
+        });
+    if (proposed.ok()) added = true;
+  }
+  return added;
 }
 
 bool ClusterCatalog::FinishJoin(const RecordPtr& topology) {
