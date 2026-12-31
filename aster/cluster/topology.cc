@@ -224,7 +224,8 @@ std::string ClusterCatalog::GossipState() const {
   return out.Take();
 }
 
-void ClusterCatalog::MergeGossip(const GossipWire& message) const {
+void ClusterCatalog::MergeGossip(const GossipWire& message,
+                                 bool from_seed) const {
   const RecordPtr topology = Topology();
   // Whether the sender tells of itself, or only listens.
   const bool direct = message.states.count(message.from) > 0;
@@ -249,10 +250,12 @@ void ClusterCatalog::MergeGossip(const GossipWire& message) const {
           twin_ = Twin{state.heartbeat, state.app.address, Clock::now()};
         }
       }
-      // Once the cluster is known, only a member may speak of another node.
-      // A stranger with the key must not rewrite an address or a heartbeat.
-      // Before that, a seed may introduce the members it knows.
-      if (id != message.from && !sender_member && topology->seq != 0) {
+      // Only a member may speak of another node. A stranger with the key
+      // must not rewrite an address or a heartbeat. Before the topology is
+      // known nobody is a member yet; a seed that this node dialled may
+      // still introduce the members it knows.
+      if (id != message.from && !sender_member &&
+          !(from_seed && topology->seq == 0)) {
         continue;
       }
       // A node that is neither a member nor known is not taken from hearsay:
@@ -305,7 +308,7 @@ bool ClusterCatalog::GossipAnswered(const Reply& reply, Peer* seed,
   // seed. It must not claim another id.
   if (!asked.empty() && message.from != asked) return false;
   if (message.has_topology) cluster_exists_.store(true);
-  MergeGossip(message);
+  MergeGossip(message, /*from_seed=*/seed != nullptr);
   Writer payload;
   {
     std::lock_guard lock(mu_);

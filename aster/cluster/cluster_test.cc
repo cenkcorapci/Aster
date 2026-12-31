@@ -1478,6 +1478,48 @@ TEST_F(ClusterTest, StrangersCannotPushRecords) {
   EXPECT_TRUE(At(0).Describe("c").ok());
 }
 
+TEST_F(ClusterTest, StrangersCannotRewriteAnAddressBeforeJoin) {
+  Name(2);
+  StartNode(1);
+  const NodeAddress node = ParseAddress(addresses_[1]).value();
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  // The seed is not up yet, so this node still does not know the cluster.
+  // Hearing the seed speak of itself is what lets later hearsay name it.
+  Peer seed({"n1", "n2", node.host, node.port, "secret"});
+  GossipWire spoken;
+  spoken.from = "n1";
+  EndpointState self;
+  self.heartbeat.generation = 1;
+  self.heartbeat.version = 1;
+  self.app.address = addresses_[0];
+  spoken.states["n1"] = self;
+  Writer first;
+  Encode(spoken, &first);
+  EXPECT_TRUE(seed.Call(1, first.str(), deadline, true).status.ok());
+
+  Peer stranger({"n3", "n2", node.host, node.port, "secret"});
+  GossipWire forged;
+  forged.from = "n3";
+  EndpointState other;
+  other.heartbeat.generation = 1'000'000;
+  other.heartbeat.version = 1'000'000;
+  other.app.address = "127.0.0.1:1";
+  forged.states["n3"] = other;
+  forged.states["n1"] = other;
+  Writer payload;
+  Encode(forged, &payload);
+  EXPECT_TRUE(stranger.Call(1, payload.str(), deadline, true).status.ok());
+
+  StartNode(0);
+  ASSERT_TRUE(AllReady());
+  const auto seen = SeenBy(At(1));
+  const auto n1 =
+      std::find_if(seen.begin(), seen.end(),
+                   [](const NodeState& state) { return state.id == "n1"; });
+  ASSERT_NE(n1, seen.end());
+  EXPECT_EQ(n1->address, addresses_[0]);
+}
+
 TEST_F(ClusterTest, StrangersCannotRewriteAMembersAddress) {
   StartAll(3);
   const NodeAddress node = ParseAddress(addresses_[0]).value();

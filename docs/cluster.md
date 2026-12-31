@@ -250,8 +250,9 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   node id, and gossip, votes and pushed records follow that id and the topology rules. A
   node that is not a member cannot rewrite another node's address. A node that does not
   know the cluster yet learns the topology by asking a seed or a voter, and ignores a
-  topology that is pushed to it. The traffic is not encrypted. Keep their port inside a
-  private network, or use WireGuard or the like.
+  topology that is pushed to it. Until then, gossip that did not come from a seed this
+  node dialled may speak only of the sender. The traffic is not encrypted. Keep their
+  port inside a private network, or use WireGuard or the like.
 - **Limits of a collection** are checked by each copy. `max_qps` therefore counts the searches
   that reach a copy, not all of them.
 - **Updates.** This release changes the internode protocol and the cluster state format.

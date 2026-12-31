@@ -367,8 +367,10 @@ class ClusterCatalog : public CollectionStore {
   void RetirePeer(std::map<std::string, std::shared_ptr<Peer>>::iterator* it);
   // All that this node knows, as a GossipWire.
   std::string GossipState() const;
-  // Takes in what another node knows.
-  void MergeGossip(const GossipWire& message) const;
+  // Takes in what another node knows. `from_seed`: the answer came from a
+  // seed that this node dialled, which may introduce members before the
+  // topology is known.
+  void MergeGossip(const GossipWire& message, bool from_seed = false) const;
   // The request of another node: both tell all.
   Reply Gossip(std::string_view payload, const std::string& from) const;
   // The answer to a request of this node. Gets the records of the other one if

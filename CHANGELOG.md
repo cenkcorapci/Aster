@@ -24,6 +24,8 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   address through gossip, and a pushed record that skips a sequence is refused.
 - A node that does not know the cluster yet ignores a pushed topology and learns it by
   asking a seed or a voter.
+- Before the topology is known, gossip from a node that was not dialled as a seed may
+  speak only of that node.
 
 ### Docs
 - Cluster docs describe seed discovery, racks, data centers and online virtual-node changes.
