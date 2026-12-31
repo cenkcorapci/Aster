@@ -75,7 +75,7 @@ cc_test(
     name = "cluster_test",
     size = "medium",
     srcs = ["cluster_test.cc"],
-    shard_count = 8,
+    shard_count = 22,
     target_compatible_with = select({
         "//platforms:is_baremetal": ["@platforms//:incompatible"],
         "//conditions:default": [],

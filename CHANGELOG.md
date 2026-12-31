@@ -63,6 +63,9 @@ The project follows a single-version policy; see [docs/versioning.md](docs/versi
   record. The other nodes learn it from a voter.
 - Once a node knows the cluster, a seed answer counts only as the member
   whose bound address is that seed.
+- Removing a node drops the key and the address it bound, and a join queued
+  before the removal does not add that node back. The same id can join again
+  with a new data directory and another address.
 - A node that is not a member cannot hold up columns, expiry or virtual nodes
   by gossiping an older release.
 

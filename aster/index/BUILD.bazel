@@ -3,6 +3,8 @@ load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
+# Fastbuild leaves C++ at -O0. HNSW build and search are what make
+# index_test the slowest unit test when those files stay unoptimized.
 cc_library(
     name = "index",
     srcs = [
@@ -16,6 +18,7 @@ cc_library(
         "row_table.cc",
         "tags.cc",
     ],
+    copts = ["-O2"],
     hdrs = [
         "bloom.h",
         "hnsw_build.h",

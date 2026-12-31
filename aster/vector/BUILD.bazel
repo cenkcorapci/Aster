@@ -3,6 +3,9 @@ load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
+# Fastbuild leaves C++ at -O0. Distance and packed scoring are the inner
+# loop of index builds and searches, and the unoptimized path makes those
+# tests dominate the suite.
 cc_library(
     name = "vector",
     srcs = [
@@ -17,6 +20,7 @@ cc_library(
         "packed_scorer.h",
         "vector_encoding.h",
     ],
+    copts = ["-O2"],
     deps = ["//aster/core"],
 )
 

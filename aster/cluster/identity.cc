@@ -292,6 +292,19 @@ bool NodeIdentity::RememberKey(const std::string& id,
   return true;
 }
 
+void NodeIdentity::ForgetKey(const std::string& id) {
+  std::lock_guard lock(mu_);
+  keys_.erase(id);
+}
+
+std::vector<std::string> NodeIdentity::KnownIds() const {
+  std::lock_guard lock(mu_);
+  std::vector<std::string> ids;
+  ids.reserve(keys_.size());
+  for (const auto& [id, _] : keys_) ids.push_back(id);
+  return ids;
+}
+
 void NodeIdentity::WriteKeys(Writer* out) const {
   std::lock_guard lock(mu_);
   out->U32(static_cast<uint32_t>(keys_.size()));

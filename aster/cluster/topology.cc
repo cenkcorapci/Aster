@@ -133,6 +133,52 @@ bool ClusterCatalog::GreetingStillBound(const std::string& from,
   return identity_->Known(from) == public_key;
 }
 
+void ClusterCatalog::ForgetDepartedMembers(const Record& before,
+                                           const Record& after) const {
+  std::vector<std::string> departed;
+  for (const Member& member : before.topology) {
+    if (FindMember(after, member.id) == nullptr) departed.push_back(member.id);
+  }
+  if (departed.empty()) return;
+  {
+    std::lock_guard lock(bound_mu_);
+    for (const std::string& id : departed) bound_addresses_.erase(id);
+  }
+  for (const std::string& id : departed) identity_->ForgetKey(id);
+  {
+    std::lock_guard lock(admit_mu_);
+    for (const std::string& id : departed) admissions_.erase(id);
+    ++admit_generation_;
+  }
+  std::lock_guard lock(peers_mu_);
+  for (const std::string& id : departed) {
+    auto found = peers_.find(id);
+    if (found != peers_.end()) RetirePeer(&found);
+  }
+}
+
+void ClusterCatalog::ForgetAbsentMembers(const Record& topology) const {
+  std::vector<std::string> absent;
+  {
+    std::lock_guard lock(bound_mu_);
+    for (const auto& [id, _] : bound_addresses_) {
+      if (FindMember(topology, id) == nullptr) absent.push_back(id);
+    }
+  }
+  for (const std::string& id : identity_->KnownIds()) {
+    if (FindMember(topology, id) == nullptr &&
+        std::find(absent.begin(), absent.end(), id) == absent.end()) {
+      absent.push_back(id);
+    }
+  }
+  if (absent.empty()) return;
+  {
+    std::lock_guard lock(bound_mu_);
+    for (const std::string& id : absent) bound_addresses_.erase(id);
+  }
+  for (const std::string& id : absent) identity_->ForgetKey(id);
+}
+
 void ClusterCatalog::ForgetHeardAddresses() const {
   std::vector<std::string> ids;
   {
@@ -726,7 +772,7 @@ bool ClusterCatalog::TryJoin() {
     return wait("making sure that no other node has the id " + self_);
   }
   // Old proposals may still hold a promise made by the previous process.
-  if (now < started_ + std::chrono::milliseconds(kMaxTimeoutMs)) {
+  if (now < started_ + std::chrono::milliseconds(options_.recovery_wait_ms)) {
     return wait("waiting for proposals from the previous process to expire");
   }
   announce_.store(true);
@@ -815,16 +861,29 @@ Reply ClusterCatalog::QueueJoin(std::string_view payload,
 
 bool ClusterCatalog::AdmitPending() {
   std::map<std::string, Admission> pending;
+  uint64_t generation = 0;
   {
     std::lock_guard lock(admit_mu_);
     pending.swap(admissions_);
+    generation = admit_generation_;
   }
   bool added = false;
   for (const auto& [id, asked] : pending) {
     if (Stopping()) break;
+    {
+      std::lock_guard lock(admit_mu_);
+      // A removal after this batch was taken drops the joins queued before it.
+      if (admit_generation_ != generation) break;
+    }
     if (FindMember(*Topology(), id) != nullptr) continue;
     const auto proposed =
         Propose(kTopologyName, [&](const Record& current) -> Result<Record> {
+          {
+            std::lock_guard lock(admit_mu_);
+            if (admit_generation_ != generation) {
+              return Status::Unavailable("changed meanwhile");
+            }
+          }
           if (FindMember(current, id) != nullptr) {
             return Status::Unavailable("changed meanwhile");
           }

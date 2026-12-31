@@ -116,6 +116,7 @@ class ClusterChaos : public testing::TestWithParam<unsigned> {
     options.failure_timeout_ms = 3000;
     options.introduction_ms = 2000;
     options.request_timeout_ms = 3000;
+    options.recovery_wait_ms = 3000;
 
     auto cluster = ClusterCatalog::Open(options, local);
     if (!cluster.ok()) return cluster.status();

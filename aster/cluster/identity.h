@@ -12,6 +12,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "aster/cluster/wire.h"
 #include "aster/core/status.h"
@@ -68,6 +69,9 @@ class NodeIdentity {
   std::string Known(const std::string& id) const;
   // True if the stored key changed.
   bool RememberKey(const std::string& id, std::string_view public_key);
+  // Drops the key stored for an id that is no longer a member.
+  void ForgetKey(const std::string& id);
+  std::vector<std::string> KnownIds() const;
   void WriteKeys(Writer* out) const;
   bool ReadKeys(Reader* in);
 

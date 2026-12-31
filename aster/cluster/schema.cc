@@ -616,6 +616,7 @@ Status ClusterCatalog::Learn(const Record& record, bool sync_topology) const {
   const EntryPtr entry = GetEntry(record.name);
   bool topology_changed = false;
   bool learned_cluster = false;
+  Record previous;
   {
     std::lock_guard lock(mu_);
     if (record.seq > entry->known->seq && record.is_topology()) {
@@ -630,6 +631,7 @@ Status ClusterCatalog::Learn(const Record& record, bool sync_topology) const {
         }
       }
       learned_cluster = entry->known->seq == 0;
+      previous = *entry->known;
       // The topology has no files representing a collection.
       entry->known = std::make_shared<KnownRecord>(record);
       topology_changed = true;
@@ -642,7 +644,10 @@ Status ClusterCatalog::Learn(const Record& record, bool sync_topology) const {
     // Addresses heard while the cluster was unknown were not bound to a
     // member key. The seeds and the members say them again.
     if (learned_cluster) ForgetHeardAddresses();
-    if (topology_changed) BindMemberAddresses(record);
+    if (topology_changed) {
+      ForgetDepartedMembers(previous, record);
+      BindMemberAddresses(record);
+    }
     const Status st = Save();
     if (topology_changed) Wake();
     return st;
@@ -1484,7 +1489,10 @@ Status ClusterCatalog::Load() {
     std::lock_guard bound_lock(bound_mu_);
     bound_addresses_ = std::move(bound);
   }
-  if (loaded_topology.seq > 0) BindMemberAddresses(loaded_topology);
+  if (loaded_topology.seq > 0) {
+    ForgetAbsentMembers(loaded_topology);
+    BindMemberAddresses(loaded_topology);
+  }
   return Status::Ok();
 }
 

@@ -33,6 +33,7 @@ cc_test(
     name = "column_test",
     size = "medium",
     srcs = ["column_test.cc"],
+    shard_count = 4,
     deps = [
         ":columns",
         "//aster/core",

@@ -16,7 +16,6 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
-#include <iostream>
 #include <limits>
 #include <map>
 #include <memory>
@@ -51,8 +50,8 @@ uint16_t FreePort() {
   if (const char* text = std::getenv("TEST_SHARD_INDEX")) {
     shard = static_cast<unsigned>(std::strtoul(text, nullptr, 10));
   }
-  constexpr unsigned kShards = 8;
-  constexpr unsigned kSpan = 700;
+  constexpr unsigned kShards = 22;
+  constexpr unsigned kSpan = 300;
   constexpr unsigned kBase = 11000;
   if (shard >= kShards) {
     ADD_FAILURE() << "cluster test shard " << shard << " has no port slice";
@@ -160,7 +159,12 @@ class ClusterTest : public ::testing::Test {
       nodes_.emplace_back();
     }
     options_.key = "secret";
-    options_.request_timeout_ms = 5000;
+    // Leave a timeout the test chose. A proposal lasts request_timeout_ms, so
+    // recovery waits that long and no longer.
+    if (options_.request_timeout_ms == 10'000) {
+      options_.request_timeout_ms = 5000;
+    }
+    options_.recovery_wait_ms = options_.request_timeout_ms;
     options_.introduction_ms = 2000;
     options_.gossip_interval_ms = 100;
     // Long enough that a loaded machine does not make a live node look dead.
@@ -351,6 +355,8 @@ TEST(ClusterConfigTest, RefusesOptionsThatCannotWork) {
   EXPECT_TRUE(with([](auto& o) { o.failure_timeout_ms = 1; }));
   EXPECT_TRUE(with([](auto& o) { o.replication_factor = 0; }));
   EXPECT_TRUE(with([](auto& o) { o.request_timeout_ms = 61'000; }));
+  EXPECT_TRUE(with([](auto& o) { o.recovery_wait_ms = 100; }));
+  EXPECT_TRUE(with([](auto& o) { o.recovery_wait_ms = 60'001; }));
   EXPECT_TRUE(with([](auto& o) { o.datacenter = "a/b"; }));
   EXPECT_TRUE(with([](auto& o) { o.rack = "a/b"; }));
   EXPECT_TRUE(with([](auto& o) { o.address = "127.0.0.1:0"; }));
@@ -1004,7 +1010,11 @@ TEST_F(ClusterTest, VirtualNodes) {
   // the four would have none.
   EXPECT_EQ(stores[2]->Describe("c").value().replicas.size(), 4u);
   EXPECT_EQ(stores[2]->ListCollections().size(), 1u);
-  EXPECT_EQ(stores[3]->Statistics("c").value().vectors_estimate, 300u);
+  // A quorum write can return before every copy has the rows.
+  ASSERT_TRUE(Eventually([&] {
+    const auto stats = stores[3]->Statistics("c");
+    return stats.ok() && stats.value().vectors_estimate == 300;
+  }));
   SearchRequest request;
   request.vector = {100, 1};
   request.top_k = 3;
@@ -1259,6 +1269,8 @@ TEST_F(ClusterTest, ANonvoterLearnsACollectionChange) {
 
 TEST_F(ClusterTest, DatacenterPlacementAndScopedConsistency) {
   datacenters_ = {"west", "west", "west", "east"};
+  // The last reads wait for the request timeout once east is down.
+  options_.request_timeout_ms = 2000;
   StartAll(4);
   CollectionInfo info = Plain("c");
   info.replication.datacenters = {{"west", 3}, {"east", 1}};
@@ -2722,6 +2734,9 @@ TEST_F(ClusterTest, LayoutFencesAndExportsFailWhenCopiesDoNot) {
 }
 
 TEST_F(ClusterTest, SlowAndSilentCopiesAreAskedLast) {
+  // Silent copies never answer. Two seconds still covers the one-second retry
+  // and then the request timeout.
+  options_.request_timeout_ms = 2000;
   StartAll(3);
   ASSERT_TRUE(At(0).CreateCollection(Plain("c", 3)).ok());
   ASSERT_TRUE(Put(0, "row", 1).ok());
@@ -3046,13 +3061,13 @@ TEST_F(ClusterTest, TwoJoinersRaceTheSameId) {
       }
       return false;
     };
-    (void)Eventually(
+    ASSERT_TRUE(Eventually(
         [&] {
           return At(3).Ready() || other.value()->Ready() ||
                  saw(At(3), "meanwhile") || saw(*other.value(), "meanwhile") ||
                  saw(At(3), "runs at") || saw(*other.value(), "runs at");
         },
-        8);
+        8));
     other.value().reset();
     nodes_[3].reset();
     const auto seen = SeenBy(At(0));
@@ -3063,6 +3078,29 @@ TEST_F(ClusterTest, TwoJoinersRaceTheSameId) {
     }
     std::filesystem::remove_all(root_ / "3");
   }
+}
+
+TEST_F(ClusterTest, ARemovedIdJoinsAgainAtANewAddress) {
+  StartAll(3);
+  Name(4);
+  StartNode(3);
+  ASSERT_TRUE(Eventually([&] { return At(3).Ready(); }));
+  StopNode(3);
+  ASSERT_TRUE(At(0).RemoveNode("n4", true).ok());
+  ASSERT_TRUE(Eventually([&] { return SeenBy(At(0)).size() == 3; }));
+  std::filesystem::remove_all(root_ / "3");
+  // The old key and the old address must not keep the id. A new directory
+  // makes a new key, and this join uses another address.
+  addresses_[3] = "127.0.0.1:" + std::to_string(FreePort());
+  StartNode(3);
+  ASSERT_TRUE(Eventually([&] { return At(3).Ready(); }));
+  EXPECT_EQ(SeenBy(At(0)).size(), 4u);
+  const auto seen = SeenBy(At(0));
+  const auto n4 =
+      std::find_if(seen.begin(), seen.end(),
+                   [](const NodeState& node) { return node.id == "n4"; });
+  ASSERT_NE(n4, seen.end());
+  EXPECT_EQ(n4->address, addresses_[3]);
 }
 
 TEST_F(ClusterTest, JoinWaitsWhenVotersLeaveAfterTheProposal) {

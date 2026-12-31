@@ -119,6 +119,9 @@ struct ClusterOptions {
   // as down (see DetectorFor). Tests make both short.
   uint64_t gossip_interval_ms = 1000;
   uint64_t failure_timeout_ms = 5000;
+  // How long a node that starts with a known id waits for proposals from its
+  // previous process. It must cover request_timeout_ms. Tests shorten both.
+  uint64_t recovery_wait_ms = 60'000;
 };
 
 // The collections of a cluster, seen from one of its nodes. Each collection is
@@ -458,6 +461,12 @@ class ClusterCatalog : public CollectionStore {
   // Drops addresses heard before this node knew the cluster. Those greetings
   // were not bound to a member key.
   void ForgetHeardAddresses() const;
+  // A node that left the topology must not keep its key, its bound address,
+  // or a join that was queued before it left. The id can join again.
+  void ForgetDepartedMembers(const Record& before, const Record& after) const;
+  // Drops keys and addresses saved for ids that the loaded topology no longer
+  // lists.
+  void ForgetAbsentMembers(const Record& topology) const;
   // Drops a peer whose address is gone or has changed. Holds peers_mu_.
   void RetirePeer(
       std::map<std::string, std::shared_ptr<Peer>>::iterator* it) const;
@@ -664,6 +673,8 @@ class ClusterCatalog : public CollectionStore {
   };
   mutable std::mutex admit_mu_;
   mutable std::map<std::string, Admission> admissions_;
+  // Bumped when a removal drops joins that were queued before it.
+  mutable uint64_t admit_generation_ = 0;
   // Address a member greeting must confirm at when the key changed. Gossip
   // does not choose it: a caller that is not that member can gossip.
   mutable std::mutex bound_mu_;

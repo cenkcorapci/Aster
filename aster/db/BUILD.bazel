@@ -42,6 +42,7 @@ cc_test(
     name = "db_test",
     size = "small",
     srcs = ["db_test.cc"],
+    shard_count = 4,
     target_compatible_with = select({
         "//platforms:is_baremetal": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -67,6 +68,7 @@ cc_test(
     name = "vectors_test",
     size = "small",
     srcs = ["vectors_test.cc"],
+    shard_count = 4,
     target_compatible_with = select({
         "//platforms:is_baremetal": ["@platforms//:incompatible"],
         "//conditions:default": [],

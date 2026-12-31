@@ -133,6 +133,10 @@ Result<std::unique_ptr<ClusterCatalog>> ClusterCatalog::Open(
       options.request_timeout_ms > kMaxTimeoutMs) {
     return bad("request_timeout_ms must be between 100 and 60000");
   }
+  if (options.recovery_wait_ms < options.request_timeout_ms ||
+      options.recovery_wait_ms > kMaxTimeoutMs) {
+    return bad("recovery_wait_ms must be between request_timeout_ms and 60000");
+  }
   if (options.repair_interval_ms == 0) {
     return bad("the repair interval must not be 0");
   }
