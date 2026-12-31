@@ -24,8 +24,10 @@
 #include <thread>
 #include <vector>
 
+#include "aster/cluster/identity.h"
 #include "aster/cluster/membership.h"
 #include "aster/cluster/record.h"
+#include "aster/cluster/transport.h"
 #include "aster/cluster/wire.h"
 
 #include "aster/server/http_api.h"
@@ -142,6 +144,7 @@ class ClusterTest : public ::testing::Test {
              ::testing::UnitTest::GetInstance()->current_test_info()->name() +
              std::to_string(::getpid()));
     std::filesystem::remove_all(root_);
+    stranger_ = NodeIdentity::Ephemeral().value();
   }
   void TearDown() override {
     nodes_.clear();
@@ -239,6 +242,19 @@ class ClusterTest : public ::testing::Test {
     return ready;
   }
   ClusterCatalog& At(int i) { return *nodes_[static_cast<size_t>(i)]; }
+  // A peer that is not a member. It signs its greeting; a cluster node
+  // refuses one that is not signed.
+  Peer::Options Stranger(std::string self, std::string target,
+                         const NodeAddress& node, std::string key) {
+    Peer::Options options;
+    options.self = std::move(self);
+    options.id = std::move(target);
+    options.host = node.host;
+    options.port = node.port;
+    options.key = std::move(key);
+    options.identity = stranger_.get();
+    return options;
+  }
 
   static CollectionInfo Plain(const std::string& name, uint32_t factor = 0) {
     CollectionInfo info;
@@ -301,6 +317,7 @@ class ClusterTest : public ::testing::Test {
   ClusterOptions options_;
   std::vector<std::string> datacenters_;
   std::vector<std::unique_ptr<ClusterCatalog>> nodes_;
+  std::unique_ptr<NodeIdentity> stranger_;
 };
 
 TEST(ClusterConfigTest, RefusesOptionsThatCannotWork) {
@@ -860,7 +877,7 @@ TEST_F(ClusterTest, StrangersAreRefused) {
   StartAll(2);
   const NodeAddress node = ParseAddress(addresses_[0]).value();
   const auto ask = [&](const std::string& id, const std::string& key) {
-    Peer peer({"x", id, node.host, node.port, key});
+    Peer peer(Stranger("x", id, node, key));
     Writer payload;  // kRecords: nothing else to ask for
     payload.U64(0);
     payload.Bool(false);
@@ -874,7 +891,7 @@ TEST_F(ClusterTest, StrangersAreRefused) {
   EXPECT_NE(ask("n1", "").find("wrong API key"), std::string::npos);
   EXPECT_NE(ask("n2", "secret").find("belongs to node n1"), std::string::npos);
   const auto greet = [&](const std::string& from) {
-    Peer peer({from, "n1", node.host, node.port, "secret"});
+    Peer peer(Stranger(from, "n1", node, "secret"));
     Writer payload;
     payload.U64(0);
     payload.Bool(false);
@@ -1381,25 +1398,23 @@ TEST_F(ClusterTest, RestartKeepsTheRackAndTheDataCenter) {
 TEST_F(ClusterTest, MalformedGossipAndNonMembersAreRefused) {
   StartAll(3);
   const NodeAddress node = ParseAddress(addresses_[0]).value();
-  Peer peer({"n2", "n1", node.host, node.port, "secret"});
-  const auto deadline = Clock::now() + std::chrono::seconds(2);
-  const Reply gossip = peer.Call(1, "bad", deadline, true);
+  const Reply gossip = At(1).AskForTest("n1", 1, "bad");
   EXPECT_EQ(gossip.status.code(), StatusCode::kInvalidArgument);
   GossipWire spoof;
   spoof.from = "n1";
   Writer forged;
   Encode(spoof, &forged);
-  Peer pretender({"n3", "n1", node.host, node.port, "secret"});
-  const Reply stolen = pretender.Call(1, forged.str(), deadline, true);
+  const Reply stolen = At(2).AskForTest("n1", 1, forged.str());
   EXPECT_EQ(stolen.status.code(), StatusCode::kInvalidArgument);
   GossipWire own;
   own.from = "n2";
   Writer honest;
   Encode(own, &honest);
-  EXPECT_TRUE(peer.Call(1, honest.str(), deadline, true).status.ok());
+  EXPECT_TRUE(At(1).AskForTest("n1", 1, honest.str()).status.ok());
   ASSERT_TRUE(At(0).RemoveNode("n3", true).ok());
   ASSERT_TRUE(Eventually([&] { return SeenBy(At(0)).size() == 2; }));
-  Peer stranger({"n3", "n1", node.host, node.port, "secret"});
+  Peer stranger(Stranger("n3", "n1", node, "secret"));
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
   const Reply state = stranger.Call(6, "", deadline, true);
   EXPECT_EQ(state.status.code(), StatusCode::kUnavailable);
   EXPECT_NE(state.status.message().find("not a member"), std::string::npos)
@@ -1411,7 +1426,7 @@ TEST_F(ClusterTest, StrangersCannotPlantTopologyBeforeJoin) {
   StartNode(1);
   const NodeAddress node = ParseAddress(addresses_[1]).value();
   const auto deadline = Clock::now() + std::chrono::seconds(2);
-  Peer stranger({"n3", "n2", node.host, node.port, "secret"});
+  Peer stranger(Stranger("n3", "n2", node, "secret"));
   Record topology = FirstTopology({"n3", "dc1", "rack1"}, 1);
   topology.seq = 99;
   Writer steal;
@@ -1431,7 +1446,7 @@ TEST_F(ClusterTest, StrangersCannotPushRecords) {
   ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
   const NodeAddress node = ParseAddress(addresses_[0]).value();
   const auto deadline = Clock::now() + std::chrono::seconds(2);
-  Peer stranger({"n4", "n1", node.host, node.port, "secret"});
+  Peer stranger(Stranger("n4", "n1", node, "secret"));
 
   Record collection;
   collection.name = "c";
@@ -1460,8 +1475,7 @@ TEST_F(ClusterTest, StrangersCannotPushRecords) {
     Writer payload;
     payload.U64(0);
     payload.Bool(false);
-    Peer peer({"n2", "n1", node.host, node.port, "secret"});
-    const Reply records = peer.Call(2, payload.str(), deadline, true);
+    const Reply records = At(1).AskForTest("n1", 2, payload.str());
     Reader in(records.body);
     (void)in.Bool();
     (void)in.U64();
@@ -1484,15 +1498,14 @@ TEST_F(ClusterTest, StrangersCannotPushRecords) {
   illegal.topology = {{"n1", "dc1", "rack1", MemberState::kNormal, true}};
   Writer step;
   Encode(illegal, &step);
-  Peer member({"n2", "n1", node.host, node.port, "secret"});
-  EXPECT_EQ(member.Call(5, step.str(), deadline, true).status.code(),
+  EXPECT_EQ(At(1).AskForTest("n1", 5, step.str()).status.code(),
             StatusCode::kInvalidArgument);
   EXPECT_EQ(SeenBy(At(0)).size(), 3u);
 
   collection.seq = 40;
   Writer jumped;
   Encode(collection, &jumped);
-  EXPECT_EQ(member.Call(5, jumped.str(), deadline, true).status.code(),
+  EXPECT_EQ(At(1).AskForTest("n1", 5, jumped.str()).status.code(),
             StatusCode::kInvalidArgument);
   EXPECT_TRUE(At(0).Describe("c").ok());
 
@@ -1500,7 +1513,7 @@ TEST_F(ClusterTest, StrangersCannotPushRecords) {
     Writer payload;
     payload.U64(0);
     payload.Bool(false);
-    const Reply again = member.Call(2, payload.str(), deadline, true);
+    const Reply again = At(1).AskForTest("n1", 2, payload.str());
     Reader in(again.body);
     (void)in.Bool();
     (void)in.U64();
@@ -1524,7 +1537,7 @@ TEST_F(ClusterTest, StrangersCannotPushRecords) {
   collection.replica_datacenters.clear();
   Writer forged;
   Encode(collection, &forged);
-  EXPECT_EQ(member.Call(5, forged.str(), deadline, true).status.code(),
+  EXPECT_EQ(At(1).AskForTest("n1", 5, forged.str()).status.code(),
             StatusCode::kInvalidArgument);
   EXPECT_TRUE(At(0).Describe("c").ok());
 }
@@ -1532,10 +1545,6 @@ TEST_F(ClusterTest, StrangersCannotPushRecords) {
 TEST_F(ClusterTest, CopyRequestsCannotInstallUncheckedRecords) {
   StartAll(3);
   ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
-  const NodeAddress node = ParseAddress(addresses_[0]).value();
-  const auto deadline = Clock::now() + std::chrono::seconds(2);
-  Peer member({"n2", "n1", node.host, node.port, "secret"});
-
   Record topology = FirstTopology({"n1", "dc1", "rack1"}, 1);
   topology.seq = 99;
   topology.stage = 1;
@@ -1543,7 +1552,7 @@ TEST_F(ClusterTest, CopyRequestsCannotInstallUncheckedRecords) {
   topology.topology = {{"n1", "dc1", "rack1", MemberState::kNormal, true}};
   Writer steal;
   Encode(topology, &steal);
-  EXPECT_EQ(member.Call(6, steal.str(), deadline, true).status.code(),
+  EXPECT_EQ(At(1).AskForTest("n1", 6, steal.str()).status.code(),
             StatusCode::kInvalidArgument);
   EXPECT_EQ(SeenBy(At(0)).size(), 3u);
 
@@ -1555,7 +1564,7 @@ TEST_F(ClusterTest, CopyRequestsCannotInstallUncheckedRecords) {
   jumped.dropped = true;
   Writer drop;
   Encode(jumped, &drop);
-  EXPECT_EQ(member.Call(6, drop.str(), deadline, true).status.code(),
+  EXPECT_EQ(At(1).AskForTest("n1", 6, drop.str()).status.code(),
             StatusCode::kInvalidArgument);
   EXPECT_TRUE(At(0).Describe("c").ok());
 
@@ -1571,7 +1580,7 @@ TEST_F(ClusterTest, CopyRequestsCannotInstallUncheckedRecords) {
   }
   Writer state;
   Encode(honest, &state);
-  EXPECT_TRUE(member.Call(6, state.str(), deadline, true).status.ok());
+  EXPECT_TRUE(At(1).AskForTest("n1", 6, state.str()).status.ok());
   EXPECT_TRUE(At(0).Describe("c").ok());
 }
 
@@ -1582,7 +1591,7 @@ TEST_F(ClusterTest, StrangersCannotRewriteAnAddressBeforeJoin) {
   const auto deadline = Clock::now() + std::chrono::seconds(2);
   // The seed is not up yet, so this node still does not know the cluster.
   // Hearing the seed speak of itself is what lets later hearsay name it.
-  Peer seed({"n1", "n2", node.host, node.port, "secret"});
+  Peer seed(Stranger("n1", "n2", node, "secret"));
   GossipWire spoken;
   spoken.from = "n1";
   EndpointState self;
@@ -1594,7 +1603,7 @@ TEST_F(ClusterTest, StrangersCannotRewriteAnAddressBeforeJoin) {
   Encode(spoken, &first);
   EXPECT_TRUE(seed.Call(1, first.str(), deadline, true).status.ok());
 
-  Peer stranger({"n3", "n2", node.host, node.port, "secret"});
+  Peer stranger(Stranger("n3", "n2", node, "secret"));
   GossipWire forged;
   forged.from = "n3";
   EndpointState other;
@@ -1622,7 +1631,7 @@ TEST_F(ClusterTest, StrangersCannotPoseAsADuplicate) {
   StartNode(1);
   const NodeAddress node = ParseAddress(addresses_[1]).value();
   const auto deadline = Clock::now() + std::chrono::seconds(2);
-  Peer stranger({"n3", "n2", node.host, node.port, "secret"});
+  Peer stranger(Stranger("n3", "n2", node, "secret"));
   GossipWire forged;
   forged.from = "n3";
   EndpointState self;
@@ -1647,7 +1656,7 @@ TEST_F(ClusterTest, StrangersCannotRewriteAMembersAddress) {
   StartAll(3);
   const NodeAddress node = ParseAddress(addresses_[0]).value();
   const auto deadline = Clock::now() + std::chrono::seconds(2);
-  Peer stranger({"n4", "n1", node.host, node.port, "secret"});
+  Peer stranger(Stranger("n4", "n1", node, "secret"));
   GossipWire forged;
   forged.from = "n4";
   EndpointState self;
@@ -1681,8 +1690,7 @@ TEST_F(ClusterTest, StrangersCannotFreezeTopologyBallots) {
     Writer payload;
     payload.U64(0);
     payload.Bool(false);
-    Peer peer({"n2", "n1", node.host, node.port, "secret"});
-    const Reply records = peer.Call(2, payload.str(), deadline, true);
+    const Reply records = At(1).AskForTest("n1", 2, payload.str());
     Reader in(records.body);
     (void)in.Bool();
     (void)in.U64();
@@ -1705,7 +1713,7 @@ TEST_F(ClusterTest, StrangersCannotFreezeTopologyBallots) {
   prepare.Bytes("n4");
   prepare.U64(epoch);
   prepare.U64(seq);
-  Peer stranger({"n4", "n1", node.host, node.port, "secret"});
+  Peer stranger(Stranger("n4", "n1", node, "secret"));
   const Reply promised = stranger.Call(3, prepare.str(), deadline, true);
   ASSERT_TRUE(promised.status.ok()) << promised.status.message();
   Reader answer(promised.body);
@@ -1716,14 +1724,11 @@ TEST_F(ClusterTest, StrangersCannotFreezeTopologyBallots) {
 
 TEST_F(ClusterTest, TopologyAcceptCannotReplaceANewerValue) {
   StartAll(3);
-  const NodeAddress node = ParseAddress(addresses_[0]).value();
-  const auto deadline = Clock::now() + std::chrono::seconds(2);
   const uint64_t epoch = At(0).Cluster()->epoch;
-  Peer peer({"n2", "n1", node.host, node.port, "secret"});
   Writer ask;
   ask.U64(0);
   ask.Bool(true);
-  const Reply records = peer.Call(2, ask.str(), deadline, true);
+  const Reply records = At(1).AskForTest("n1", 2, ask.str());
   ASSERT_TRUE(records.status.ok()) << records.status.message();
   Record topology;
   {
@@ -1753,7 +1758,7 @@ TEST_F(ClusterTest, TopologyAcceptCannotReplaceANewerValue) {
   newer.U64(epoch);
   newer.U64(topology.seq);
   Encode(next, &newer);
-  const Reply accepted = peer.Call(4, newer.str(), deadline, true);
+  const Reply accepted = At(1).AskForTest("n1", 4, newer.str());
   ASSERT_TRUE(accepted.status.ok()) << accepted.status.message();
   EXPECT_TRUE(Reader(accepted.body).Bool());
 
@@ -1763,7 +1768,7 @@ TEST_F(ClusterTest, TopologyAcceptCannotReplaceANewerValue) {
   older.U64(epoch);
   older.U64(topology.seq);
   Encode(topology, &older);
-  EXPECT_EQ(peer.Call(4, older.str(), deadline, true).status.code(),
+  EXPECT_EQ(At(1).AskForTest("n1", 4, older.str()).status.code(),
             StatusCode::kInvalidArgument);
   EXPECT_EQ(SeenBy(At(0)).size(), 3u);
   ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
@@ -1772,14 +1777,11 @@ TEST_F(ClusterTest, TopologyAcceptCannotReplaceANewerValue) {
 TEST_F(ClusterTest, CollectionAcceptMustBeTheNextLegalChange) {
   StartAll(3);
   ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
-  const NodeAddress node = ParseAddress(addresses_[0]).value();
-  const auto deadline = Clock::now() + std::chrono::seconds(2);
   const uint64_t epoch = At(0).Cluster()->epoch;
-  Peer peer({"n2", "n1", node.host, node.port, "secret"});
   Writer ask;
   ask.U64(0);
   ask.Bool(true);
-  const Reply records = peer.Call(2, ask.str(), deadline, true);
+  const Reply records = At(1).AskForTest("n1", 2, ask.str());
   ASSERT_TRUE(records.status.ok()) << records.status.message();
   Record topology;
   Record collection;
@@ -1810,7 +1812,7 @@ TEST_F(ClusterTest, CollectionAcceptMustBeTheNextLegalChange) {
     out.U64(epoch);
     out.U64(topology.seq);
     Encode(record, &out);
-    return peer.Call(4, out.str(), deadline, true);
+    return At(1).AskForTest("n1", 4, out.str());
   };
 
   Record forged = collection;
@@ -1862,13 +1864,10 @@ TEST_F(ClusterTest, CollectionAcceptMustBeTheNextLegalChange) {
 
 TEST_F(ClusterTest, PushedTopologyMustAlreadyBeAccepted) {
   StartAll(3);
-  const NodeAddress node = ParseAddress(addresses_[0]).value();
-  const auto deadline = Clock::now() + std::chrono::seconds(2);
-  Peer peer({"n2", "n1", node.host, node.port, "secret"});
   Writer ask;
   ask.U64(0);
   ask.Bool(true);
-  const Reply records = peer.Call(2, ask.str(), deadline, true);
+  const Reply records = At(1).AskForTest("n1", 2, ask.str());
   ASSERT_TRUE(records.status.ok()) << records.status.message();
   Record topology;
   {
@@ -1894,7 +1893,7 @@ TEST_F(ClusterTest, PushedTopologyMustAlreadyBeAccepted) {
   PutMember(&next, {"n4", "dc1", "rack1", MemberState::kNormal, false});
   Writer push;
   Encode(next, &push);
-  EXPECT_EQ(peer.Call(5, push.str(), deadline, true).status.code(),
+  EXPECT_EQ(At(1).AskForTest("n1", 5, push.str()).status.code(),
             StatusCode::kInvalidArgument);
   EXPECT_EQ(SeenBy(At(0)).size(), 3u);
 
@@ -1907,13 +1906,10 @@ TEST_F(ClusterTest, PushedTopologyMustAlreadyBeAccepted) {
 TEST_F(ClusterTest, PushedCollectionMustAlreadyBeAccepted) {
   StartAll(3);
   ASSERT_TRUE(At(0).CreateCollection(Plain("c")).ok());
-  const NodeAddress node = ParseAddress(addresses_[0]).value();
-  const auto deadline = Clock::now() + std::chrono::seconds(2);
-  Peer peer({"n2", "n1", node.host, node.port, "secret"});
   Writer ask;
   ask.U64(0);
   ask.Bool(true);
-  const Reply records = peer.Call(2, ask.str(), deadline, true);
+  const Reply records = At(1).AskForTest("n1", 2, ask.str());
   ASSERT_TRUE(records.status.ok()) << records.status.message();
   Record collection;
   {
@@ -1943,7 +1939,7 @@ TEST_F(ClusterTest, PushedCollectionMustAlreadyBeAccepted) {
   drop.replica_datacenters.clear();
   Writer push;
   Encode(drop, &push);
-  EXPECT_EQ(peer.Call(5, push.str(), deadline, true).status.code(),
+  EXPECT_EQ(At(1).AskForTest("n1", 5, push.str()).status.code(),
             StatusCode::kInvalidArgument);
   EXPECT_TRUE(At(0).Describe("c").ok());
   ASSERT_TRUE(At(0).DropCollection("c").ok());
@@ -1955,7 +1951,7 @@ TEST_F(ClusterTest, StrangerLevelDoesNotBlockCollectionSettings) {
   ASSERT_TRUE(At(0).CreateCollection(Plain("before")).ok());
   const NodeAddress node = ParseAddress(addresses_[0]).value();
   const auto deadline = Clock::now() + std::chrono::seconds(2);
-  Peer stranger({"n4", "n1", node.host, node.port, "secret"});
+  Peer stranger(Stranger("n4", "n1", node, "secret"));
   GossipWire spoken;
   spoken.from = "n4";
   EndpointState self;
@@ -1988,8 +1984,7 @@ TEST_F(ClusterTest, VotesBindTheSenderAndRefuseIllegalTopology) {
     Writer payload;
     payload.U64(0);
     payload.Bool(false);
-    Peer peer({"n2", "n1", node.host, node.port, "secret"});
-    const Reply records = peer.Call(2, payload.str(), deadline, true);
+    const Reply records = At(1).AskForTest("n1", 2, payload.str());
     Reader in(records.body);
     (void)in.Bool();
     (void)in.U64();
@@ -2016,13 +2011,12 @@ TEST_F(ClusterTest, VotesBindTheSenderAndRefuseIllegalTopology) {
     out.U64(seq);
     return out.Take();
   };
-  Peer stranger({"n4", "n1", node.host, node.port, "secret"});
+  Peer stranger(Stranger("n4", "n1", node, "secret"));
   EXPECT_EQ(stranger.Call(3, prepare("c", "n4"), deadline, true).status.code(),
             StatusCode::kUnavailable);
-  Peer member({"n2", "n1", node.host, node.port, "secret"});
-  EXPECT_EQ(member.Call(3, prepare("c", "n1"), deadline, true).status.code(),
+  EXPECT_EQ(At(1).AskForTest("n1", 3, prepare("c", "n1")).status.code(),
             StatusCode::kInvalidArgument);
-  EXPECT_TRUE(member.Call(3, prepare("c", "n2"), deadline, true).status.ok());
+  EXPECT_TRUE(At(1).AskForTest("n1", 3, prepare("c", "n2")).status.ok());
 
   Record illegal = FirstTopology({"n1", "dc1", "rack1"}, 1);
   illegal.seq = seq + 1;
@@ -2035,7 +2029,7 @@ TEST_F(ClusterTest, VotesBindTheSenderAndRefuseIllegalTopology) {
   accept.U64(epoch);
   accept.U64(seq);
   Encode(illegal, &accept);
-  EXPECT_EQ(member.Call(4, accept.str(), deadline, true).status.code(),
+  EXPECT_EQ(At(1).AskForTest("n1", 4, accept.str()).status.code(),
             StatusCode::kInvalidArgument);
   EXPECT_EQ(SeenBy(At(0)).size(), 3u);
 }
@@ -2052,7 +2046,13 @@ TEST(ClusterTransport, DownNoAnswerAndOverload) {
         return Reply{Status::Ok(), false, {}};
       });
   ASSERT_TRUE(server.Start().ok());
-  Peer peer({"n2", "n1", "127.0.0.1", server.port(), "k"});
+  Peer::Options peer_options;
+  peer_options.self = "n2";
+  peer_options.id = "n1";
+  peer_options.host = "127.0.0.1";
+  peer_options.port = server.port();
+  peer_options.key = "k";
+  Peer peer(std::move(peer_options));
   const auto soon = Clock::now() + std::chrono::milliseconds(200);
   EXPECT_EQ(peer.Call(1, "x", soon).status.message().find("is down") !=
                 std::string::npos,
@@ -2144,15 +2144,32 @@ TEST_F(ClusterTest, DiscoversANodeThatMovedAndRefusesATwin) {
   auto opened = ClusterCatalog::Open(twin, local);
   ASSERT_TRUE(opened.ok()) << opened.status().message();
   auto other = std::move(opened).value();
-  ASSERT_TRUE(Eventually([&] {
-    const auto state = other->Cluster();
-    return state && state->nodes.size() >= 1 &&
-           std::any_of(state->nodes.begin(), state->nodes.end(),
-                       [](const NodeState& node) {
-                         return node.self &&
-                                node.error.find("runs at") != std::string::npos;
-                       });
-  }));
+  // The twin has another key, so it cannot greet as n2. It stays out, and
+  // the cluster that is already running stays ready.
+  EXPECT_FALSE(other->Ready());
+  EXPECT_TRUE(AllReady());
+  const auto seen = SeenBy(At(0));
+  const auto n2 =
+      std::find_if(seen.begin(), seen.end(),
+                   [](const NodeState& state) { return state.id == "n2"; });
+  ASSERT_NE(n2, seen.end());
+  EXPECT_EQ(n2->address, addresses_[1]);
+}
+
+TEST_F(ClusterTest, AMemberGreetingMustBeConfirmed) {
+  StartAll(2);
+  const NodeAddress node = ParseAddress(addresses_[0]).value();
+  Peer impostor(Stranger("n2", "n1", node, "secret"));
+  Writer payload;
+  payload.U64(0);
+  payload.Bool(false);
+  const Reply refused =
+      impostor.Call(2, payload.str(), Clock::now() + std::chrono::seconds(2),
+                    /*even_if_down=*/true);
+  EXPECT_FALSE(refused.status.ok());
+  EXPECT_NE(refused.status.message().find("did not confirm"), std::string::npos)
+      << refused.status.message();
+  EXPECT_TRUE(AllReady());
 }
 
 TEST_F(ClusterTest, RestartWithTheWrongDataCenterWaits) {
@@ -2375,17 +2392,13 @@ TEST_F(ClusterTest, AVoterThatIsBehindIsToldTheTopology) {
   }
   ASSERT_TRUE(Eventually([&] { return At(4).Ready(); }));
 
-  const NodeAddress node = ParseAddress(addresses_[4]).value();
-  Peer peer({"n2", "n5", node.host, node.port, "secret"});
   Writer prepare;
   prepare.Bytes("behind");
   prepare.U64(1);
   prepare.Bytes("n2");
   prepare.U64(1);
   prepare.U64(1'000'000);
-  const Reply behind =
-      peer.Call(3, prepare.str(), Clock::now() + std::chrono::seconds(2),
-                /*even_if_down=*/true);
+  const Reply behind = At(1).AskForTest("n5", 3, prepare.str());
   EXPECT_TRUE(behind.status.ok());
 }
 

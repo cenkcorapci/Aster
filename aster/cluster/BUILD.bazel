@@ -3,11 +3,42 @@ load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
+# Ed25519 for node greetings. Fastbuild leaves C at -O0, and a slow verify
+# lets a quorum write return before the other copies have the rows.
+cc_library(
+    name = "ed25519",
+    srcs = [
+        "ed25519/fe.c",
+        "ed25519/ge.c",
+        "ed25519/keypair.c",
+        "ed25519/sc.c",
+        "ed25519/sha512.c",
+        "ed25519/sign.c",
+        "ed25519/verify.c",
+    ],
+    hdrs = [
+        "ed25519/ed25519.h",
+        "ed25519/fe.h",
+        "ed25519/fixedint.h",
+        "ed25519/ge.h",
+        "ed25519/precomp_data.h",
+        "ed25519/sc.h",
+        "ed25519/sha512.h",
+    ],
+    copts = ["-O2"],
+    defines = ["ED25519_NO_SEED"],
+    target_compatible_with = select({
+        "//platforms:is_baremetal": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
+
 # Several servers that keep copies of the same collections (docs/cluster.md).
 cc_library(
     name = "cluster",
     srcs = [
         "coordinator.cc",
+        "identity.cc",
         "membership.cc",
         "purge_bounds.h",
         "record.cc",
@@ -19,6 +50,7 @@ cc_library(
     ],
     hdrs = [
         "cluster_catalog.h",
+        "identity.h",
         "membership.h",
         "record.h",
         "transport.h",
@@ -29,6 +61,7 @@ cc_library(
         "//conditions:default": [],
     }),
     deps = [
+        ":ed25519",
         "//aster/core",
         "//aster/db",
         "//aster/distributed",

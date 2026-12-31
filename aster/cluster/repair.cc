@@ -144,12 +144,16 @@ Result<std::unique_ptr<ClusterCatalog>> ClusterCatalog::Open(
 
 Status ClusterCatalog::Start(Catalog::Options local) {
   state_path_ = local.data_dir + "/CLUSTER";
+  const std::string data_dir = local.data_dir;
   local.purge_tombstones_before = [bounds = bounds_](const std::string& name) {
     return bounds->Get(name);
   };
   auto opened = Catalog::Open(std::move(local));
   if (!opened.ok()) return opened.status();
   local_ = std::move(opened).value();
+  auto identity = NodeIdentity::Open(data_dir);
+  if (!identity.ok()) return identity.status();
+  identity_ = std::move(identity).value();
   if (auto st = Load(); !st.ok()) return st;
   topology_ = GetEntry(kTopologyName);
   if (const auto* member = FindMember(*topology_->known, self_);
@@ -175,6 +179,13 @@ Status ClusterCatalog::Start(Catalog::Options local) {
   server.port = ParseAddress(options_.address).value().port;
   server.node_id = self_;
   server.key = options_.key;
+  server.identity = identity_.get();
+  server.admit = [this](const Greeting& greeting, std::string* confirm) {
+    return AdmitGreeting(greeting, confirm);
+  };
+  server.admitted = [this](const Greeting& greeting) {
+    RememberGreeting(greeting);
+  };
   server_ = std::make_unique<InternodeServer>(
       server,
       [this](uint8_t op, std::string_view payload, const std::string& from) {
@@ -183,8 +194,14 @@ Status ClusterCatalog::Start(Catalog::Options local) {
   for (const std::string& seed : options_.seeds) {
     if (seed == options_.address) continue;
     const NodeAddress address = ParseAddress(seed).value();
-    seed_peers_.push_back(std::make_unique<Peer>(
-        Peer::Options{self_, "", address.host, address.port, options_.key}));
+    Peer::Options peer;
+    peer.self = self_;
+    peer.host = address.host;
+    peer.port = address.port;
+    peer.key = options_.key;
+    peer.address = options_.address;
+    peer.identity = identity_.get();
+    seed_peers_.push_back(std::make_unique<Peer>(std::move(peer)));
   }
   if (auto st = server_->Start(); !st.ok()) return st;
   gossip_thread_ = std::thread([this] { GossipLoop(); });

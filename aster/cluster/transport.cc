@@ -16,10 +16,12 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <system_error>
 #include <utility>
 
+#include "aster/cluster/membership.h"
 #include "aster/cluster/wire.h"
 #include "aster/server/catalog.h"
 
@@ -28,13 +30,31 @@ namespace {
 
 constexpr uint32_t kMagic = 0x4E545341;  // "ASTN"
 // Changes when nodes of different releases could misunderstand each other.
-constexpr uint32_t kProtocol = 2;
+constexpr uint32_t kProtocol = 3;
+constexpr uint8_t kSession = 0;
+constexpr uint8_t kConfirm = 1;
 // Sizes in bytes. Before the key is checked, only little is accepted.
 constexpr uint32_t kMaxHello = 4096;
 constexpr uint32_t kMaxFrame = 256u << 20;
 constexpr auto kHelloTime = std::chrono::seconds(5);
 // How soon a wait notices that it should end.
 constexpr auto kSlice = std::chrono::milliseconds(100);
+// Same hour of skew the cluster already allows for row timestamps.
+constexpr uint64_t kGreetingSkew = 3600;
+
+uint64_t UnixSeconds() {
+  return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::seconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count());
+}
+
+bool GreetingTimeOk(uint64_t time) {
+  if (time == 0) return false;
+  const uint64_t now = UnixSeconds();
+  if (time > now) return time - now <= kGreetingSkew;
+  return now - time <= kGreetingSkew;
+}
 constexpr size_t kMaxConnections = 1024;
 // For each other node.
 constexpr size_t kMaxWorkers = 32;
@@ -240,35 +260,134 @@ void InternodeServer::AcceptLoop() {
   }
 }
 
+// Asks the node at `address` whether it sent `nonce` to this one.
+bool ConfirmNonce(const std::string& address, const std::string& key,
+                  const std::string& self, const std::string& target,
+                  const std::string& nonce, Clock::time_point deadline,
+                  const std::function<bool()>& stopped) {
+  const auto parsed = ParseAddress(address);
+  if (!parsed.ok()) return false;
+  addrinfo hints{};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* found = nullptr;
+  if (::getaddrinfo(parsed.value().host.c_str(),
+                    std::to_string(parsed.value().port).c_str(), &hints,
+                    &found) != 0) {
+    return false;
+  }
+  const std::unique_ptr<addrinfo, decltype(&::freeaddrinfo)> addresses(
+      found, &::freeaddrinfo);
+  for (const addrinfo* a = found; a != nullptr; a = a->ai_next) {
+    const int fd = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+    if (fd < 0) continue;
+    Configure(fd);
+    int error = 0;
+    socklen_t size = sizeof(error);
+    const bool connected =
+        ::connect(fd, a->ai_addr, a->ai_addrlen) == 0 ||
+        (errno == EINPROGRESS && Wait(fd, POLLOUT, deadline, stopped) &&
+         ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0 &&
+         error == 0);
+    if (!connected) {
+      ::close(fd);
+      continue;
+    }
+    Writer hello;
+    hello.U8(kConfirm);
+    hello.U32(kMagic);
+    hello.U32(kProtocol);
+    hello.Bytes(key);
+    hello.Bytes(target);
+    hello.Bytes(self);
+    hello.Bytes(nonce);
+    uint8_t refused = 1;
+    std::string message;
+    const bool ok =
+        SendFrame(fd, 0, hello.str(), deadline, stopped) &&
+        ReceiveFrame(fd, kMaxHello, deadline, stopped, &refused, &message) &&
+        refused == 0;
+    ::close(fd);
+    return ok;
+  }
+  return false;
+}
+
 void InternodeServer::Serve(int fd) {
   const auto stopped = [this] { return stop_.load(); };
   uint8_t tag = 0;
   std::string payload;
-  // The greeting: [magic][protocol][key][id of this node, or nothing for
-  // whoever is here][id of the other]. Answered with tag 0, or 1 and the
-  // reason.
+  // The greeting: [kind][magic][protocol][key][id of this node, or nothing
+  // for whoever is here][id of the other] and, for a session, the nonce, the
+  // time, the address, the public key and the signature. Answered with tag 0,
+  // or 1 and the reason. A confirmation is answered and the connection ends.
   const auto hello_by = Clock::now() + kHelloTime;
   if (!ReceiveFrame(fd, kMaxHello, hello_by, stopped, &tag, &payload)) return;
   Reader hello(payload);
+  const uint8_t kind = hello.U8();
   const uint32_t magic = hello.U32();
   const uint32_t protocol = hello.U32();
   const std::string_view key = hello.Bytes();
   const std::string_view target = hello.Bytes();
   const std::string from(hello.Bytes());
+  Greeting greeting;
+  greeting.target = std::string(target);
+  greeting.from = from;
+  if (kind == kSession) {
+    greeting.nonce = std::string(hello.Bytes());
+    greeting.time = hello.U64();
+    greeting.address = std::string(hello.Bytes());
+    greeting.public_key = std::string(hello.Bytes());
+    greeting.signature = std::string(hello.Bytes());
+  } else if (kind == kConfirm) {
+    greeting.nonce = std::string(hello.Bytes());
+  }
   std::string error;
   if (magic != kMagic || !SameKey(key, options_.key)) {
     error = "wrong API key";
   } else if (protocol != kProtocol) {
     error = "incompatible release";
+  } else if (kind != kSession && kind != kConfirm) {
+    error = "invalid greeting";
   } else if (!hello.Done() || !Catalog::ValidateName(from).ok()) {
     error = "invalid node id";
   } else if (!target.empty() && target != options_.node_id) {
     error = "this address belongs to node " + options_.node_id;
+  } else if (kind == kConfirm) {
+    if (options_.identity == nullptr ||
+        !options_.identity->Confirm(greeting.nonce, from)) {
+      error = "the greeting was not confirmed";
+    }
+    (void)SendFrame(fd, error.empty() ? 0 : 1, error, hello_by, stopped);
+    return;
+  } else if (from == options_.node_id) {
+    error = "a node cannot greet as this node";
+  } else if (options_.identity != nullptr) {
+    if (greeting.nonce.size() != kNodeNonceBytes ||
+        !NodeIdentity::Verify(greeting.public_key,
+                              GreetingMessage(kProtocol, greeting),
+                              greeting.signature)) {
+      error = "the greeting is not from that node";
+    } else if (!GreetingTimeOk(greeting.time)) {
+      error = "the greeting time is not accepted";
+    } else if (options_.admit) {
+      std::string confirm;
+      error = options_.admit(greeting, &confirm);
+      if (error.empty() && !confirm.empty() &&
+          !ConfirmNonce(confirm, options_.key, options_.node_id, from,
+                        greeting.nonce, hello_by, stopped)) {
+        error = "node " + from + " did not confirm the greeting";
+      }
+    }
+    if (error.empty() && !options_.identity->AcceptNonce(greeting.nonce)) {
+      error = "the greeting was replayed";
+    }
   }
   if (!SendFrame(fd, error.empty() ? 0 : 1, error, hello_by, stopped) ||
       !error.empty()) {
     return;
   }
+  if (options_.admitted) options_.admitted(greeting);
   while (ReceiveFrame(fd, kMaxFrame, kForever, stopped, &tag, &payload)) {
     Reply reply;
     try {
@@ -352,11 +471,29 @@ Result<int> Peer::Connect(Clock::time_point deadline) {
       continue;
     }
     Writer hello;
+    hello.U8(kSession);
     hello.U32(kMagic);
     hello.U32(kProtocol);
     hello.Bytes(options_.key);
     hello.Bytes(options_.id);
     hello.Bytes(options_.self);
+    Greeting greeting;
+    greeting.target = options_.id;
+    greeting.from = options_.self;
+    greeting.address = options_.address;
+    if (options_.identity != nullptr) {
+      greeting.nonce = options_.identity->FreshNonce();
+      greeting.time = UnixSeconds();
+      greeting.public_key = options_.identity->public_key();
+      greeting.signature =
+          options_.identity->Sign(GreetingMessage(kProtocol, greeting));
+      options_.identity->Remember(greeting.nonce, options_.id);
+    }
+    hello.Bytes(greeting.nonce);
+    hello.U64(greeting.time);
+    hello.Bytes(greeting.address);
+    hello.Bytes(greeting.public_key);
+    hello.Bytes(greeting.signature);
     uint8_t refused = 1;
     std::string message;
     if (SendFrame(fd, 0, hello.str(), deadline, stopped) &&

@@ -23,6 +23,45 @@ Reply Malformed() {
 
 }  // namespace
 
+std::string ClusterCatalog::AdmitGreeting(const Greeting& greeting,
+                                          std::string* confirm) const {
+  confirm->clear();
+  const RecordPtr topology = Topology();
+  // A node that is not a member yet, and a node that does not know the
+  // cluster yet, may greet. The signature still has to match the key in the
+  // greeting.
+  if (topology->seq == 0 || FindMember(*topology, greeting.from) == nullptr) {
+    return {};
+  }
+  const std::string known = identity_->Known(greeting.from);
+  // The stored key matches the signature already checked by the transport.
+  // The nonce is single-use, so a replay of that greeting is refused.
+  if (known == greeting.public_key) return {};
+  // The key is new: the node lost its disk, or this one has not stored the
+  // key yet. Confirm at the address gossip already knows, not at the one the
+  // greeting claims.
+  std::string address;
+  {
+    std::lock_guard lock(gossip_mu_);
+    const auto& endpoints = gossiper_.endpoint_states();
+    const auto it = endpoints.find(greeting.from);
+    if (it != endpoints.end()) address = it->second.app.address;
+  }
+  if (address.empty()) {
+    return "node " + greeting.from + " did not confirm the greeting";
+  }
+  *confirm = std::move(address);
+  return {};
+}
+
+void ClusterCatalog::RememberGreeting(const Greeting& greeting) {
+  // A node greets before it is a member, and that connection stays open.
+  // The key has to be kept then, or a later greeting after a move has no
+  // stored key and confirmation is sent to the address the node left.
+  if (!identity_->RememberKey(greeting.from, greeting.public_key)) return;
+  (void)Save();
+}
+
 RecordPtr ClusterCatalog::Topology() const {
   std::lock_guard lock(mu_);
   return topology_->known;
@@ -54,8 +93,15 @@ std::shared_ptr<Peer> ClusterCatalog::FindPeer(const std::string& id) const {
   std::lock_guard lock(peers_mu_);
   std::shared_ptr<Peer>& peer = peers_[id];
   if (peer == nullptr) {
-    peer = std::make_shared<Peer>(
-        Peer::Options{self_, id, parsed.host, parsed.port, options_.key});
+    Peer::Options options;
+    options.self = self_;
+    options.id = id;
+    options.host = parsed.host;
+    options.port = parsed.port;
+    options.key = options_.key;
+    options.address = options_.address;
+    options.identity = identity_.get();
+    peer = std::make_shared<Peer>(std::move(options));
     peer->set_up(up);
     peer->set_level(level);
   }
@@ -407,8 +453,15 @@ void ClusterCatalog::GossipRound() {
       if (peer == nullptr) {
         // DecodeGossip has checked the address.
         const NodeAddress address = ParseAddress(node.address).value();
-        peer = std::make_shared<Peer>(Peer::Options{
-            self_, node.id, address.host, address.port, options_.key});
+        Peer::Options options;
+        options.self = self_;
+        options.id = node.id;
+        options.host = address.host;
+        options.port = address.port;
+        options.key = options_.key;
+        options.address = options_.address;
+        options.identity = identity_.get();
+        peer = std::make_shared<Peer>(std::move(options));
       }
       peer->set_up(node.up);
       peer->set_level(node.level);

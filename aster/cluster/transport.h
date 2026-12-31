@@ -1,9 +1,10 @@
 #pragma once
 
 // Requests between nodes: TCP, one request at a time per connection. A
-// connection begins with the shared key and the ids of both ends, so that a
-// wrong address cannot pass for another node; only a seed, whose id is not
-// known yet, is greeted without one. Not encrypted. ClusterCatalog has one
+// connection begins with the shared key, the ids of both ends, and a greeting
+// signed by the sender. A member whose key is already known is accepted from
+// that signature. A member whose key is new must confirm the nonce at the
+// address gossip already knows. Not encrypted. ClusterCatalog has one
 // InternodeServer and a Peer for every other node; what the requests mean is
 // its business.
 
@@ -22,6 +23,7 @@
 #include <thread>
 #include <vector>
 
+#include "aster/cluster/identity.h"
 #include "aster/core/status.h"
 
 namespace aster::cluster {
@@ -52,6 +54,15 @@ class InternodeServer {
     uint16_t port = 0;
     std::string node_id;
     std::string key;
+    // Absent on a bare server, which then checks only the key and the ids.
+    NodeIdentity* identity = nullptr;
+    // Empty if the greeting may be accepted. `confirm` is the address that
+    // must confirm the nonce, or empty if confirmation is not required.
+    // Called on the connection thread, and must not wait for other nodes.
+    std::function<std::string(const Greeting& greeting, std::string* confirm)>
+        admit;
+    // After the greeting was accepted. May write the sender's public key.
+    std::function<void(const Greeting& greeting)> admitted;
   };
 
   InternodeServer(Options options, Handler handler);
@@ -93,6 +104,10 @@ class Peer {
     std::string host;
     uint16_t port = 0;
     std::string key;
+    // This node's advertised address, signed into the greeting.
+    std::string address;
+    // Absent only when the other end does not check greetings.
+    NodeIdentity* identity = nullptr;
   };
   using Callback = std::function<void(Reply)>;
 

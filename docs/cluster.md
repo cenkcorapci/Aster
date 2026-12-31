@@ -191,10 +191,12 @@ Nothing has to be done. The others notice within about 4 seconds; until then, a 
 needs an answer from the node may take a second longer. Collections with enough copies left go on. When the node is
 back, it compares its copies with the others and fetches what it missed.
 
-- **The disk is lost.** Start the node with the same ID and an empty data directory. It
-  waits up to 60 seconds for proposals from its previous process to expire, then recovers
-  promises and accepted values from the relevant voters before it answers for its copies.
-  Copy repair then fetches the missing data. Recover one node at a time.
+- **The disk is lost.** Start the node with the same ID, the same advertised address, and
+  an empty data directory. It waits up to 60 seconds for proposals from its previous
+  process to expire, then recovers promises and accepted values from the relevant voters
+  before it answers for its copies. Copy repair then fetches the missing data. Recover one
+  node at a time. A node that lost its disk and also changed address cannot rejoin until it
+  is removed and started again as a new node.
 - **A majority of voters is down.** Schema and membership changes return 503. Reads and
   writes depend on how many copies of the collection are still reachable and which
   consistency level the request uses.
@@ -248,8 +250,14 @@ refuse to guess which is right and report a conflict in `/v1/cluster`.
   use those as seed and advertised addresses. A headless service is not enough: the pods get new
   addresses when they restart, and the cluster's DNS can give out the old ones for half a minute.
 - **Security.** The nodes check the API key of each other, a greeting must name a valid
-  node id, and gossip, votes and pushed records follow that id and the topology rules. A
-  node that is not a member cannot rewrite another node's address. A node that does not
+  node id, and gossip, votes and pushed records follow that id and the topology rules.
+  Each node keeps a key in `NODEKEY` in its data directory. A greeting is signed with
+  that key, and carries a time. A greeting more than an hour off is refused, the same
+  clock skew the cluster already allows. Once the cluster is known, a greeting that
+  names a member is accepted from that signature when the member's key is already
+  known. A member whose key changed, as after a lost disk, confirms the greeting at
+  the address gossip already knows. A replay of a greeting is refused.
+  A node that is not a member cannot rewrite another node's address. A node that does not
   know the cluster yet learns the topology by asking a seed or a voter, and ignores a
   topology that is pushed to it. Until then, gossip that did not come from a seed this
   node dialled may speak only of the sender. A node that is not a member cannot promise

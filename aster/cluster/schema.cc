@@ -24,7 +24,7 @@
 namespace aster::cluster {
 namespace {
 
-constexpr std::string_view kStateHeader = "ASTER-CLUSTER-2\n";
+constexpr std::string_view kStateHeader = "ASTER-CLUSTER-3\n";
 // How long a change keeps trying while too few nodes answer.
 constexpr auto kPatience = std::chrono::seconds(3);
 // A node that is not a member may catch up to the rounds the voters already
@@ -1256,7 +1256,8 @@ Result<std::shared_ptr<const CollectionShape>> ClusterCatalog::Shape(
 
 // The file: [kStateHeader][u64 hash of the rest][node id][joined][u32 n], then
 // n x [record][complete][ready][wipe][applied][promised][accepted]
-//     [bool value][record]. The topology is one of the records.
+//     [bool value][record], then the public keys of members. The topology is
+// one of the records.
 Status ClusterCatalog::Save(const RecordPtr& joining_topology) const {
   // Also while writing, so that an older state cannot replace a newer one.
   std::lock_guard save_lock(save_mu_);
@@ -1283,6 +1284,7 @@ Status ClusterCatalog::Save(const RecordPtr& joining_topology) const {
       if (entry->value != nullptr) Encode(*entry->value, &out);
     }
   }
+  identity_->WriteKeys(&out);
   Writer sum;
   sum.U64(Hash64(out.str()));
   return WriteFileAtomic(state_path_,
@@ -1341,6 +1343,7 @@ Status ClusterCatalog::Load() {
     entry->known = std::make_shared<KnownRecord>(record);
     entries_[record.name] = std::move(entry);
   }
+  if (!identity_->ReadKeys(&in)) return bad;
   return in.Done() ? Status::Ok() : bad;
 }
 

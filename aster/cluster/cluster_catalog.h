@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "aster/cluster/identity.h"
 #include "aster/cluster/membership.h"
 #include "aster/cluster/record.h"
 #include "aster/cluster/transport.h"
@@ -139,6 +140,10 @@ class ClusterCatalog : public CollectionStore {
   uint16_t port() const { return server_->port(); }
   // The copies here, for tests.
   Catalog& local() { return *local_; }
+  // A request to `node`, sent as this node. Tests use it where a raw Peer
+  // cannot greet as a member.
+  Reply AskForTest(std::string_view node, uint8_t op,
+                   std::string_view payload) const;
 
  private:
   // How far this node's copy of a collection is.
@@ -366,6 +371,12 @@ class ClusterCatalog : public CollectionStore {
   // Tells the others of this node, makes peers_ and their liveness follow
   // what is known, and exchanges state with some nodes.
   void GossipRound();
+  // Empty if this greeting may be accepted. `confirm` is set when the sender
+  // must confirm the nonce. Called on a connection thread.
+  std::string AdmitGreeting(const Greeting& greeting,
+                            std::string* confirm) const;
+  // Stores the public key of a member whose greeting was accepted.
+  void RememberGreeting(const Greeting& greeting);
   // Drops a peer whose address is gone or has changed. Holds peers_mu_.
   void RetirePeer(std::map<std::string, std::shared_ptr<Peer>>::iterator* it);
   // All that this node knows, as a GossipWire.
@@ -555,6 +566,7 @@ class ClusterCatalog : public CollectionStore {
   // topology, but may still be fetching records or persisting that it joined.
   bool freshly_added_ = false;
 
+  std::unique_ptr<NodeIdentity> identity_;
   std::unique_ptr<InternodeServer> server_;
   std::thread gossip_thread_, maintenance_thread_;
   // The other nodes that have told their address, by id. They change while the

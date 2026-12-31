@@ -208,6 +208,20 @@ Reply ClusterCatalog::Ask(const std::string& node, uint8_t op,
   return peer->Call(op, payload, deadline);
 }
 
+Reply ClusterCatalog::AskForTest(std::string_view node, uint8_t op,
+                                 std::string_view payload) const {
+  if (node == self_) return Here(op, payload);
+  const auto peer = FindPeer(std::string(node));
+  if (peer == nullptr) {
+    return {Status::Unavailable("node " + std::string(node) +
+                                " is not known here yet"),
+            false,
+            {}};
+  }
+  return peer->Call(op, payload, Clock::now() + std::chrono::seconds(5),
+                    /*even_if_down=*/true);
+}
+
 std::vector<ClusterCatalog::Answer> ClusterCatalog::AskAll(
     uint8_t op, std::string payload, const std::vector<std::string>& nodes,
     size_t initial, Clock::time_point deadline, const Judge& judge,
