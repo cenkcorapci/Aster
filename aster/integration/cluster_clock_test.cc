@@ -159,11 +159,11 @@ class ClusterClockTest : public ::testing::Test {
       const auto expected = std::min<size_t>(nodes_.size(), options_.voters);
       for (const auto& node : nodes_) {
         const auto state = node->Cluster();
-        if (!state->settled ||
-            static_cast<size_t>(std::count_if(
-                state->nodes.begin(), state->nodes.end(),
-                [](const NodeState& peer) { return peer.voter; })) !=
-                expected) {
+        if (!state->settled || static_cast<size_t>(std::count_if(
+                                   state->nodes.begin(), state->nodes.end(),
+                                   [](const NodeState& peer) {
+                                     return peer.voter;
+                                   })) != expected) {
           return false;
         }
       }
@@ -407,8 +407,7 @@ TEST_F(ClusterClockTest, AGreetingMoreThanAnHourOffIsRefused) {
   EXPECT_NE(zero.find("greeting time"), std::string::npos) << zero;
   const std::string ahead = Greet(1, now + 2 * 3600);
   EXPECT_NE(ahead.find("greeting time"), std::string::npos) << ahead;
-  const std::string behind =
-      Greet(2, now > 2 * 3600 ? now - 2 * 3600 : 1);
+  const std::string behind = Greet(2, now > 2 * 3600 ? now - 2 * 3600 : 1);
   EXPECT_NE(behind.find("greeting time"), std::string::npos) << behind;
   // Half an hour is inside the bound. Admission may still refuse a stranger,
   // but not because of the time.
